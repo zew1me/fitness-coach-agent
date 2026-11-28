@@ -137,10 +137,12 @@ select
 rollback;
 ```
 
-`rows_after_checkpoint` is expected to be non-zero in a completed environment: rows created
-after the backfill drained were captured by the shadow writer (or the legacy trigger), not
-by a batch. `processed_rows + rows_after_checkpoint` should equal `activities` when no rows
-were deleted. `holes` and `live_source_errors` must be zero regardless.
+`rows_after_checkpoint` can be non-zero in a completed environment: rows created after the
+backfill drained may already have been captured by the shadow writer or legacy trigger.
+`processed_rows` counts rows processed by batches, not distinct activities. Verification can
+rewind the checkpoint without resetting that count, so replay can count rows again. Do not
+require `processed_rows + rows_after_checkpoint` to equal `activities`. Check for zero holes,
+live-source errors, and capture errors instead.
 
 For legacy-capture telemetry, query the project's `postgres_logs` with an **explicit**
 `iso_timestamp_start`/`iso_timestamp_end` (each query covers at most 24 hours; repeat per day
