@@ -89,7 +89,10 @@ A standalone first clean `verify` can return 1 because completion needs a second
 The CLI has no read-only command. To collect gate evidence without mutating anything, run
 this query in a `begin read only` transaction (Supabase SQL editor or the reviewed project's
 MCP `execute_sql`). It mirrors `activity_sources_backfill_verify()`'s checks without
-touching the progress row, and adds `rerun_conflicts`: rows after the saved checkpoint that a re-run of `run` would abort on.
+touching the progress row, and adds `rerun_conflicts`: rows in the current batch scan range
+whose existing source does not match what the batch would capture. A batch aborts if it reaches
+one of those rows. A zero count does not rule out conflicts on earlier rows that verification
+may bring back into range by rewinding the checkpoint.
 
 ```sql
 begin read only;
@@ -176,10 +179,12 @@ matching rule:
    write before it reports them. Capture errors take priority even when holes remain.
 2. `completed_at` set and no holes: **stop**. Final verification may have committed even if
    its response was lost.
-3. `holes` non-zero: **rerun the same command**, even if `completed_at` is still set. A hole
+3. `rerun_conflicts` non-zero: **do not rerun**. Investigate privately before resuming, even
+   if holes remain. A batch that reaches a conflicting row will abort rather than overwrite it.
+4. `holes` non-zero: **rerun the same command**, even if `completed_at` is still set. A hole
    repair that timed out before its first batch committed can leave completion set while the
    holes still need capturing.
-4. Otherwise: **rerun the same command** to resume from the saved checkpoint.
+5. Otherwise: **rerun the same command** to resume from the saved checkpoint.
 
 `--timeout` (global option, default 60 seconds) controls each RPC; reduce `--batch-size` if
 transactions exceed it. Source inserts and checkpointing remain atomic regardless of the client timeout.
