@@ -159,8 +159,8 @@ at insert time, so any later projection edit (RPE, notes, TSS) makes the batch's
 deterministic-source comparison fail closed with `Backfill source conflict`. The abort is
 atomic (the progress row, including `completed_at`, is unchanged — covered by
 `test_rerun_after_completion_aborts_atomically_on_edited_shadow_row`), but it is noise, and a
-batch that _does_ process rows clears `completed_at` until two new clean passes. Re-run only
-if the read-only check reports holes, which indicates a capture path the trigger missed.
+batch that _does_ process rows clears `completed_at` until two new clean passes. Hole repair
+is the only exception; follow the recovery rules below before rerunning.
 
 ## Interruption and recovery
 
@@ -168,17 +168,18 @@ Ctrl-C, process termination, or a request timeout does not invalidate the databa
 An interrupted transaction rolls back both source inserts and the cursor. A response lost after
 commit leaves the advanced cursor in the database. The tool does not blindly retry an
 ambiguous RPC within the current process. **Before resuming, run the
-[read-only status check](#read-only-status-check-completed-environments)**, then:
+[read-only status check](#read-only-status-check-completed-environments)**. Use the first
+matching rule:
 
-- `completed_at` set **and** `holes`, `live_source_errors` and `capture_errors` all zero: stop.
-  The final verification committed but its response was lost; re-running `run` is exactly what
-  the previous section says not to do.
-- `holes` non-zero: rerun the same command, even if `completed_at` is still set. A hole-repair
-  rerun that timed out before its first batch committed leaves completion untouched, and the
-  holes still need capturing.
-- `capture_errors`, or `live_source_errors` without holes: do not rerun. `run` refuses these
-  as conflicting evidence; investigate privately.
-- Otherwise (not complete, no errors): rerun the same command to resume from the checkpoint.
+1. `capture_errors` non-zero, or `live_source_errors` non-zero with no holes: **do not rerun**.
+   Investigate privately. `run` checks for these errors only after batching drains, so it may
+   write before it reports them. Capture errors take priority even when holes remain.
+2. `completed_at` set and no holes: **stop**. Final verification may have committed even if
+   its response was lost.
+3. `holes` non-zero: **rerun the same command**, even if `completed_at` is still set. A hole
+   repair that timed out before its first batch committed can leave completion set while the
+   holes still need capturing.
+4. Otherwise: **rerun the same command** to resume from the saved checkpoint.
 
 `--timeout` (global option, default 60 seconds) controls each RPC; reduce `--batch-size` if
 transactions exceed it. Source inserts and checkpointing remain atomic regardless of the client timeout.
