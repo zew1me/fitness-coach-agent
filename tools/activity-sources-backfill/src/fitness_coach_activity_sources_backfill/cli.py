@@ -96,6 +96,8 @@ def verify(ctx: typer.Context) -> None:
         result = rpc.verify()
         _emit(result)
         if not result.complete:
-            raise BackfillError("Backfill is not complete; run to resume and verify again.")
+            raise BackfillError(
+                "Backfill is not complete; check the runbook's read-only status before retrying."
+            )
 
     _execute(ctx, action)

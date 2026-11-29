@@ -5,8 +5,9 @@ Issue: #397. Prerequisite bug fixes: #447, #462. Related follow-ups: #463, #464,
 **Status: shadow capture exists; activities are not yet recomposed.** #533 PR A
 (#534) shipped the evidence schema, shadow writer, and legacy insert trigger. The PR B
 backfill SQL is in migration history (`20261104061335`); its installation is not proof
-of completed backfill or of zero legacy inserts in any environment. The contract
-migration remains gated on both. Code references below describe the original baseline
+of completed backfill or of zero legacy inserts in any environment. Use the
+[backfill runbook](activity-sources-backfill.md) for read-only status in completed environments.
+The contract migration still requires independent telemetry and writer-deployment evidence. Code references below describe the original baseline
 or the target architecture unless noted here.
 
 The pure measurement composer in `backend/engine/activity_projection.py` resolves one
@@ -1416,10 +1417,10 @@ cutover:
 3. Run the resumable backfill for rows predating the trigger/RPC, then require the anti-join
    `activities left join activity_sources … where source.id is null` to be empty in the same release
    gate.
-4. After deployment telemetry shows no legacy direct inserts, revoke direct `activities` INSERT from
-   application roles and drop the temporary trigger. Phase 2 upgrades that RPC to compute hashes and
-   enable exact-identity rejection; the brief Phase-1 window deliberately has backfill-grade NULL
-   hashes rather than risking a missing source.
+4. After deployment telemetry shows no legacy direct inserts and every deployed ingestion path uses
+   the shadow writer, revoke direct `activities` INSERT from application roles and drop the temporary
+   trigger. Phase 2a shipped exact byte identity for new uploads before this contract step; it does
+   not backfill hashes or satisfy the contract gates.
 
 A failure at any step leaves either the legacy trigger or the RPC maintaining the invariant; never
 drop the trigger merely because a deployment was requested.
@@ -1465,20 +1466,24 @@ after those inserts commit. A crash rolls back both; a retry resumes at the prio
 implementation that precomputes outside the lock must record the expected `updated_at` and retry on
 any change after locking.
 
-When `ON CONFLICT (id) DO NOTHING` inserts nothing, the transaction compares the existing row's
-`user_id`, activity ids, format/provider, fields, and NULL hashes before advancing — a mismatch
-aborts rather than being mistaken for completed work. The temporary trigger covers concurrent rows
-beyond the checkpoint.
+When `ON CONFLICT (id) DO NOTHING` inserts nothing, the transaction compares the existing row to
+what bootstrap would capture from the locked activity. It ignores capture timestamps and allows an
+optional Phase 2a hash as the only other difference: canonical lowercase SHA-256 on a FIT/GPX/TCX
+upload source. It neither changes the row nor verifies the original bytes. Any other mismatch aborts
+instead of being mistaken for completed work. The temporary trigger covers concurrent rows beyond the
+checkpoint.
 
 A legacy update racing a batch has only two outcomes: it commits first and its values are captured,
 or it waits for the batch and becomes a later, versioned projection change. Phase 3 scans for that
 drift and converts the difference — athlete fields and date corrections included — into explicit
 override provenance. It is never folded into the already-captured source.
 
-After the keyset reaches the end, run the anti-join and the exactly-one-source invariant without a
-limit. Any hole resets the checkpoint to the earliest missing row and reruns; only a clean second
-pass marks completion. The contract migration may drop the progress table and legacy trigger only
-once that marker and the direct-INSERT revoke are both present.
+After the keyset reaches the end, verify globally: no holes, exactly one live source per activity,
+and consistent captured evidence. Verification accepts the same optional Phase 2a hash but checks
+captured fields rather than today's mutable projection. Any hole rewinds the cursor to include the
+earliest missing row; only a clean second pass marks completion. The contract migration may drop the
+progress table and legacy trigger only after the completion, telemetry and writer-deployment gates
+pass and direct INSERT is revoked.
 
 **The backfill cannot collide**, because none of its three identity fields can conflict:
 `payload_fingerprint` has no unique index, `content_hash` is uniformly NULL, and the only backfilled
@@ -1486,8 +1491,9 @@ external ids are parsed from `intervals:{id}`, which the existing constraint has
 per athlete (preflight asserts this rather than trusting it). So every historical activity backfills
 as an active, unmerged row with exactly one source, and no legacy row is dropped or namespaced.
 
-Run the batches independently in preview and production; the projects have separate progress rows and
-must each be linked, verified, and contracted.
+Preview and production have separate progress rows. Collect completion evidence independently; do
+not re-run backfill RPCs in a completed environment just to check status. See the
+[operator runbook](activity-sources-backfill.md#read-only-status-check-completed-environments).
 
 **Historic duplicates are not retro-merged.** They are surfaced by the opt-in backlog pass (Phase 5)
 and confirmed by the athlete. Silently restating someone's training history at deploy time is worse
