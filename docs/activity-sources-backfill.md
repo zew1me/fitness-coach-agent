@@ -183,9 +183,10 @@ matching rule:
    its response was lost.
 3. `rerun_conflicts` non-zero: **do not rerun**. Investigate privately before resuming, even
    if holes remain. A batch that reaches a conflicting row will abort rather than overwrite it.
-4. `holes` non-zero: **rerun the same command**, even if `completed_at` is still set. A hole
-   repair that timed out before its first batch committed can leave completion set while the
-   holes still need capturing.
+4. `holes` non-zero: **start or resume `run`**, even if `completed_at` is still set. Use `run`
+   even if the interrupted command was `verify` or `preflight`: neither processes batches to
+   capture holes. A hole repair that timed out before its first batch committed can leave
+   completion set while the holes still need capturing.
 5. Otherwise: **rerun the same command** to resume from the saved checkpoint.
 
 `--timeout` (global option, default 60 seconds) controls each RPC; reduce `--batch-size` if
