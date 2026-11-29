@@ -463,6 +463,7 @@ def test_completed_backfill_verifies_legacy_and_phase_2a_uploads() -> None:
             before[activity_id] = hashed
 
         status = _read_only_status(cursor)
+        assert status["phase_2a_compatibility_installed"] is True
         assert status["rows_after_checkpoint"] == 3
         assert status["holes"] == status["live_source_errors"] == status["capture_errors"] == 0
         assert status["rerun_conflicts"] == 0

@@ -110,8 +110,8 @@ scan range whose existing sources the batch would reject. A zero count does not 
 on earlier rows that verification may bring back into range by rewinding the checkpoint.
 
 The query uses the Phase 2a-compatible rules even before `20261129231921` is applied. Until then,
-the deployed RPCs still reject any existing non-null hash; do not use this query as permission to
-run the old RPCs on hashed data.
+the deployed RPCs still reject any existing non-null hash. `phase_2a_compatibility_installed` checks
+for that exact migration, not just the latest version.
 
 ```sql
 begin read only;
@@ -158,6 +158,8 @@ select
             or (to_jsonb(s) - 'created_at' - 'updated_at' - 'content_hash') is distinct from
                (to_jsonb(public.activity_bootstrap_source(a))
                 - 'created_at' - 'updated_at' - 'content_hash'))) as rerun_conflicts,
+  exists (select 1 from supabase_migrations.schema_migrations
+     where version = '20261129231921') as phase_2a_compatibility_installed,
   (select max(version) from supabase_migrations.schema_migrations) as latest_migration;
 rollback;
 ```
@@ -204,8 +206,9 @@ Ctrl-C, process termination, or a request timeout does not invalidate the databa
 An interrupted transaction rolls back both source inserts and the cursor. A response lost after
 commit leaves the advanced cursor in the database. The tool does not blindly retry an
 ambiguous RPC within the current process. **Before resuming, run the
-[read-only status check](#read-only-status-check-completed-environments)**. Use the first
-matching rule:
+[read-only status check](#read-only-status-check-completed-environments)**. The counts alone do
+not authorize a retry: if `phase_2a_compatibility_installed` is false, stop and follow the rollout
+checklist rather than retrying against the old RPCs. Otherwise use the first matching rule:
 
 1. `capture_errors` non-zero, or `live_source_errors` non-zero with no holes: **do not rerun**.
    Investigate privately. `run` checks for these errors only after batching drains, so it may
@@ -241,7 +244,7 @@ invocation run forever. Hitting the budget exits 1 with progress preserved. Resu
 2. Before publishing a migration branch, confirm the GitHub integration will not auto-apply it
    to a hosted database. After review, obtain separate approval for the preview migration. Check
    the target and migration dry run. Capture read-only status, apply only the reviewed migration,
-   and repeat the query.
+   and repeat the query. Confirm `phase_2a_compatibility_installed` is now true.
 3. After preview passes, obtain separate production approval and repeat the same read-only
    before/after checks. Confirm zero holes, live-source errors, capture errors, and rerun conflicts;
    confirm the previously flagged hash-only rows are accepted and `completed_at` is unchanged.
