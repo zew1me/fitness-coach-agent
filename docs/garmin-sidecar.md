@@ -23,7 +23,10 @@ transport, and Typer, keeping them out of the deployed API's required dependency
 
 Run the upstream project's bundled `example.py` first if you want to prove that your Garmin account
 can authenticate independently of this CLI. Login success can vary by account, region, IP, MFA
-state, and Garmin rate limits.
+state, and Garmin rate limits. The sidecar requires `garminconnect` 0.3.21 or newer: this release
+correctly distinguishes profile-load network/server failures from rejected tokens, avoiding an
+unnecessary credential login during an outage. The CLI passes explicit dates, so upstream's change
+to use the Garmin profile timezone for implicit dates does not alter the requested date window.
 
 ## Download a date window
 
