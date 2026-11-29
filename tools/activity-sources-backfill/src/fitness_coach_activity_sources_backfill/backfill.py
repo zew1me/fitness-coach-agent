@@ -107,11 +107,10 @@ class RPCClient:
                 "Check credentials, applied migrations, and database diagnostics privately."
             ) from None
         except httpx.RequestError:
-            # A response can be lost after commit. Do not blindly retry; the next run reads
-            # the server checkpoint, and a batch's inserts/checkpoint commit together.
+            # A response can be lost after commit, including final verification.
             raise BackfillError(
                 f"{name} RPC transport failure; commit status is unknown. "
-                "Rerun to resume from the database checkpoint."
+                "Check read-only status in docs/activity-sources-backfill.md before retrying."
             ) from None
         except (ValidationError, ValueError):
             raise BackfillError(f"Invalid {name} RPC response; refusing to advance.") from None
@@ -160,4 +159,4 @@ def run_backfill(rpc: BackfillRPC, *, batch_size: int, max_batches: int) -> Iter
                 return
             if verification.holes or not verification.drained:
                 break
-    raise BackfillError("Batch limit reached; rerun to resume from the saved checkpoint.")
+    raise BackfillError("Batch limit reached; check read-only status before resuming.")

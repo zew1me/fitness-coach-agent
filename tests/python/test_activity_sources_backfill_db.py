@@ -5,11 +5,14 @@ import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
 from typing import Any, Literal, LiteralString, cast
 
 import psycopg
 import pytest
 from psycopg import errors as pg_errors
+from psycopg.types.json import Jsonb
 
 from tests.python.local_db import direct_session, local_db_url
 
@@ -73,6 +76,25 @@ def _batch(cursor: Any, batch_size: int) -> dict[str, Any]:
 def _verify(cursor: Any) -> dict[str, Any]:
     cursor.execute("select public.activity_sources_backfill_verify()")
     return _fetchone_required(cursor)[0]
+
+
+def _read_only_status(cursor: psycopg.Cursor) -> dict[str, Any]:
+    # Run the actual runbook SELECT on the same fixtures. The caller owns the transaction;
+    # its uncommitted fixture inserts require dropping the runbook's read-only wrapper.
+    runbook = Path(__file__).resolve().parents[2] / "docs/activity-sources-backfill.md"
+    sql = runbook.read_text().split("```sql\nbegin read only;\n", 1)[1].split("\nrollback;", 1)[0]
+    cursor.execute(cast(LiteralString, sql))
+    assert cursor.description is not None
+    return dict(
+        zip((column.name for column in cursor.description), _fetchone_required(cursor), strict=True)
+    )
+
+
+def _verify_matching_status(cursor: psycopg.Cursor, status: dict[str, Any]) -> dict[str, Any]:
+    result = _verify(cursor)
+    for field in ("holes", "live_source_errors", "capture_errors"):
+        assert result[field] == status[field], field
+    return result
 
 
 def _insert_athlete(cursor: Any, user_id: str) -> None:
@@ -140,6 +162,39 @@ def _insert_bootstrap_source(cursor: Any, activity_id: str) -> None:
         where a.id = %s
         """,
         (activity_id,),
+    )
+
+
+def _write_source(
+    cursor: psycopg.Cursor,
+    user_id: str,
+    activity_id: str,
+    source: str,
+    *,
+    content_hash: str | None,
+) -> None:
+    """Seed through the deployed Phase 2a database writer, not a mock bootstrap row."""
+    file_format = source.removesuffix("_upload")
+    key = f"uploads/{user_id}/{activity_id}.{file_format}" if file_format != source else None
+    cursor.execute(
+        "select public.create_activity_with_source(%s, %s, %s)",
+        (
+            user_id,
+            Jsonb(
+                {
+                    "id": activity_id,
+                    "user_id": user_id,
+                    "sport": "cycling",
+                    "activity_date": "2026-07-04",
+                    "started_at": _BASE_CREATED_AT.isoformat(),
+                    "duration_seconds": 3600,
+                    "distance_meters": 30000,
+                    "source": source,
+                    "source_file_key": key,
+                }
+            ),
+            Jsonb({"content_hash": content_hash} if content_hash is not None else {}),
+        ),
     )
 
 
@@ -326,27 +381,23 @@ def test_verify_rewinds_to_earliest_hole_and_requires_two_clean_passes() -> None
                 created_at=_BASE_CREATED_AT + timedelta(seconds=idx),
             )
 
-        # Create a single hole at ids[1].
-        _insert_bootstrap_source(cursor, ids[0])
-        _insert_bootstrap_source(cursor, ids[2])
+        # Complete the scan, including a writer-hashed source, then introduce an old hole.
+        hashed_id = str(uuid.uuid4())
+        digest = sha256(b"rewind fixture").hexdigest()
+        _write_source(cursor, user_id, hashed_id, "fit_upload", content_hash=digest)
+        hashed_before = _source_row(cursor, hashed_id)
+        assert hashed_before is not None and hashed_before["content_hash"] == digest
+        _preflight(cursor)
+        assert _batch(cursor, 10)["last_id"] == hashed_id
+        assert _batch(cursor, 10)["drained"] is True
+        _verify(cursor)
+        assert _verify(cursor)["complete"] is True
+        cursor.execute("delete from public.activity_sources where id = %s", (ids[1],))
 
-        cursor.execute(
-            """
-            update public.activity_sources_backfill_progress
-            set
-              preflight_at = clock_timestamp(),
-              last_created_at = %s,
-              last_id = %s,
-              processed_rows = 3,
-              drained_at = clock_timestamp(),
-              clean_passes = 1,
-              completed_at = clock_timestamp()
-            where singleton
-            """,
-            (_BASE_CREATED_AT + timedelta(seconds=2), ids[2]),
-        )
-
-        rewind = _verify(cursor)
+        status = _read_only_status(cursor)
+        assert status["rows_after_checkpoint"] == 0
+        assert status["capture_errors"] == 0
+        rewind = _verify_matching_status(cursor, status)
         assert rewind["holes"] == 1
         assert rewind["drained"] is False
         assert rewind["clean_passes"] == 0
@@ -355,8 +406,14 @@ def test_verify_rewinds_to_earliest_hole_and_requires_two_clean_passes() -> None
         rewound_progress = _progress(cursor)
         assert rewound_progress["last_id"] == ids[0]
 
+        status = _read_only_status(cursor)
+        assert status["rows_after_checkpoint"] == 3
+        assert status["rerun_conflicts"] == 0
         replay = _batch(cursor, 10)
-        assert replay["processed"] == 2
+        assert replay["processed"] == 3
+        assert _source_row(cursor, hashed_id) == hashed_before
+        repaired = _source_row(cursor, ids[1])
+        assert repaired is not None and repaired["content_hash"] is None
         drained = _batch(cursor, 10)
         assert drained["processed"] == 0
         assert drained["drained"] is True
@@ -371,6 +428,119 @@ def test_verify_rewinds_to_earliest_hole_and_requires_two_clean_passes() -> None
         second_clean_pass = _verify(cursor)
         assert second_clean_pass["clean_passes"] == 2
         assert second_clean_pass["complete"] is True
+
+
+def test_completed_backfill_verifies_legacy_and_phase_2a_uploads() -> None:
+    user_id = str(uuid.uuid4())
+    legacy_id = str(uuid.uuid4())
+
+    with direct_session() as session:
+        cursor = session.cursor
+        _reset_progress(cursor)
+        _insert_athlete(cursor, user_id)
+        _insert_activity(
+            cursor, user_id=user_id, activity_id=legacy_id, created_at=_BASE_CREATED_AT
+        )
+        _preflight(cursor)
+        assert _batch(cursor, 10)["processed"] == 1
+        assert _batch(cursor, 10)["drained"] is True
+        _verify(cursor)
+        assert _verify(cursor)["complete"] is True
+        completed = _progress(cursor)
+
+        before = {}
+        legacy = _source_row(cursor, legacy_id)
+        assert legacy is not None and legacy["content_hash"] is None
+        before[legacy_id] = legacy
+        for file_format in ("fit", "gpx", "tcx"):
+            activity_id = str(uuid.uuid4())
+            digest = sha256(file_format.encode()).hexdigest()
+            _write_source(
+                cursor, user_id, activity_id, f"{file_format}_upload", content_hash=digest
+            )
+            hashed = _source_row(cursor, activity_id)
+            assert hashed is not None and hashed["content_hash"] == digest
+            before[activity_id] = hashed
+
+        status = _read_only_status(cursor)
+        assert status["rows_after_checkpoint"] == 3
+        assert status["holes"] == status["live_source_errors"] == status["capture_errors"] == 0
+        assert status["rerun_conflicts"] == 0
+        assert status["progress"]["completed_at"] == completed["completed_at"]
+        assert _progress(cursor) == completed
+
+        verified = _verify_matching_status(cursor, status)
+        assert verified["complete"] is True
+        assert verified["clean_passes"] == 2
+        # Verification may refresh completed_at, but must not rewind progress or rewrite sources.
+        after = _progress(cursor)
+        for field in ("last_id", "last_created_at", "processed_rows", "drained_at"):
+            assert after[field] == completed[field], field
+        assert {activity_id: _source_row(cursor, activity_id) for activity_id in before} == before
+
+
+@pytest.mark.parametrize(
+    ("source", "hash_override", "wrong_fingerprint"),
+    [
+        ("fit_upload", "A" * 64, False),
+        ("gpx_upload", "a" * 63, False),
+        ("tcx_upload", "z" * 64, False),
+        ("manual", "b" * 64, False),
+        ("screenshot_extract", "b" * 64, False),
+        ("fit_upload", None, True),
+    ],
+    ids=["uppercase", "short", "not-hex", "manual", "screenshot", "other-capture-mismatch"],
+)
+def test_hash_conflicts_fail_verification_and_roll_back_batch(
+    source: str, hash_override: str | None, wrong_fingerprint: bool
+) -> None:
+    user_id, hole_id, conflict_id = (str(uuid.uuid4()) for _ in range(3))
+
+    with direct_session() as session:
+        cursor = session.cursor
+        _reset_progress(cursor)
+        _insert_athlete(cursor, user_id)
+        _insert_activity(cursor, user_id=user_id, activity_id=hole_id, created_at=_BASE_CREATED_AT)
+        digest = sha256(b"conflict fixture").hexdigest() if source.endswith("_upload") else None
+        _write_source(cursor, user_id, conflict_id, source, content_hash=digest)
+
+        # Simulate privileged bad evidence. The real writer and the immutable evidence trigger
+        # reject the mutations that backfill must catch if the stored row is already wrong.
+        cursor.execute(
+            "alter table public.activity_sources "
+            "disable trigger activity_sources_evidence_immutable"
+        )
+        cursor.execute(
+            """
+            update public.activity_sources
+            set content_hash = coalesce(%s, content_hash),
+                payload_fingerprint = case when %s then 'bad' else payload_fingerprint end
+            where id = %s
+            """,
+            (hash_override, wrong_fingerprint, conflict_id),
+        )
+        cursor.execute(
+            "alter table public.activity_sources enable trigger activity_sources_evidence_immutable"
+        )
+        conflicting = _source_row(cursor, conflict_id)
+        assert conflicting is not None and conflicting["content_hash"] == (hash_override or digest)
+
+        _preflight(cursor)
+        progress = _progress(cursor)
+        status = _read_only_status(cursor)
+        assert status["holes"] == status["live_source_errors"] == 1
+        assert status["capture_errors"] == status["rerun_conflicts"] == 1
+        cursor.execute("savepoint before_hash_conflict")
+        with pytest.raises(
+            pg_errors.InvalidParameterValue,
+            match=f"Backfill source conflict for activity {conflict_id}",
+        ):
+            _batch(cursor, 10)
+        cursor.execute("rollback to savepoint before_hash_conflict")
+        assert _progress(cursor) == progress
+        assert _source_row(cursor, hole_id) is None
+        assert _source_row(cursor, conflict_id) == conflicting
+        assert _verify_matching_status(cursor, status)["complete"] is False
 
 
 def test_preflight_rejects_unknown_source_when_source_check_was_bypassed() -> None:
@@ -1206,13 +1376,8 @@ def test_rerun_after_completion_aborts_atomically_on_edited_shadow_row() -> None
         cursor.execute("rollback to savepoint before_rerun")
         assert _progress(cursor) == completed
 
-        # The read-only status the runbook prescribes for completed environments sees the
-        # same row as healthy: captured fields round-trip, so drift is not a capture error.
-        cursor.execute(
-            """
-            select count(*) from public.activities a
-            left join public.activity_sources s on s.id = a.id where s.id is null
-            """
-        )
-        assert _fetchone_required(cursor)[0] == 0
-        assert _verify(cursor)["capture_errors"] == 0
+        # Projection drift is a batch conflict, but captured fields still round-trip.
+        status = _read_only_status(cursor)
+        assert status["holes"] == status["capture_errors"] == 0
+        assert status["rerun_conflicts"] == 1
+        assert _verify_matching_status(cursor, status)["complete"] is True
