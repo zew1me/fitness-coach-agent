@@ -6,10 +6,15 @@ import zipfile
 from datetime import date
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 from fitness_coach_garmin_sidecar import cli as garmin_connect
-from garminconnect import GarminConnectConnectionError
+from garminconnect import (
+    Garmin,
+    GarminConnectConnectionError,
+    GarminConnectTooManyRequestsError,
+)
 from typer.testing import CliRunner
 
 
@@ -227,6 +232,35 @@ def test_authenticate_does_not_prompt_fresh_login_on_cached_connection_failure(
 
     with pytest.raises(GarminConnectConnectionError, match="unavailable"):
         garmin_connect.authenticate(token_store=tmp_path, email=None)
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_error"),
+    [(503, GarminConnectConnectionError), (429, GarminConnectTooManyRequestsError)],
+)
+def test_real_garmin_cached_profile_outage_never_prompts_for_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    status: int,
+    expected_error: type[Exception],
+) -> None:
+    token_file = tmp_path / "garmin_tokens.json"
+    token_file.write_text("cached tokens")
+    client = Garmin()
+    error = GarminConnectConnectionError(f"API Error {status}")
+    error.response = Mock(status_code=status)
+    monkeypatch.setattr(client.client, "load", Mock())
+    monkeypatch.setattr(client.client, "connectapi", Mock(side_effect=error))
+    monkeypatch.setattr("garminconnect.api.base.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(garmin_connect, "Garmin", lambda: client)
+    prompt = Mock(side_effect=AssertionError("credential prompt must not run"))
+    monkeypatch.setattr(garmin_connect.typer, "prompt", prompt)
+
+    with pytest.raises(expected_error):
+        garmin_connect.authenticate(token_store=tmp_path, email=None)
+
+    prompt.assert_not_called()
+    assert token_file.read_text() == "cached tokens"
 
 
 def test_cli_reports_partial_failure_with_nonzero_exit(
