@@ -187,7 +187,10 @@ matching rule:
    even if the interrupted command was `verify` or `preflight`: neither processes batches to
    capture holes. A hole repair that timed out before its first batch committed can leave
    completion set while the holes still need capturing.
-5. Otherwise: **rerun the same command** to resume from the saved checkpoint.
+5. Interrupted `verify` and `drained_at` unset: **start or resume `run`**, even with no holes.
+   Only a batch that finds no more rows sets `drained_at`; repeating `verify` cannot finish.
+6. Otherwise: **retry the interrupted command**. If the scan is already drained, standalone
+   `verify` can finish the remaining clean passes without running another batch.
 
 `--timeout` (global option, default 60 seconds) controls each RPC; reduce `--batch-size` if
 transactions exceed it. Source inserts and checkpointing remain atomic regardless of the client timeout.
