@@ -4,8 +4,16 @@ Activities arrive from FIT/GPX/TCX uploads, Intervals sync, chat text, and coach
 and each source spells the same sport differently (`Ride`, `virtualride`,
 `strength_training`, `WeightTraining`, ...). Sport is a hard equality gate in plan
 matching (`backend/services/compliance.py`), so two spellings of one sport can fail
-to match. Supported ingestion paths and the matcher use this shared table; FIT
-recordings and plan-workout writes are not yet canonicalized at ingestion.
+to match. Every ingestion path and the matcher collapse to the same small set of
+endurance buckets instead of keeping its own table.
+
+The buckets group sports that produce the same training stimulus: e-bike and mountain
+biking are still ``cycling``, and kayaking / canoeing / stand-up paddleboarding join
+``rowing`` because a paddle sport is a paddle sport. Sports that do not map onto an
+endurance bucket (team sports, motorsport, towed water sports, snow sports, ...) fold
+into ``general`` rather than minting one category each. The source's own spelling is
+still preserved where it matters: FIT recordings keep their decoded ``sport`` and
+``sub_sport`` in the activity summary, so the collapse loses nothing downstream can use.
 """
 
 from __future__ import annotations
@@ -16,19 +24,19 @@ from collections.abc import Mapping
 # `sport_thresholds` check constraint, so nothing downstream needs to learn it.
 UNKNOWN_SPORT = "general"
 
-# Keys are alphanumeric-only casefolded spellings; see `_alias_key`. Map only what we
-# recognise: an unrecognised value must stay distinguishable from a recognised one so
-# callers can fall through to inference (uploads) or keep the source's own word (text).
-#
-# Deliberately absent: FIT's top-level `training`. It covers strength, yoga, mobility
-# and cardio sessions alike, so it is resolved only through the file's `sub_sport`.
+# Keys are alphanumeric-only casefolded spellings; see `_alias_key`. ``Training`` is
+# deliberately absent: FIT's top-level `training` covers strength, yoga, mobility and
+# cardio sessions alike, so it is resolved through the file's `sub_sport` (see
+# `resolve_sport`).
 _SPORT_ALIASES: Mapping[str, str] = {
-    # cycling
+    # cycling — e-bikes and mountain bikes are still cycling.
     "bike": "cycling",
     "biking": "cycling",
     "cycle": "cycling",
     "cycling": "cycling",
+    "ebike": "cycling",
     "ebikeride": "cycling",
+    "ebiking": "cycling",
     "emountainbikeride": "cycling",
     "gravelride": "cycling",
     "handcycle": "cycling",
@@ -45,19 +53,33 @@ _SPORT_ALIASES: Mapping[str, str] = {
     "trailrun": "running",
     "trailrunning": "running",
     "virtualrun": "running",
+    "wheelchairpushrun": "running",
     # swimming
     "openwaterswim": "swimming",
     "swim": "swimming",
     "swimming": "swimming",
-    # rowing
+    # paddling family: rowing, kayaking, canoeing and SUP are one stimulus.
+    "canoeing": "rowing",
+    "kayak": "rowing",
+    "kayaking": "rowing",
+    "paddling": "rowing",
     "row": "rowing",
     "rowing": "rowing",
-    # hiking / walking
+    "standuppaddleboard": "rowing",
+    "standuppaddleboarding": "rowing",
+    "standuppaddling": "rowing",
+    "sup": "rowing",
+    # hiking
     "hike": "hiking",
     "hiking": "hiking",
+    "mountaineering": "hiking",
+    # walking
+    "geocaching": "walking",
     "snowshoe": "walking",
+    "snowshoeing": "walking",
     "walk": "walking",
     "walking": "walking",
+    "wheelchairpushwalk": "walking",
     # strength: matches Intervals' mapping and the plan `workout_type` value
     "crossfit": "strength",
     "gym": "strength",
@@ -66,21 +88,297 @@ _SPORT_ALIASES: Mapping[str, str] = {
     "weightlifting": "strength",
     "weights": "strength",
     "weighttraining": "strength",
-    # Water sports stay distinct: a surf session is not swimming or windsurfing.
-    "surf": "surfing",
-    "surfing": "surfing",
-    "kayak": "kayaking",
-    "kayaking": "kayaking",
-    "standuppaddleboard": "stand_up_paddleboarding",
-    "standuppaddleboarding": "stand_up_paddleboarding",
-    "standuppaddling": "stand_up_paddleboarding",
-    "sup": "stand_up_paddleboarding",
     # yoga / mobility
     "yoga": "yoga",
     "flexibility": "mobility",
     "flexibilitytraining": "mobility",
     "mobility": "mobility",
     "stretching": "mobility",
+    # generic aerobic conditioning
+    "cardio": "cardio",
+    "hiit": "cardio",
+    "jumprope": "cardio",
+    # Recognised Garmin sports that are not an endurance bucket fold to `general`
+    # rather than each getting its own category.
+    "alpineskiing": "general",
+    "americanfootball": "general",
+    "archery": "general",
+    "baseball": "general",
+    "basketball": "general",
+    "boating": "general",
+    "boxing": "general",
+    "cricket": "general",
+    "crosscountryskiing": "general",
+    "dance": "general",
+    "discgolf": "general",
+    "diving": "general",
+    "downhillskiing": "general",
+    "driving": "general",
+    "fishing": "general",
+    "fitnessequipment": "general",
+    "floorclimbing": "general",
+    "flying": "general",
+    "general": "general",
+    "generic": "general",
+    "golf": "general",
+    "grinding": "general",
+    "hanggliding": "general",
+    "hockey": "general",
+    "horsebackriding": "general",
+    "hunting": "general",
+    "iceskating": "general",
+    "inlineskating": "general",
+    "jumpmaster": "general",
+    "kitesurfing": "general",
+    "lacrosse": "general",
+    "meditation": "general",
+    "mixedmartialarts": "general",
+    "motorcycling": "general",
+    "motorsports": "general",
+    "multisport": "general",
+    "parasport": "general",
+    "poolapnea": "general",
+    "racket": "general",
+    "rafting": "general",
+    "rockclimbing": "general",
+    "rugby": "general",
+    "sailing": "general",
+    "shooting": "general",
+    "skydiving": "general",
+    "snorkeling": "general",
+    "snowboarding": "general",
+    "snowmobiling": "general",
+    "soccer": "general",
+    "surf": "general",
+    "surfing": "general",
+    "tactical": "general",
+    "teamsport": "general",
+    "tennis": "general",
+    "transition": "general",
+    "videogaming": "general",
+    "volleyball": "general",
+    "wakeboarding": "general",
+    "wakesurfing": "general",
+    "waterskiing": "general",
+    "watersport": "general",
+    "watertubing": "general",
+    "windsurfing": "general",
+    "wintersport": "general",
+}
+
+# ``sub_sport`` resolutions for the only ambiguous FIT parent, `training`. Anything
+# unlisted stays `general` rather than being guessed. Garmin enum names are keyed with
+# underscores stripped, matching `_alias_key`.
+_SUB_SPORT_RESOLUTIONS: Mapping[str, str] = {
+    "cardiotraining": "cardio",
+    "flexibilitytraining": "mobility",
+    "strengthtraining": "strength",
+    "yoga": "yoga",
+}
+
+# FIT IDs from Garmin's official `Sport` enum (profile 21.222.0).
+_GARMIN_SPORT_NAMES_BY_ID: Mapping[int, str] = {
+    0: "generic",
+    1: "running",
+    2: "cycling",
+    3: "transition",
+    4: "fitness_equipment",
+    5: "swimming",
+    6: "basketball",
+    7: "soccer",
+    8: "tennis",
+    9: "american_football",
+    10: "training",
+    11: "walking",
+    12: "cross_country_skiing",
+    13: "alpine_skiing",
+    14: "snowboarding",
+    15: "rowing",
+    16: "mountaineering",
+    17: "hiking",
+    18: "multisport",
+    19: "paddling",
+    20: "flying",
+    21: "e_biking",
+    22: "motorcycling",
+    23: "boating",
+    24: "driving",
+    25: "golf",
+    26: "hang_gliding",
+    27: "horseback_riding",
+    28: "hunting",
+    29: "fishing",
+    30: "inline_skating",
+    31: "rock_climbing",
+    32: "sailing",
+    33: "ice_skating",
+    34: "sky_diving",
+    35: "snowshoeing",
+    36: "snowmobiling",
+    37: "stand_up_paddleboarding",
+    38: "surfing",
+    39: "wakeboarding",
+    40: "water_skiing",
+    41: "kayaking",
+    42: "rafting",
+    43: "windsurfing",
+    44: "kitesurfing",
+    45: "tactical",
+    46: "jumpmaster",
+    47: "boxing",
+    48: "floor_climbing",
+    49: "baseball",
+    53: "diving",
+    56: "shooting",
+    58: "winter_sport",
+    59: "grinding",
+    62: "hiit",
+    63: "video_gaming",
+    64: "racket",
+    65: "wheelchair_push_walk",
+    66: "wheelchair_push_run",
+    67: "meditation",
+    68: "para_sport",
+    69: "disc_golf",
+    70: "team_sport",
+    71: "cricket",
+    72: "rugby",
+    73: "hockey",
+    74: "lacrosse",
+    75: "volleyball",
+    76: "water_tubing",
+    77: "wakesurfing",
+    78: "water_sport",
+    79: "archery",
+    80: "mixed_martial_arts",
+    81: "motor_sports",
+    82: "snorkeling",
+    83: "dance",
+    84: "jump_rope",
+    85: "pool_apnea",
+    86: "mobility",
+    87: "geocaching",
+    88: "canoeing",
+    254: "all",
+    255: "invalid",
+}
+
+# FIT IDs from the official `SubSport` enum (same profile).
+_GARMIN_SUB_SPORT_NAMES_BY_ID: Mapping[int, str] = {
+    0: "generic",
+    1: "treadmill",
+    2: "street",
+    3: "trail",
+    4: "track",
+    5: "spin",
+    6: "indoor_cycling",
+    7: "road",
+    8: "mountain",
+    9: "downhill",
+    10: "recumbent",
+    11: "cyclocross",
+    12: "hand_cycling",
+    13: "track_cycling",
+    14: "indoor_rowing",
+    15: "elliptical",
+    16: "stair_climbing",
+    17: "lap_swimming",
+    18: "open_water",
+    19: "flexibility_training",
+    20: "strength_training",
+    21: "warm_up",
+    22: "match",
+    23: "exercise",
+    24: "challenge",
+    25: "indoor_skiing",
+    26: "cardio_training",
+    27: "indoor_walking",
+    28: "e_bike_fitness",
+    29: "bmx",
+    30: "casual_walking",
+    31: "speed_walking",
+    32: "bike_to_run_transition",
+    33: "run_to_bike_transition",
+    34: "swim_to_bike_transition",
+    35: "atv",
+    36: "motocross",
+    37: "backcountry",
+    38: "resort",
+    39: "rc_drone",
+    40: "wingsuit",
+    41: "whitewater",
+    42: "skate_skiing",
+    43: "yoga",
+    44: "pilates",
+    45: "indoor_running",
+    46: "gravel_cycling",
+    47: "e_bike_mountain",
+    48: "commuting",
+    49: "mixed_surface",
+    50: "navigate",
+    51: "track_me",
+    52: "map",
+    53: "single_gas_diving",
+    54: "multi_gas_diving",
+    55: "gauge_diving",
+    56: "apnea_diving",
+    57: "apnea_hunting",
+    58: "virtual_activity",
+    59: "obstacle",
+    62: "breathing",
+    63: "ccr_diving",
+    65: "sail_race",
+    66: "expedition",
+    67: "ultra",
+    68: "indoor_climbing",
+    69: "bouldering",
+    70: "hiit",
+    71: "indoor_grinding",
+    72: "hunting_with_dogs",
+    73: "amrap",
+    74: "emom",
+    75: "tabata",
+    77: "esport",
+    78: "triathlon",
+    79: "duathlon",
+    80: "brick",
+    81: "swim_run",
+    82: "adventure_race",
+    83: "trucker_workout",
+    84: "pickleball",
+    85: "padel",
+    86: "indoor_wheelchair_walk",
+    87: "indoor_wheelchair_run",
+    88: "indoor_hand_cycling",
+    90: "field",
+    91: "ice",
+    92: "ultimate",
+    93: "platform",
+    94: "squash",
+    95: "badminton",
+    96: "racquetball",
+    97: "table_tennis",
+    98: "overland",
+    99: "trolling_motor",
+    110: "fly_canopy",
+    111: "fly_paraglide",
+    112: "fly_paramotor",
+    113: "fly_pressurized",
+    114: "fly_navigate",
+    115: "fly_timer",
+    116: "fly_altimeter",
+    117: "fly_wx",
+    118: "fly_vfr",
+    119: "fly_ifr",
+    121: "dynamic_apnea",
+    123: "enduro",
+    124: "rucking",
+    125: "rally",
+    126: "pool_triathlon",
+    127: "e_bike_enduro",
+    147: "station",
+    254: "all",
+    255: "invalid",
 }
 
 CANONICAL_SPORTS: frozenset[str] = frozenset({*_SPORT_ALIASES.values(), UNKNOWN_SPORT})
@@ -88,6 +386,30 @@ CANONICAL_SPORTS: frozenset[str] = frozenset({*_SPORT_ALIASES.values(), UNKNOWN_
 
 def _alias_key(value: object) -> str:
     return "".join(char for char in str(value).casefold() if char.isalnum())
+
+
+def _fit_enum_name(value: object, names_by_id: Mapping[int, str]) -> object:
+    """Translate numeric enum values that an older FIT decoder does not know."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return names_by_id.get(value, value)
+    if isinstance(value, str) and value.strip().isdigit():
+        numeric = int(value.strip())
+        return names_by_id.get(numeric, value)
+    return value
+
+
+def fit_sport_name(value: object) -> str | None:
+    """Return the decoded Garmin sport name, including newer numeric enum IDs."""
+    decoded = _fit_enum_name(value, _GARMIN_SPORT_NAMES_BY_ID)
+    return str(decoded).lower() if decoded is not None else None
+
+
+def fit_sub_sport_name(value: object) -> str | None:
+    """Return the decoded Garmin sub-sport name, including newer numeric enum IDs."""
+    decoded = _fit_enum_name(value, _GARMIN_SUB_SPORT_NAMES_BY_ID)
+    return str(decoded).lower() if decoded is not None else None
 
 
 def canonical_sport(value: object) -> str | None:
@@ -107,7 +429,7 @@ def normalize_sport(value: object) -> str | None:
     """Canonicalize when recognised, otherwise keep the source's word in snake_case.
 
     For sources whose value is still meaningful when we do not recognise it (chat
-    text naming ``kitesurfing``), so it is stored consistently instead of dropped.
+    text naming ``orienteering``), so it is stored consistently instead of dropped.
     """
     if value is None:
         return None
@@ -116,3 +438,23 @@ def normalize_sport(value: object) -> str | None:
         return canonical
     words = "".join(char if char.isalnum() else " " for char in str(value).casefold()).split()
     return "_".join(words) or None
+
+
+def resolve_sport(sport: object, sub_sport: object = None) -> str:
+    """Resolve a declared sport to a bucket, using ``sub_sport`` for ``training``.
+
+    A recognised parent wins outright; its ``sub_sport`` is only detail (``running`` +
+    ``trail`` stays ``running``). The one ambiguous parent is FIT's top-level
+    ``training``, which disambiguates through a small ``sub_sport`` table and
+    otherwise falls back to ``general``.
+    """
+    sport_name = fit_sport_name(sport)
+    sub_sport_name = fit_sub_sport_name(sub_sport)
+    canonical = canonical_sport(sport_name)
+    if canonical is not None:
+        return canonical
+    if _alias_key(sport_name) == "training" and sub_sport_name is not None:
+        resolved = _SUB_SPORT_RESOLUTIONS.get(_alias_key(sub_sport_name))
+        if resolved is not None:
+            return resolved
+    return UNKNOWN_SPORT

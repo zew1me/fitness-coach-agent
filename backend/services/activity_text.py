@@ -114,7 +114,7 @@ class ActivityTextExtraction(BaseModel):
         default=None,
         description=(
             "One of cycling, running, swimming, rowing, hiking, walking, strength, yoga, "
-            "mobility; another lowercase word only when none of these fit."
+            "mobility, cardio; another lowercase word only when none of these fit."
         ),
     )
     sport_confidence: float | None = Field(default=None, ge=0, le=1)

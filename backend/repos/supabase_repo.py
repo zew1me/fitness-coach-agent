@@ -243,6 +243,14 @@ def _base_activity_summary(activity: Activity) -> dict[str, Any]:
 
 
 def _add_activity_session_summary(summary: dict[str, Any], activity: Activity) -> None:
+    raw_extraction = activity.raw_extraction or {}
+    # Preserve the file's classification detail alongside the collapsed endurance bucket.
+    if raw_extraction.get("declared_sport") is not None:
+        summary["session"]["declared_sport"] = raw_extraction["declared_sport"]
+    if raw_extraction.get("sub_sport") is not None:
+        summary["session"]["sub_sport"] = raw_extraction["sub_sport"]
+    if raw_extraction.get("device_profile_name") is not None:
+        summary["session"]["device_profile_name"] = raw_extraction["device_profile_name"]
     if activity.started_at is not None:
         summary["session"]["started_at"] = activity.started_at.isoformat()
     if activity.duration_seconds is not None:

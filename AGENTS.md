@@ -318,15 +318,19 @@ via `canonical_sport`, then pace inference, then `"general"`. A declared type wi
 pace inference for recordings too — pace misreads a stop-heavy ride as a run, and the
 file simply says which it is.
 
-**One sport vocabulary (#604).** `backend/engine/sport.py` owns the alias table, and
-ingestion paths go through it instead of keeping their own spelling: declared GPX/TCX/FIT
-course types, TCX `Activity` sport, Intervals sync and chat-text extraction
-(`normalize_sport`, which keeps unrecognised words in snake_case). Strength is
-`"strength"`, matching Intervals and the plan `workout_type`. One gap remains until #604's
-sub_sport work lands: a FIT recording still stores its session `sport` lowercased as-is, so
-gym sessions arrive as `training`. That bare word is deliberately not an alias, because it
-also covers yoga and mobility, so only its `sub_sport` can resolve it. Plan-workout sports
-are not canonicalized yet either.
+**One sport vocabulary (#604).** `backend/engine/sport.py` owns the alias table, collapsing
+the full Garmin sport enum (profile 21.222.0) into a small set of endurance buckets that
+group the same training stimulus: cycling (including e-bike and mountain bike), running,
+swimming, rowing (rowing, kayaking, canoeing and SUP), hiking, walking, strength, yoga,
+mobility and cardio. Other recognised Garmin sports fold into `"general"` rather than
+minting categories of their own. All ingestion paths and `_pair_score` use this table,
+so an activity and a plan with different spellings of one bucket still match. FIT
+recordings preserve their decoded `sport`, `sub_sport` and `device_profile_name` in
+`raw_extraction` and the activity summary; the ambiguous FIT `training` parent resolves through a small
+`sub_sport` table (`strength_training` → strength, `yoga` → yoga,
+`flexibility_training` → mobility, `cardio_training` → cardio) and otherwise stays
+`"general"`. Plan-workout sports are not canonicalized at write time; matching handles the
+aliases at comparison time.
 
 **Never reintroduce a hardcoded sport fallback.** Pace inference needs elapsed time,
 which a course has none of, so the old `"running"` default labelled every uploaded ride

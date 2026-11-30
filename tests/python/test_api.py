@@ -1738,7 +1738,7 @@ def test_resolve_activity_file_format_rejects_unknown_type() -> None:
     assert exc_info.value.detail == "Unsupported activity file type."
 
 
-def test_build_uploaded_activity_uses_resolved_format_for_source_and_date_provenance(
+def test_build_uploaded_activity_preserves_source_date_and_classification_details(
     monkeypatch,
 ) -> None:
     from backend.engine.gpx_parser import ParsedActivity
@@ -1748,6 +1748,9 @@ def test_build_uploaded_activity_uses_resolved_format_for_source_and_date_proven
         activity_date=datetime(2026, 7, 5, tzinfo=UTC).date(),
         started_at=datetime(2026, 7, 6, 3, 31, 48, tzinfo=UTC),
         utc_offset_seconds=-25200,
+        declared_sport="e_biking",
+        sub_sport="road",
+        device_profile_name="Road",
     )
     captured: dict[str, str] = {}
 
@@ -1772,6 +1775,12 @@ def test_build_uploaded_activity_uses_resolved_format_for_source_and_date_proven
     assert activity.raw_extraction is not None
     assert activity.raw_extraction["utc_offset_seconds"] == -25200
     assert activity.raw_extraction["activity_date_source"] == "fit_local_timestamp"
+    assert activity.raw_extraction["declared_sport"] == "e_biking"
+    assert activity.raw_extraction["sub_sport"] == "road"
+    assert activity.raw_extraction["device_profile_name"] == "Road"
+    assert activity.activity_summary["session"]["declared_sport"] == "e_biking"
+    assert activity.activity_summary["session"]["sub_sport"] == "road"
+    assert activity.activity_summary["session"]["device_profile_name"] == "Road"
 
 
 @pytest.mark.asyncio

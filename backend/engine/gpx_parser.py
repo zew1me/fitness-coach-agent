@@ -17,7 +17,13 @@ from backend.engine.course_profile import (
     summarize_course_with_totals,
 )
 from backend.engine.hrv import HRVSummary, summarize_hrv
-from backend.engine.sport import UNKNOWN_SPORT, canonical_sport
+from backend.engine.sport import (
+    UNKNOWN_SPORT,
+    canonical_sport,
+    fit_sport_name,
+    fit_sub_sport_name,
+    resolve_sport,
+)
 
 CYCLING_INFERRED_PACE_SEC_KM = 180
 MIN_RR_INTERVAL_MS = 300
@@ -45,6 +51,11 @@ class ParsedActivity:
     rr_intervals_ms: list[int] | None = None
     hrv_summary: HRVSummary | None = None
     utc_offset_seconds: int | None = None
+    # The source's own classification, kept so collapsing `sport` to an endurance bucket
+    # loses nothing downstream can use. FIT recordings only.
+    declared_sport: str | None = None
+    sub_sport: str | None = None
+    device_profile_name: str | None = None
 
 
 @dataclass
@@ -291,7 +302,10 @@ def _extract_gpx_simple_extension(
 
 @dataclass
 class _FitSessionSummary:
+    # Raw `session.sport`, kept verbatim until `resolved_sport` collapses it below.
     sport: str = "general"
+    sub_sport: str | None = None
+    device_profile_name: str | None = None
     start_time: datetime | None = None
     elapsed_total: float = 0.0
     timer_total: float = 0.0
@@ -304,8 +318,16 @@ class _FitSessionSummary:
     avg_power: int | None = None
     avg_cadence: int | None = None
 
-    def set_sport(self, value: Any) -> None:
-        self.sport = str(value).lower()
+    @property
+    def declared_sport(self) -> str:
+        # fitparse 1.2.0 emits newer sport enums as numbers; restore their official names.
+        return fit_sport_name(self.sport) or UNKNOWN_SPORT
+
+    @property
+    def resolved_sport(self) -> str:
+        # A recognised parent wins; the ambiguous `training` parent resolves through
+        # its `sub_sport` (gym sessions arrive as `training` + `strength_training`).
+        return resolve_sport(self.sport, self.sub_sport)
 
     def set_start_time(self, value: Any) -> None:
         if isinstance(value, datetime) and (self.start_time is None or value < self.start_time):
@@ -341,7 +363,6 @@ class _FitSessionSummary:
 _FitFieldApplier = Callable[[_FitSessionSummary, Any], None]
 
 _FIT_SESSION_FIELD_APPLIERS: dict[str, _FitFieldApplier] = {
-    "sport": _FitSessionSummary.set_sport,
     "start_time": _FitSessionSummary.set_start_time,
     "total_elapsed_time": _FitSessionSummary.add_elapsed_time,
     "total_timer_time": _FitSessionSummary.add_timer_time,
@@ -361,12 +382,18 @@ def _extract_fit_session_summary(fit: Any) -> _FitSessionSummary:
     # workouts). Sum durations across all of them rather than overwriting, so
     # a trailing short session doesn't silently replace the real total.
     for record in fit.get_messages("session"):
-        for field in record.fields:
-            if field.value is None:
+        fields = {field.name: field.value for field in record.fields if field.value is not None}
+        if "sport" in fields:
+            # Replace sport and sub_sport together so one session cannot borrow the
+            # ambiguous-parent evidence from another session in a multi-sport file.
+            summary.sport = str(fields["sport"]).lower()
+            summary.sub_sport = fit_sub_sport_name(fields.get("sub_sport"))
+        for name, value in fields.items():
+            if name in {"sport", "sub_sport"}:
                 continue
-            applier = _FIT_SESSION_FIELD_APPLIERS.get(field.name)
+            applier = _FIT_SESSION_FIELD_APPLIERS.get(name)
             if applier is not None:
-                applier(summary, field.value)
+                applier(summary, value)
 
     return summary
 
@@ -536,8 +563,14 @@ def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
             local_start_time += timedelta(seconds=utc_offset_seconds)
         activity_date = local_start_time.date()
 
+    # The editable device profile name is only a hint; sport/sub_sport decide the bucket.
+    for message in fit.get_messages("sport"):
+        profile_name = _fit_field(message, "name")
+        if profile_name is not None and session_summary.device_profile_name is None:
+            session_summary.device_profile_name = str(profile_name)
+
     return ParsedActivity(
-        sport=session_summary.sport,
+        sport=session_summary.resolved_sport,
         activity_date=activity_date,
         started_at=session_summary.start_time,
         duration_seconds=duration,
@@ -553,6 +586,9 @@ def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
         rr_intervals_ms=rr_intervals if rr_intervals else None,
         hrv_summary=summarize_hrv(rr_intervals) if rr_intervals else None,
         utc_offset_seconds=utc_offset_seconds,
+        declared_sport=session_summary.declared_sport,
+        sub_sport=session_summary.sub_sport,
+        device_profile_name=session_summary.device_profile_name,
     )
 
 

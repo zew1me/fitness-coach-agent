@@ -1808,10 +1808,13 @@ def _build_uploaded_activity_or_course(  # noqa: PLR0913
                 else "utc_fallback"
             ),
             "content_type": content_type,
+            "declared_sport": parsed.declared_sport,
+            "device_profile_name": parsed.device_profile_name,
             "filename": filename,
             "hrv": parsed.hrv_summary,
             "public_url": public_url,
             "rr_interval_count": len(parsed.rr_intervals_ms or []),
+            "sub_sport": parsed.sub_sport,
             "utc_offset_seconds": parsed.utc_offset_seconds,
         },
     )
