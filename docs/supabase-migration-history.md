@@ -803,14 +803,15 @@ any row. The zero-hole check is evidence of source coverage at the time of the s
 proof of coverage. Production received a new activity at 2026-11-25 05:05 UTC; its source
 exists, and the log query returned no matching trigger message for that window.
 
-**Gate status: PR C is still blocked.** The telemetry covers one 24-hour window, not a reviewed
-observation window, and the log stream has never been shown to contain a positive capture
-example, so absence of the line is weak evidence on its own. Before PR C, record a multi-day
-window (one explicit 24-hour query per day, with the positive-control row count) for each
-environment, and confirm every deployed ingestion writer uses `create_activity_with_source`.
+**Gate status: PR C is still blocked.** The snapshot covers only one 24-hour window and
+includes no positive capture example. A zero-capture window counts toward the gate only after
+the trigger message has been shown to reach that environment's log pipeline, as required by
+[the runbook](activity-sources-backfill.md#rollout-record--contract-gate). Then record a reviewed
+multi-day window (one explicit 24-hour query per day, with the total log row count) in each
+project and confirm every deployed ingestion writer uses `create_activity_with_source`.
 Do not remove the legacy trigger or progress table based on migration presence alone, and do
-not re-run `run` in a completed environment (see the runbook). Local test results do not
-satisfy either hosted environment's gate.
+not re-run `run` in a completed environment. Local test results do not satisfy either hosted
+environment's gate.
 
 ## 20261106120000 — drop legacy chat `content` column and `chat_attachments` (2026-11-06)
 

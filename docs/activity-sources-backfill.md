@@ -146,8 +146,9 @@ live-source errors, and capture errors instead.
 
 For legacy-capture telemetry, query the project's `postgres_logs` with an **explicit**
 `iso_timestamp_start`/`iso_timestamp_end` (each query covers at most 24 hours; repeat per day
-of the observation window), and include a positive control — the total `postgres_logs` row
-count — so an empty result is distinguishable from a missing log stream:
+of the observation window). Include the total `postgres_logs` row count as a stream-health
+check. A nonzero total shows the stream contains logs, not that it captures the trigger's
+`LOG` message:
 
 ```sql
 select count(*) as all_postgres_logs,
@@ -202,14 +203,21 @@ invocation run forever. Hitting the budget exits 1 with progress preserved. Resu
 
 Record each environment's actual results in [migration history](supabase-migration-history.md):
 
-| Evidence                                            | Required before PR C                                                                                                                 |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Correct linked project / applied migration versions | Explicitly checked per environment                                                                                                   |
-| Backfill checkpoint                                 | `completed_at` is non-null                                                                                                           |
-| Global verification                                 | Zero holes, zero live-source errors, zero capture errors; two clean passes                                                           |
-| Legacy-insert telemetry                             | No `activity_sources: legacy activities insert captured by bootstrap trigger` captures over a reviewed deployment observation window |
-| Writer deployment                                   | Every deployed ingestion writer uses the shadow RPC                                                                                  |
-| Direct-insert test fixtures                         | Converted to the RPC before revocation                                                                                               |
+| Evidence                                            | Required before PR C                                                                                                                |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Correct linked project / applied migration versions | Explicitly checked per environment                                                                                                  |
+| Backfill checkpoint                                 | `completed_at` is non-null                                                                                                          |
+| Global verification                                 | Zero holes, zero live-source errors, zero capture errors; two clean passes                                                          |
+| Legacy-insert telemetry                             | Trigger message shown to reach each hosted log pipeline, then zero captures over a reviewed multi-day deployment observation window |
+| Writer deployment                                   | Every deployed ingestion writer uses the shadow RPC                                                                                 |
+| Direct-insert test fixtures                         | Converted to the RPC before revocation                                                                                              |
+
+Before counting a zero-capture window, confirm the logging configuration in **each** hosted
+project and find a known `activity_sources: legacy activities insert captured by bootstrap trigger`
+message through the same query, or provide equivalent end-to-end evidence that the pipeline
+captures that message. Then review a separate multi-day observation window with no captures.
+A local positive test or a nonzero total log count does not satisfy the hosted check. If evidence
+is missing, keep PR C blocked; do not generate a hosted test write without separate approval.
 
 Do not substitute “migration applied” or “deploy requested” for these checks. PR C must revoke
 application direct INSERT first, then drop the trigger and progress table, in a separately
