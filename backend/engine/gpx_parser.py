@@ -460,7 +460,7 @@ def _extract_fit_course(fit: Any) -> ParsedCourse | None:
 
     course = course_messages[0] if course_messages else None
     name = _fit_field(course, "name") if course else None
-    sport = (canonical_sport(_fit_field(course, "sport")) if course else None) or UNKNOWN_SPORT
+    sport = resolve_sport(_fit_field(course, "sport")) if course else UNKNOWN_SPORT
 
     # `lap` carries the authoritative totals. `record` is walked only for grades,
     # and a course without a usable record stream simply reports grades as None.

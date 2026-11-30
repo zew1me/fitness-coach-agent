@@ -391,6 +391,17 @@ def test_parse_fit_course_without_records_omits_grades_rather_than_faking_them(
     assert course.profile.max_grade_pct is None
 
 
+def test_parse_fit_course_decodes_numeric_sport_ids(
+    _patch_fitparse: dict[str, list[_FakeMessage]], tmp_path: Path
+) -> None:
+    _patch_fitparse["course"] = [_fit_message(sport=88)]
+
+    course = parse_fit(tmp_path / "course.fit")
+
+    assert isinstance(course, ParsedCourse)
+    assert course.sport == "rowing"
+
+
 def test_parse_fit_course_with_unmappable_sport_reports_unknown(
     _patch_fitparse: dict[str, list[_FakeMessage]],
     tmp_path: Path,
