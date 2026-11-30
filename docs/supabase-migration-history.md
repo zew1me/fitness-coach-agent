@@ -791,15 +791,17 @@ hosted project. Both projects' latest applied migration was `20261118061831`, an
 | --------------------------------------------------------- | -------------------------------- | ----------------------------------- |
 | Backfill `completed_at`                                   | 2026-11-04 06:21:50 UTC          | 2026-11-04 06:22:44 UTC             |
 | `clean_passes` / `drained_at` set                         | 2 / yes                          | 2 / yes                             |
-| `processed_rows` + `rows_after_checkpoint` = `activities` | 54 + 7 = 61                      | 180 + 32 = 212                      |
+| `processed_rows` / `rows_after_checkpoint` / `activities` | 54 / 7 / 61                      | 180 / 32 / 212                      |
 | Holes / live-source errors / capture errors               | 0 / 0 / 0                        | 0 / 0 / 0                           |
 | `rerun_conflicts` (rows a re-run of `run` would abort on) | 0                                | 0                                   |
 | Legacy-insert trigger present                             | yes (expected until PR C)        | yes (expected until PR C)           |
 | Legacy-capture log lines, 2026-11-25 04:00 → 11-26 04:00Z | 0 (of 9 `postgres_logs` rows)    | 0 (of 41 `postgres_logs` rows)      |
 
-The rows after the checkpoint were created after the 2026-11-04 drain and carry sources from
-the shadow writer, so the arithmetic above accounts for every activity. Production received a
-new activity at 2026-11-25 05:05 UTC; its source exists and no trigger capture was logged.
+The status query does not identify whether the shadow writer or the legacy trigger captured
+any row. The zero-hole check is evidence of source coverage at the time of the snapshot;
+`processed_rows` can count a row more than once after a rewind, so the row counts are not
+proof of coverage. Production received a new activity at 2026-11-25 05:05 UTC; its source
+exists, and the log query returned no matching trigger message for that window.
 
 **Gate status: PR C is still blocked.** The telemetry covers one 24-hour window, not a reviewed
 observation window, and the log stream has never been shown to contain a positive capture
