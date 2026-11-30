@@ -330,7 +330,9 @@ recordings preserve their decoded `sport`, `sub_sport` and `device_profile_name`
 `sub_sport` table (`strength_training` → strength, `yoga` → yoga,
 `flexibility_training` → mobility, `cardio_training` → cardio) and otherwise stays
 `"general"`. Plan-workout sports are not canonicalized at write time; matching handles the
-aliases at comparison time.
+aliases at comparison time. Endurance buckets are not sport-specific metric semantics:
+running threshold recalibration uses actual running disciplines only, never inline skating
+or cross-country skiing merely because they share the running aggregate.
 
 **Never reintroduce a hardcoded sport fallback.** Pace inference needs elapsed time,
 which a course has none of, so the old `"running"` default labelled every uploaded ride
