@@ -3,9 +3,9 @@
 Activities arrive from FIT/GPX/TCX uploads, Intervals sync, chat text, and coach edits,
 and each source spells the same sport differently (`Ride`, `virtualride`,
 `strength_training`, `WeightTraining`, ...). Sport is a hard equality gate in plan
-matching (`backend/services/compliance.py`), so two spellings of one sport silently
-fail to match. Every path canonicalizes through this module instead of keeping its own
-table.
+matching (`backend/services/compliance.py`), so two spellings of one sport can fail
+to match. Supported ingestion paths and the matcher use this shared table; FIT
+recordings and plan-workout writes are not yet canonicalized at ingestion.
 """
 
 from __future__ import annotations
