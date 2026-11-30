@@ -809,9 +809,10 @@ the trigger message has been shown to reach that environment's log pipeline, as 
 [the runbook](activity-sources-backfill.md#rollout-record--contract-gate). Then record a reviewed
 multi-day window (one explicit 24-hour query per day, with the total log row count) in each
 project and confirm every deployed ingestion writer uses `create_activity_with_source`.
-Do not remove the legacy trigger or progress table based on migration presence alone, and do
-not re-run `run` in a completed environment. Local test results do not satisfy either hosted
-environment's gate.
+Do not remove the legacy trigger or progress table based on migration presence alone.
+If `completed_at` is set, use the read-only status check. Only re-run `run` to repair confirmed
+holes, and only after the [recovery checks](activity-sources-backfill.md#interruption-and-recovery)
+allow it. Local test results do not satisfy either hosted environment's gate.
 
 ## 20261106120000 — drop legacy chat `content` column and `chat_attachments` (2026-11-06)
 
