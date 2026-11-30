@@ -1,5 +1,6 @@
 import pytest
 
+from backend.engine.gpx_parser import _normalize_tcx_sport
 from backend.engine.sport import CANONICAL_SPORTS, canonical_sport, normalize_sport
 from backend.services.activity_text import ActivityTextExtraction
 from backend.services.intervals import map_intervals_activity
@@ -100,3 +101,18 @@ def test_text_extraction_canonicalizes_sport() -> None:
     extraction = ActivityTextExtraction.model_validate({"sport": "strength_training"})
 
     assert extraction.sport == "strength"
+
+
+@pytest.mark.parametrize(
+    ("declared", "expected"),
+    [
+        ("Biking", "cycling"),
+        ("Running", "running"),
+        ("Walk", "walking"),
+        ("Snowboarding", "downhillskiing"),
+        ("Other", "other"),
+        (None, "general"),
+    ],
+)
+def test_tcx_sport_goes_through_the_shared_vocabulary(declared: str | None, expected: str) -> None:
+    assert _normalize_tcx_sport(declared) == expected

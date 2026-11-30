@@ -749,10 +749,11 @@ def _first_text(element: ET.Element, tag_name: str) -> str | None:
 
 def _normalize_tcx_sport(sport: str | None) -> str:
     if not sport:
-        return "general"
+        return UNKNOWN_SPORT
+    canonical = canonical_sport(sport)
+    if canonical is not None:
+        return canonical
     normalized = sport.lower()
-    if normalized in {"biking", "cycling"}:
-        return "cycling"
     if normalized in {"snowboarding", "downhillskiing"}:
         return "downhillskiing"
     return normalized
