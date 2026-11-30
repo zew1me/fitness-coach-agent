@@ -6,7 +6,6 @@ import pytest
 from backend.engine.gpx_parser import (
     ParsedActivity,
     ParsedCourse,
-    _canonical_sport,
     parse_gpx,
     parse_tcx,
 )
@@ -407,27 +406,6 @@ def test_parse_gpx_declared_type_beats_the_pace_heuristic(tmp_path: Path) -> Non
     assert isinstance(activity, ParsedActivity)
 
     assert activity.sport == "cycling"
-
-
-@pytest.mark.parametrize(
-    ("declared", "expected"),
-    [
-        ("Trail_Run", "running"),
-        ("trail run", "running"),
-        ("TrailRun", "running"),
-        ("  RIDE  ", "cycling"),
-        ("mountain-biking", "cycling"),
-        ("Open Water Swim", "swimming"),
-        ("Hike", "hiking"),
-        ("rowing", "rowing"),
-        ("1", None),
-        ("kitesurfing", None),
-        ("", None),
-        (None, None),
-    ],
-)
-def test_canonical_sport_normalizes_known_dialects(declared: object, expected: str | None) -> None:
-    assert _canonical_sport(declared) == expected
 
 
 def test_parse_tcx_course_file_is_a_course(tmp_path: Path) -> None:

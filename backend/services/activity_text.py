@@ -11,9 +11,10 @@ from typing import Any, Literal, TypedDict
 
 import httpx
 from httpx_retries import Retry, aretry_request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend.config import settings
+from backend.engine.sport import normalize_sport
 from backend.engine.tss import compute_tss
 from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.training import Activity
@@ -109,7 +110,13 @@ class NutritionEstimate(BaseModel):
 
 
 class ActivityTextExtraction(BaseModel):
-    sport: str | None = None
+    sport: str | None = Field(
+        default=None,
+        description=(
+            "One of cycling, running, swimming, rowing, hiking, walking, strength, yoga, "
+            "mobility; another lowercase word only when none of these fit."
+        ),
+    )
     sport_confidence: float | None = Field(default=None, ge=0, le=1)
     sub_sport: str | None = None
     sub_sport_confidence: float | None = Field(default=None, ge=0, le=1)
@@ -142,6 +149,13 @@ class ActivityTextExtraction(BaseModel):
     food_items: list[ExtractedFoodItem] = Field(default_factory=list)
     nutrition_estimates: list[NutritionEstimate] = Field(default_factory=list)
     additional_important_data: list[AdditionalImportantData] = Field(default_factory=list)
+
+    @field_validator("sport", mode="after")
+    @classmethod
+    def _canonicalize_sport(cls, value: str | None) -> str | None:
+        # The model names one sport many ways (`strength_training`, `Weight Training`);
+        # store the shared canonical value so it can match plans and Intervals rows.
+        return normalize_sport(value)
 
 
 @dataclass

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime, timedelta
@@ -17,60 +17,12 @@ from backend.engine.course_profile import (
     summarize_course_with_totals,
 )
 from backend.engine.hrv import HRVSummary, summarize_hrv
+from backend.engine.sport import UNKNOWN_SPORT, canonical_sport
 
 CYCLING_INFERRED_PACE_SEC_KM = 180
 MIN_RR_INTERVAL_MS = 300
 MAX_RR_INTERVAL_MS = 2000
 SECONDS_TO_MS_THRESHOLD = 10
-
-# What we call a sport we cannot determine. Already the fallback used by
-# `_FitSessionSummary` and `_normalize_tcx_sport`, and a permitted value in the
-# `sport_thresholds` check constraint — so nothing downstream needs to learn it.
-UNKNOWN_SPORT = "general"
-
-# Declared-sport vocabulary. Route files name their sport in wildly different
-# dialects (`<type>` in GPX, `sport` on a FIT course message), and the value is
-# free text, so map only what we recognise onto the canonical set and let anything
-# else fall through to inference. Keys are alphanumeric-only; see `_canonical_sport`.
-_SPORT_ALIASES: Mapping[str, str] = {
-    "bike": "cycling",
-    "biking": "cycling",
-    "cycle": "cycling",
-    "cycling": "cycling",
-    "ebikeride": "cycling",
-    "gravelride": "cycling",
-    "mountainbiking": "cycling",
-    "mtb": "cycling",
-    "ride": "cycling",
-    "roadcycling": "cycling",
-    "virtualride": "cycling",
-    "hike": "hiking",
-    "hiking": "hiking",
-    "openwaterswim": "swimming",
-    "swim": "swimming",
-    "swimming": "swimming",
-    "row": "rowing",
-    "rowing": "rowing",
-    "run": "running",
-    "running": "running",
-    "trailrun": "running",
-    "trailrunning": "running",
-    "virtualrun": "running",
-}
-
-
-def _canonical_sport(value: object) -> str | None:
-    """Map a declared sport onto the canonical set, or ``None`` if unrecognised.
-
-    Casefolds and drops non-alphanumerics, so ``Trail_Run``, ``trail run``, and
-    ``TrailRun`` all collapse to the same key. Returning ``None`` rather than
-    guessing matters: Strava writes a numeric ``<type>1</type>``, which must fall
-    through to inference instead of poisoning the result.
-    """
-    if value is None:
-        return None
-    normalized = "".join(char for char in str(value).casefold() if char.isalnum())
-    return _SPORT_ALIASES.get(normalized)
 
 
 @dataclass
@@ -244,7 +196,7 @@ def _absorb_gpx_container_metadata(summary: _GpxSummary, container: Any) -> None
     sitting beside a route that has one should still resolve.
     """
     if summary.declared_sport is None:
-        summary.declared_sport = _canonical_sport(getattr(container, "type", None))
+        summary.declared_sport = canonical_sport(getattr(container, "type", None))
     if summary.name is None:
         name = getattr(container, "name", None)
         summary.name = str(name) if name else None
@@ -481,7 +433,7 @@ def _extract_fit_course(fit: Any) -> ParsedCourse | None:
 
     course = course_messages[0] if course_messages else None
     name = _fit_field(course, "name") if course else None
-    sport = (_canonical_sport(_fit_field(course, "sport")) if course else None) or UNKNOWN_SPORT
+    sport = (canonical_sport(_fit_field(course, "sport")) if course else None) or UNKNOWN_SPORT
 
     # `lap` carries the authoritative totals. `record` is walked only for grades,
     # and a course without a usable record stream simply reports grades as None.

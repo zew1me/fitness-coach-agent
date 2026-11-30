@@ -15,6 +15,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from pydantic import ValidationError
 
 from backend.config import settings
+from backend.engine.sport import UNKNOWN_SPORT, canonical_sport
 from backend.models.intervals import (
     IntervalsAuthorizationResponse,
     IntervalsConnectionCreate,
@@ -34,28 +35,6 @@ INTERVALS_API_BASE = "https://intervals.icu/api/v1"
 INTERVALS_DEFAULT_SCOPE = "ACTIVITY:READ,WELLNESS:READ,CALENDAR:READ"
 INTERVALS_STATE_TYPE = "intervals_oauth_state"
 _ISO_DATE_LENGTH = 10
-
-_INTERVALS_SPORT_MAP = {
-    "ride": "cycling",
-    "virtualride": "cycling",
-    "ebikeride": "cycling",
-    "emountainbikeride": "cycling",
-    "mountainbikeride": "cycling",
-    "gravelride": "cycling",
-    "handcycle": "cycling",
-    "velomobile": "cycling",
-    "run": "running",
-    "virtualrun": "running",
-    "trailrun": "running",
-    "swim": "swimming",
-    "rowing": "rowing",
-    "hike": "hiking",
-    "walk": "walking",
-    "snowshoe": "walking",
-    "weighttraining": "strength",
-    "crossfit": "strength",
-    "yoga": "yoga",
-}
 
 
 class IntervalsConfigurationError(RuntimeError):
@@ -383,8 +362,9 @@ def map_intervals_activity(user_id: str, item: dict[str, Any]) -> Activity | Non
 
 
 def _map_intervals_sport(value: object) -> str:
-    normalized = str(value or "").strip().casefold().replace("_", "").replace(" ", "")
-    return _INTERVALS_SPORT_MAP.get(normalized, "general")
+    # Intervals types (`VirtualRide`, `WeightTraining`, ...) are in the shared alias
+    # table, so a synced ride and an uploaded FIT of the same ride agree on sport.
+    return canonical_sport(value) or UNKNOWN_SPORT
 
 
 def _parse_activity_dates(item: dict[str, Any]) -> tuple[date | None, datetime | None]:

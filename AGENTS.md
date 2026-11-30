@@ -314,9 +314,16 @@ pace — and returned with `kind: "course"`, **writing nothing**. Saved activiti
 `analysis_unavailable_reason`; it never fails the upload.
 
 Sport resolves in three steps: the file's declared type (`<type>`, FIT `course.sport`)
-via `_canonical_sport`, then pace inference, then `"general"`. A declared type wins over
+via `canonical_sport`, then pace inference, then `"general"`. A declared type wins over
 pace inference for recordings too — pace misreads a stop-heavy ride as a run, and the
 file simply says which it is.
+
+**One sport vocabulary (#604).** `backend/engine/sport.py` owns the alias table. Every
+ingestion path goes through it instead of keeping its own spelling: file parsers, Intervals
+sync and chat-text extraction (`normalize_sport`, which keeps unrecognised words in
+snake_case). Strength is `"strength"`, matching Intervals and the plan `workout_type`.
+FIT's bare `training` is deliberately not an alias, because it also covers yoga and
+mobility, so only its `sub_sport` can resolve it.
 
 **Never reintroduce a hardcoded sport fallback.** Pace inference needs elapsed time,
 which a course has none of, so the old `"running"` default labelled every uploaded ride
