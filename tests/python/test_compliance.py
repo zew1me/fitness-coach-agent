@@ -3,6 +3,7 @@
 from datetime import date
 
 from backend.models.training import Activity, PlanWorkout, TrainingPlan
+from backend.services.activity_text import ActivityTextExtraction
 from backend.services.compliance import (
     COMPLIANCE_WINDOW_DAYS,
     UNCONFIRMED_MAX_AGE_DAYS,
@@ -136,6 +137,13 @@ class TestMatching:
         different = _activity(activity_date=date(2026, 7, 1), sport="orienteering race")
         assert len(match_activities_to_workouts([workout], [same], today=TODAY)) == 1
         assert match_activities_to_workouts([workout], [different], today=TODAY) == []
+
+    def test_multiword_unknown_chat_sport_matches_the_same_plan_text(self) -> None:
+        extraction = ActivityTextExtraction.model_validate({"sport": "orienteering race"})
+        assert extraction.sport == "orienteering_race"
+        workout = _workout(workout_date=date(2026, 7, 1), sport="orienteering race")
+        activity = _activity(activity_date=date(2026, 7, 1), sport=extraction.sport)
+        assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
 
     def test_ambiguous_training_does_not_match_strength(self) -> None:
         workout = _workout(workout_date=date(2026, 7, 1), sport="training")

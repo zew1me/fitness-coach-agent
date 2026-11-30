@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
-from backend.engine.sport import UNKNOWN_SPORT, canonical_sport
+from backend.engine.sport import UNKNOWN_SPORT, canonical_sport, normalize_sport
 from backend.models.training import Activity, PlanWorkout, TrainingPlan
 
 COMPLIANCE_WINDOW_DAYS = 28
@@ -53,7 +53,11 @@ def _sport_for_matching(value: str) -> str:
     # `general` aggregates many unrelated sports; it is not proof of a match. Compare the
     # original spelling for those and unrecognized sports, preserving exact-match fallback.
     canonical = canonical_sport(value)
-    if canonical is None or canonical == UNKNOWN_SPORT:
+    if canonical is None:
+        # Chat extraction stores unknown multiword sports in snake_case; plan writes
+        # retain spaces. Use the same fallback representation on both sides.
+        return normalize_sport(value) or value.strip().casefold()
+    if canonical == UNKNOWN_SPORT:
         return value.strip().casefold()
     return canonical
 
