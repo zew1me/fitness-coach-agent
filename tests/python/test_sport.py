@@ -21,6 +21,12 @@ from backend.services.intervals import map_intervals_activity
         ("Surf", "surfing"),
         ("Surfing", "surfing"),
         ("windsurfing", None),
+        ("Kayak", "kayaking"),
+        ("kayaking", "kayaking"),
+        ("stand_up_paddleboarding", "stand_up_paddleboarding"),
+        ("stand-up paddleboard", "stand_up_paddleboarding"),
+        ("SUP", "stand_up_paddleboarding"),
+        ("paddling", None),
         ("strength_training", "strength"),
         ("Weight Training", "strength"),
         ("WeightTraining", "strength"),
@@ -48,7 +54,6 @@ def test_canonical_sport_does_not_guess_fit_training() -> None:
     [
         ("Strength Training", "strength"),
         ("Kite Surfing", "kite_surfing"),
-        ("stand-up paddleboarding", "stand_up_paddleboarding"),
         ("  ", None),
         (None, None),
     ],
@@ -107,6 +112,23 @@ def test_intervals_sync_recognizes_surfing() -> None:
     )
     assert activity is not None
     assert activity.sport == "surfing"
+
+
+@pytest.mark.parametrize(
+    ("intervals_type", "expected"),
+    [
+        ("Kayaking", "kayaking"),
+        ("StandUpPaddling", "stand_up_paddleboarding"),
+        ("SUP", "stand_up_paddleboarding"),
+    ],
+)
+def test_intervals_water_sports(intervals_type: str, expected: str) -> None:
+    activity = map_intervals_activity(
+        "user-1",
+        {"id": "activity-1", "type": intervals_type, "start_date_local": "2026-07-14T08:30:00"},
+    )
+    assert activity is not None
+    assert activity.sport == expected
 
 
 def test_text_extraction_canonicalizes_sport() -> None:

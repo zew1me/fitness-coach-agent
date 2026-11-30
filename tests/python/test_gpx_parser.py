@@ -302,6 +302,16 @@ def test_parse_fit_course_message_yields_a_course_not_an_activity(
     assert course.profile.avg_grade_pct == 8.0
 
 
+@pytest.mark.parametrize("sport", ["kayaking", "stand_up_paddleboarding"])
+def test_parse_fit_course_preserves_paddling_sport(
+    _patch_fitparse: dict[str, list[_FakeMessage]], tmp_path: Path, sport: str
+) -> None:
+    _patch_fitparse["course"] = [_fit_message(sport=sport)]
+    course = parse_fit(tmp_path / "course.fit")
+    assert isinstance(course, ParsedCourse)
+    assert course.sport == sport
+
+
 def test_parse_fit_course_without_records_omits_grades_rather_than_faking_them(
     _patch_fitparse: dict[str, list[_FakeMessage]],
     tmp_path: Path,

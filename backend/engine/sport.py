@@ -69,6 +69,12 @@ _SPORT_ALIASES: Mapping[str, str] = {
     # Water sports stay distinct: a surf session is not swimming or windsurfing.
     "surf": "surfing",
     "surfing": "surfing",
+    "kayak": "kayaking",
+    "kayaking": "kayaking",
+    "standuppaddleboard": "stand_up_paddleboarding",
+    "standuppaddleboarding": "stand_up_paddleboarding",
+    "standuppaddling": "stand_up_paddleboarding",
+    "sup": "stand_up_paddleboarding",
     # yoga / mobility
     "yoga": "yoga",
     "flexibility": "mobility",
