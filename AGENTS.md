@@ -320,9 +320,9 @@ file simply says which it is.
 
 **One sport vocabulary (#604).** `backend/engine/sport.py` owns the alias table, collapsing
 the full Garmin sport enum (profile 21.222.0) into a small set of endurance buckets that
-group the same training stimulus: cycling (including e-bike and mountain bike), running,
-swimming, rowing (rowing, kayaking, canoeing and SUP), hiking, walking, strength, yoga,
-mobility and cardio. Other recognised Garmin sports fold into `"general"` rather than
+group the same training stimulus: cycling (including e-bike and mountain bike), running
+(including inline skating and cross-country skiing), swimming, rowing (rowing, kayaking,
+canoeing and SUP), hiking, walking, strength, yoga, mobility and cardio. Other recognised Garmin sports fold into `"general"` rather than
 minting categories of their own. All ingestion paths and `_pair_score` use this table,
 so an activity and a plan with different spellings of one bucket still match. FIT
 recordings preserve their decoded `sport`, `sub_sport` and `device_profile_name` in

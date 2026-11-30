@@ -8,10 +8,11 @@ to match. Every ingestion path and the matcher collapse to the same small set of
 endurance buckets instead of keeping its own table.
 
 The buckets group sports that produce the same training stimulus: e-bike and mountain
-biking are still ``cycling``, and kayaking / canoeing / stand-up paddleboarding join
-``rowing`` because a paddle sport is a paddle sport. Sports that do not map onto an
-endurance bucket (team sports, motorsport, towed water sports, snow sports, ...) fold
-into ``general`` rather than minting one category each. The source's own spelling is
+biking are still ``cycling``; inline skating and cross-country skiing join ``running``;
+and kayaking / canoeing / stand-up paddleboarding join ``rowing`` because a paddle sport
+is a paddle sport. Sports that do not map onto an endurance bucket (team sports,
+motorsport, towed water sports, other snow sports, ...) fold into ``general`` rather than
+minting one category each. The source's own spelling is
 still preserved where it matters: FIT recordings keep their decoded ``sport`` and
 ``sub_sport`` in the activity summary, so the collapse loses nothing downstream can use.
 """
@@ -47,9 +48,11 @@ _SPORT_ALIASES: Mapping[str, str] = {
     "roadcycling": "cycling",
     "velomobile": "cycling",
     "virtualride": "cycling",
-    # running
+    # running — gliding endurance sports have a similar sustained aerobic stimulus.
     "run": "running",
     "running": "running",
+    "crosscountryskiing": "running",
+    "inlineskating": "running",
     "trailrun": "running",
     "trailrunning": "running",
     "virtualrun": "running",
@@ -108,7 +111,6 @@ _SPORT_ALIASES: Mapping[str, str] = {
     "boating": "general",
     "boxing": "general",
     "cricket": "general",
-    "crosscountryskiing": "general",
     "dance": "general",
     "discgolf": "general",
     "diving": "general",
@@ -127,7 +129,6 @@ _SPORT_ALIASES: Mapping[str, str] = {
     "horsebackriding": "general",
     "hunting": "general",
     "iceskating": "general",
-    "inlineskating": "general",
     "jumpmaster": "general",
     "kitesurfing": "general",
     "lacrosse": "general",

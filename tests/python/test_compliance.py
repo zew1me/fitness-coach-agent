@@ -108,6 +108,12 @@ class TestMatching:
             activity = _activity(activity_date=date(2026, 7, 1), sport=recorded)
             assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
 
+    def test_gliding_endurance_sports_match_a_running_plan(self) -> None:
+        workout = _workout(workout_date=date(2026, 7, 1), sport="running")
+        for recorded in ("cross_country_skiing", "inline_skating"):
+            activity = _activity(activity_date=date(2026, 7, 1), sport=recorded)
+            assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
+
     def test_non_endurance_bucket_does_not_match_an_endurance_plan(self) -> None:
         workout = _workout(workout_date=date(2026, 7, 1), sport="swimming")
         activity = _activity(activity_date=date(2026, 7, 1), sport="surfing")
