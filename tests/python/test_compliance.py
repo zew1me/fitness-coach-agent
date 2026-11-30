@@ -93,6 +93,27 @@ class TestMatching:
         activity = _activity(activity_date=date(2026, 7, 1), sport="cycling")
         assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
 
+    def test_recognized_sport_aliases_match_in_both_directions(self) -> None:
+        for planned, recorded in (
+            ("strength_training", "strength"),
+            ("strength", "WeightTraining"),
+        ):
+            workout = _workout(workout_date=date(2026, 7, 1), sport=planned)
+            activity = _activity(activity_date=date(2026, 7, 1), sport=recorded)
+            assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
+
+    def test_unknown_sports_keep_exact_case_insensitive_comparison(self) -> None:
+        workout = _workout(workout_date=date(2026, 7, 1), sport=" Kite Surfing ")
+        same = _activity(activity_date=date(2026, 7, 1), sport="kite surfing")
+        different = _activity(activity_date=date(2026, 7, 1), sport="kite_surfing")
+        assert len(match_activities_to_workouts([workout], [same], today=TODAY)) == 1
+        assert match_activities_to_workouts([workout], [different], today=TODAY) == []
+
+    def test_ambiguous_training_does_not_match_strength(self) -> None:
+        workout = _workout(workout_date=date(2026, 7, 1), sport="training")
+        activity = _activity(activity_date=date(2026, 7, 1), sport="strength")
+        assert match_activities_to_workouts([workout], [activity], today=TODAY) == []
+
     def test_adjacent_day_matches(self) -> None:
         workout = _workout(workout_date=date(2026, 7, 1))
         activity = _activity(activity_date=date(2026, 7, 2))

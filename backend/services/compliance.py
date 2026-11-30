@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
+from backend.engine.sport import canonical_sport
 from backend.models.training import Activity, PlanWorkout, TrainingPlan
 
 COMPLIANCE_WINDOW_DAYS = 28
@@ -50,7 +51,10 @@ def _ratio(a: float, b: float) -> float:
 
 def _pair_score(workout: PlanWorkout, activity: Activity) -> float | None:
     """Score a candidate pair, or None when the pair is disqualified."""
-    if workout.sport.strip().casefold() != activity.sport.strip().casefold():
+    # Compare known aliases without collapsing distinct unknown sports to a generic value.
+    workout_sport = canonical_sport(workout.sport) or workout.sport.strip().casefold()
+    activity_sport = canonical_sport(activity.sport) or activity.sport.strip().casefold()
+    if workout_sport != activity_sport:
         return None
 
     day_offset = abs((activity.activity_date - workout.workout_date).days)
