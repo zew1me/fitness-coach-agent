@@ -119,6 +119,17 @@ class TestMatching:
         activity = _activity(activity_date=date(2026, 7, 1), sport="surfing")
         assert match_activities_to_workouts([workout], [activity], today=TODAY) == []
 
+    def test_general_bucket_does_not_match_unrelated_sports(self) -> None:
+        workout = _workout(workout_date=date(2026, 7, 1), sport="sailing")
+        for recorded in ("surfing", "general"):
+            activity = _activity(activity_date=date(2026, 7, 1), sport=recorded)
+            assert match_activities_to_workouts([workout], [activity], today=TODAY) == []
+
+    def test_explicit_general_sports_still_match_each_other(self) -> None:
+        workout = _workout(workout_date=date(2026, 7, 1), sport="general")
+        activity = _activity(activity_date=date(2026, 7, 1), sport="general")
+        assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
+
     def test_unknown_sports_keep_exact_case_insensitive_comparison(self) -> None:
         workout = _workout(workout_date=date(2026, 7, 1), sport=" Orienteering ")
         same = _activity(activity_date=date(2026, 7, 1), sport="orienteering")

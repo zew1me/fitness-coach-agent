@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
-from backend.engine.sport import canonical_sport
+from backend.engine.sport import UNKNOWN_SPORT, canonical_sport
 from backend.models.training import Activity, PlanWorkout, TrainingPlan
 
 COMPLIANCE_WINDOW_DAYS = 28
@@ -49,11 +49,19 @@ def _ratio(a: float, b: float) -> float:
     return min(a, b) / max(a, b)
 
 
+def _sport_for_matching(value: str) -> str:
+    # `general` aggregates many unrelated sports; it is not proof of a match. Compare the
+    # original spelling for those and unrecognized sports, preserving exact-match fallback.
+    canonical = canonical_sport(value)
+    if canonical is None or canonical == UNKNOWN_SPORT:
+        return value.strip().casefold()
+    return canonical
+
+
 def _pair_score(workout: PlanWorkout, activity: Activity) -> float | None:
     """Score a candidate pair, or None when the pair is disqualified."""
-    # Compare known aliases without collapsing distinct unknown sports to a generic value.
-    workout_sport = canonical_sport(workout.sport) or workout.sport.strip().casefold()
-    activity_sport = canonical_sport(activity.sport) or activity.sport.strip().casefold()
+    workout_sport = _sport_for_matching(workout.sport)
+    activity_sport = _sport_for_matching(activity.sport)
     if workout_sport != activity_sport:
         return None
 
