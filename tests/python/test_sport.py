@@ -61,38 +61,39 @@ def test_every_canonical_value_is_its_own_canonical_form() -> None:
 
 
 @pytest.mark.parametrize(
-    "intervals_type",
+    ("intervals_type", "expected"),
     [
-        "Ride",
-        "VirtualRide",
-        "EBikeRide",
-        "EMountainBikeRide",
-        "MountainBikeRide",
-        "GravelRide",
-        "Handcycle",
-        "Velomobile",
-        "Run",
-        "VirtualRun",
-        "TrailRun",
-        "Swim",
-        "Rowing",
-        "Hike",
-        "Walk",
-        "Snowshoe",
-        "WeightTraining",
-        "Crossfit",
-        "Yoga",
-        "Workout",
+        ("Ride", "cycling"),
+        ("VirtualRide", "cycling"),
+        ("EBikeRide", "cycling"),
+        ("EMountainBikeRide", "cycling"),
+        ("MountainBikeRide", "cycling"),
+        ("GravelRide", "cycling"),
+        ("Handcycle", "cycling"),
+        ("Velomobile", "cycling"),
+        ("Run", "running"),
+        ("VirtualRun", "running"),
+        ("TrailRun", "running"),
+        ("Swim", "swimming"),
+        ("Rowing", "rowing"),
+        ("Hike", "hiking"),
+        ("Walk", "walking"),
+        ("Snowshoe", "walking"),
+        ("WeightTraining", "strength"),
+        ("Crossfit", "strength"),
+        ("Yoga", "yoga"),
+        # Not in the old Intervals map: stays unknown rather than guessed.
+        ("Workout", "general"),
     ],
 )
-def test_intervals_sync_only_produces_canonical_sports(intervals_type: str) -> None:
+def test_intervals_sync_keeps_its_previous_mapping(intervals_type: str, expected: str) -> None:
     activity = map_intervals_activity(
         "user-1",
         {"id": "activity-1", "type": intervals_type, "start_date_local": "2026-07-14T08:30:00"},
     )
 
     assert activity is not None
-    assert activity.sport in CANONICAL_SPORTS
+    assert activity.sport == expected
 
 
 def test_text_extraction_canonicalizes_sport() -> None:
