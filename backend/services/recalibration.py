@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
 
+from backend.engine.sport import supports_running_pace
 from backend.engine.thresholds import (
     EIGHT_MINUTE_TEST_MINUTES,
     FULL_FTP_TEST_MINUTES,
@@ -112,7 +113,24 @@ def _classify_effort(rpe: int | None, meets_or_beats_current: bool) -> str | Non
     return "high" if meets_or_beats_current else None
 
 
+def _declared_sport(activity: Activity) -> object:
+    """Best available source-discipline detail, with legacy-row fallback."""
+    raw = activity.raw_extraction or {}
+    if raw.get("declared_sport") is not None:
+        return raw["declared_sport"]
+    intervals_summary = raw.get("intervals_summary")
+    if isinstance(intervals_summary, dict) and intervals_summary.get("type") is not None:
+        return intervals_summary["type"]
+    session = activity.activity_summary.get("session")
+    if isinstance(session, dict) and session.get("declared_sport") is not None:
+        return session["declared_sport"]
+    return activity.sport
+
+
 def _running_confidence(activity: Activity, current: SportThreshold | None) -> str | None:
+    # Aggregating with running must not turn a ski or skate session into a running race.
+    if not supports_running_pace(_declared_sport(activity)):
+        return None
     if not activity.distance_meters or not activity.duration_seconds:
         return None
     if not (_MIN_RUNNING_RACE_METERS <= activity.distance_meters <= _MAX_RUNNING_RACE_METERS):

@@ -401,6 +401,16 @@ def _fit_enum_name(value: object, names_by_id: Mapping[int, str]) -> object:
     return value
 
 
+def supports_running_pace(value: object) -> bool:
+    """Whether distance and duration describe actual running, not an aggregate alias.
+
+    Gliding endurance sports share the running load/matching bucket, but their speed is
+    not valid evidence for a running threshold. Legacy activities without a separate
+    source classification can pass their stored ``sport`` to retain prior eligibility.
+    """
+    return _alias_key(value) in {"run", "running", "trailrun", "trailrunning", "virtualrun"}
+
+
 def fit_sport_name(value: object) -> str | None:
     """Return the decoded Garmin sport name, including newer numeric enum IDs."""
     decoded = _fit_enum_name(value, _GARMIN_SPORT_NAMES_BY_ID)
