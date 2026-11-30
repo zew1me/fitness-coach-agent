@@ -18,6 +18,9 @@ from backend.services.intervals import map_intervals_activity
         ("Hike", "hiking"),
         ("rowing", "rowing"),
         ("Walk", "walking"),
+        ("Surf", "surfing"),
+        ("Surfing", "surfing"),
+        ("windsurfing", None),
         ("strength_training", "strength"),
         ("Weight Training", "strength"),
         ("WeightTraining", "strength"),
@@ -95,6 +98,15 @@ def test_intervals_sync_keeps_its_previous_mapping(intervals_type: str, expected
 
     assert activity is not None
     assert activity.sport == expected
+
+
+def test_intervals_sync_recognizes_surfing() -> None:
+    activity = map_intervals_activity(
+        "user-1",
+        {"id": "activity-1", "type": "Surfing", "start_date_local": "2026-07-14T08:30:00"},
+    )
+    assert activity is not None
+    assert activity.sport == "surfing"
 
 
 def test_text_extraction_canonicalizes_sport() -> None:

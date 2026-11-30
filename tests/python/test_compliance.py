@@ -102,6 +102,13 @@ class TestMatching:
             activity = _activity(activity_date=date(2026, 7, 1), sport=recorded)
             assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
 
+    def test_surfing_matches_its_alias_but_not_windsurfing(self) -> None:
+        workout = _workout(workout_date=date(2026, 7, 1), sport="surf")
+        surf = _activity(activity_date=date(2026, 7, 1), sport="surfing")
+        windsurf = _activity(activity_date=date(2026, 7, 1), sport="windsurfing")
+        assert len(match_activities_to_workouts([workout], [surf], today=TODAY)) == 1
+        assert match_activities_to_workouts([workout], [windsurf], today=TODAY) == []
+
     def test_unknown_sports_keep_exact_case_insensitive_comparison(self) -> None:
         workout = _workout(workout_date=date(2026, 7, 1), sport=" Kite Surfing ")
         same = _activity(activity_date=date(2026, 7, 1), sport="kite surfing")

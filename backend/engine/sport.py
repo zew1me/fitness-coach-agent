@@ -66,6 +66,9 @@ _SPORT_ALIASES: Mapping[str, str] = {
     "weightlifting": "strength",
     "weights": "strength",
     "weighttraining": "strength",
+    # Water sports stay distinct: a surf session is not swimming or windsurfing.
+    "surf": "surfing",
+    "surfing": "surfing",
     # yoga / mobility
     "yoga": "yoga",
     "flexibility": "mobility",
