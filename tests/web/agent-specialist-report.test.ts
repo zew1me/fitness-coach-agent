@@ -274,6 +274,29 @@ describe("specialistReportSchema", () => {
     expect(parsed.proposedUpdates[0]?.toolName).toBe("update_goals");
   });
 
+  it("rejects an update_goals proposal whose goal_type is not a canonical type", () => {
+    // The backend's "race" -> "event" alias is for direct API callers; a
+    // specialist proposal is held to the same enum as the lead's tool call.
+    const parsed = specialistReportSchema.safeParse({
+      confidence: "medium",
+      proposedUpdates: [
+        {
+          input: JSON.stringify({
+            action: "create",
+            goal: { goal_type: "race", title: "Sub-3 marathon" },
+          }),
+          rationale: "Athlete stated a new race goal.",
+          toolName: "update_goals",
+        },
+      ],
+      role: "intake",
+      risks: [],
+      summary: "New goal.",
+    });
+
+    expect(parsed.success).toBe(false);
+  });
+
   it("accepts a zero-param recalibrate_thresholds proposal with an empty object", () => {
     const parsed = specialistReportSchema.parse({
       confidence: "high",
