@@ -312,7 +312,7 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("update_schedule {");
     expect(prompt).toContain("update_goals {");
     expect(prompt).toContain(
-      "generate_training_plan {goal_id?, title?, training_model?, workouts?:",
+      "generate_training_plan {goal_id?, title?, training_model?: auto|longevity|performance|recovery_return, workouts?:",
     );
     expect(prompt).toContain("adjust_plan {plan_id, reason}");
     expect(prompt).toContain("recalibrate_thresholds {}");

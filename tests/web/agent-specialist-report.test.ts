@@ -418,12 +418,12 @@ describe("proposedUpdateToolShapeHints", () => {
       "save_activity_from_text {activity_id?, text}; " +
         "save_recovery_data {entries: [{body_battery?, hrv_ms?, log_date?, notes?, resting_hr_bpm?, sleep_consistency_pct?, sleep_duration_hours?, sleep_score?, source?, stress_score?, subjective_energy?}]}; " +
         "update_schedule {overrides?: [{available?, max_hours?, override_date?, reason?}], weekly_pattern?: {<key>: {available?, max_hours?, notes?}}}; " +
-        "update_goals {action, goal?: {course_distance_meters?, course_elevation_gain_meters?, course_profile_notes?, goal_type?, improvement_baseline_value?, improvement_metric?, improvement_target_value?, sport?, target_date?, title?}, goal_id?}; " +
-        "update_athlete_profile {fields: {biological_sex?, birth_date?, coaching_state?, constraints?: [...], dietary_restrictions?: [...], display_name?, height_cm?, hormone_status?, injuries_rehab?: [...], max_hr_bpm?, notes?, nutrition_notes?, onboarding_collected?: {nutrition?}, primary_sports?: [...], resting_hr_bpm?, specialization_pct?, weekly_available_hours?, weight_kg?}}; " +
-        "generate_training_plan {goal_id?, title?, training_model?, workouts?: [{description?, phase_name?, sport?, target_distance_meters?, target_duration_minutes?, target_tss?, title?, workout_date?, workout_type?}]}; " +
+        "update_goals {action: abandon|complete|create|update, goal?: {course_distance_meters?, course_elevation_gain_meters?, course_profile_notes?, goal_type?: event|mountain|improvement|maintenance|secondary, improvement_baseline_value?, improvement_metric?, improvement_target_value?, sport?, target_date?, title?}, goal_id?}; " +
+        "update_athlete_profile {fields: {biological_sex?: male|female|not_specified, birth_date?, coaching_state?: onboarding|calibrating|active|paused, constraints?: [...], dietary_restrictions?: [...], display_name?, height_cm?, hormone_status?: endogenous|hrt_estrogen|hrt_testosterone|not_specified, injuries_rehab?: [...], max_hr_bpm?, notes?, nutrition_notes?, onboarding_collected?: {nutrition?}, primary_sports?: [...], resting_hr_bpm?, specialization_pct?, weekly_available_hours?, weight_kg?}}; " +
+        "generate_training_plan {goal_id?, title?, training_model?: auto|longevity|performance|recovery_return, workouts?: [{description?, phase_name?, sport?, target_distance_meters?, target_duration_minutes?, target_tss?, title?, workout_date?, workout_type?: recovery|endurance|tempo|sweet_spot|threshold|vo2max|anaerobic|sprint|race|strength|mobility|rest|long_run|long_ride|brick|interval|fartlek|hill_repeats}]}; " +
         "adjust_plan {plan_id, reason}; " +
         "recalibrate_thresholds {}; " +
-        "resolve_plan_workout {activity_id?, outcome, plan_workout_id}",
+        "resolve_plan_workout {activity_id?, outcome: completed|skipped, plan_workout_id}",
     );
   });
 
@@ -445,6 +445,18 @@ describe("proposedUpdateToolShapeHints", () => {
     }
     expect(proposedUpdateToolShapeHints.split("; ")).toHaveLength(
       toolNames.length,
+    );
+  });
+
+  it("lists the allowed values of enum fields, so a specialist need not guess them", () => {
+    // proposedUpdate.input is a JSON string, so structured output cannot
+    // constrain the values inside it; the hint is the only place a
+    // specialist learns them (issue #322: goal_type "race").
+    expect(proposedUpdateToolShapeHints).toContain(
+      "goal_type?: event|mountain|improvement|maintenance|secondary",
+    );
+    expect(proposedUpdateToolShapeHints).toContain(
+      "outcome: completed|skipped",
     );
   });
 

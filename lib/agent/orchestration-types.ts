@@ -156,6 +156,19 @@ function isOptionalField(schema: z.ZodTypeAny): boolean {
   return schema instanceof z.ZodOptional;
 }
 
+// Renders the allowed values of an enum field (e.g. `goal_type?: event|...`).
+// proposedUpdate.input is a JSON-encoded string, so OpenAI's structured
+// output cannot constrain the values inside it; this hint is the specialist's
+// only source for them. Without it a specialist guesses a natural word (such
+// as goal_type "race", issue #322) and the whole proposal is silently dropped
+// by repairSpecialistReport.
+function describeEnumValues(schema: z.ZodTypeAny): string {
+  const unwrapped = unwrap(schema);
+  return unwrapped instanceof z.ZodEnum
+    ? `: ${(unwrapped.options as readonly string[]).join("|")}`
+    : "";
+}
+
 // Renders a key map (e.g. "{fields: {display_name, ...}}"), recursing up to
 // `depth` levels, so the specialist prompt can show each write tool's actual
 // key names instead of leaving the model to guess the wrapper structure.
@@ -172,7 +185,7 @@ function describeShape(schema: z.ZodTypeAny, depth: number): string {
           unwrap(value as z.ZodTypeAny) instanceof z.ZodArray ||
           unwrap(value as z.ZodTypeAny) instanceof z.ZodRecord
             ? `: ${describeShape(value as z.ZodTypeAny, depth - 1)}`
-            : ""
+            : describeEnumValues(value as z.ZodTypeAny)
         }`,
     );
     return `{${entries.join(", ")}}`;
