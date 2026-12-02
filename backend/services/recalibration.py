@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
 
+from backend.engine.sport import supports_running_pace
 from backend.engine.thresholds import (
     EIGHT_MINUTE_TEST_MINUTES,
     FULL_FTP_TEST_MINUTES,
@@ -113,6 +114,15 @@ def _classify_effort(rpe: int | None, meets_or_beats_current: bool) -> str | Non
 
 
 def _running_confidence(activity: Activity, current: SportThreshold | None) -> str | None:
+    # A text edit can rule out running, but cannot turn a recorded skate/ski into
+    # running evidence. For text-created rows it can supersede the text classification.
+    text_sport = (activity.raw_extraction or {}).get("text_declared_sport")
+    if text_sport is not None and not supports_running_pace(text_sport):
+        return None
+    if (text_sport is None or activity.source != "text_extract") and not supports_running_pace(
+        activity.declared_sport or activity.sport
+    ):
+        return None
     if not activity.distance_meters or not activity.duration_seconds:
         return None
     if not (_MIN_RUNNING_RACE_METERS <= activity.distance_meters <= _MAX_RUNNING_RACE_METERS):

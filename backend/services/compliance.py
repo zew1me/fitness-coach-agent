@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
+from backend.engine.sport import UNKNOWN_SPORT, canonical_sport, normalize_sport
 from backend.models.training import Activity, PlanWorkout, TrainingPlan
 
 COMPLIANCE_WINDOW_DAYS = 28
@@ -48,9 +49,40 @@ def _ratio(a: float, b: float) -> float:
     return min(a, b) / max(a, b)
 
 
+def _sport_for_matching(value: str) -> str:
+    # `general` aggregates many unrelated sports; it is not proof of a match. Compare the
+    # original spelling for those and unrecognized sports, preserving exact-match fallback.
+    canonical = canonical_sport(value)
+    if canonical is None:
+        # Chat extraction stores unknown multiword sports in snake_case; plan writes
+        # retain spaces. Use the same fallback representation on both sides.
+        return normalize_sport(value) or value.strip().casefold()
+    if canonical == UNKNOWN_SPORT:
+        return value.strip().casefold()
+    return canonical
+
+
+def _activity_sport_for_matching(activity: Activity) -> str:
+    stored_sport = _sport_for_matching(activity.sport)
+    if stored_sport != UNKNOWN_SPORT:
+        return stored_sport
+
+    # A known discipline folded into general is not interchangeable with a generic
+    # workout. Keep matching truly generic (and legacy unclassified) rows as before.
+    text_sport = (activity.raw_extraction or {}).get("text_declared_sport")
+    declared = text_sport if isinstance(text_sport, str) else activity.declared_sport
+    if declared is not None and canonical_sport(declared) == UNKNOWN_SPORT:
+        discipline = _sport_for_matching(declared)
+        if discipline not in {UNKNOWN_SPORT, "generic"}:
+            return discipline
+    return stored_sport
+
+
 def _pair_score(workout: PlanWorkout, activity: Activity) -> float | None:
     """Score a candidate pair, or None when the pair is disqualified."""
-    if workout.sport.strip().casefold() != activity.sport.strip().casefold():
+    workout_sport = _sport_for_matching(workout.sport)
+    activity_sport = _activity_sport_for_matching(activity)
+    if workout_sport != activity_sport:
         return None
 
     day_offset = abs((activity.activity_date - workout.workout_date).days)

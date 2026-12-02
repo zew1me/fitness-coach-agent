@@ -1738,7 +1738,7 @@ def test_resolve_activity_file_format_rejects_unknown_type() -> None:
     assert exc_info.value.detail == "Unsupported activity file type."
 
 
-def test_build_uploaded_activity_uses_resolved_format_for_source_and_date_provenance(
+def test_build_uploaded_activity_preserves_source_date_and_classification_details(
     monkeypatch,
 ) -> None:
     from backend.engine.gpx_parser import ParsedActivity
@@ -1748,6 +1748,9 @@ def test_build_uploaded_activity_uses_resolved_format_for_source_and_date_proven
         activity_date=datetime(2026, 7, 5, tzinfo=UTC).date(),
         started_at=datetime(2026, 7, 6, 3, 31, 48, tzinfo=UTC),
         utc_offset_seconds=-25200,
+        declared_sport="e_biking",
+        sub_sport="road",
+        device_profile_name="Road",
     )
     captured: dict[str, str] = {}
 
@@ -1772,6 +1775,49 @@ def test_build_uploaded_activity_uses_resolved_format_for_source_and_date_proven
     assert activity.raw_extraction is not None
     assert activity.raw_extraction["utc_offset_seconds"] == -25200
     assert activity.raw_extraction["activity_date_source"] == "fit_local_timestamp"
+    assert activity.raw_extraction["declared_sport"] == "e_biking"
+    assert activity.raw_extraction["sub_sport"] == "road"
+    assert activity.raw_extraction["device_profile_name"] == "Road"
+    assert activity.activity_summary["session"]["declared_sport"] == "e_biking"
+    assert activity.activity_summary["session"]["sub_sport"] == "road"
+    assert activity.activity_summary["session"]["device_profile_name"] == "Road"
+
+
+@pytest.mark.parametrize(
+    ("declared_sport", "expected_status"),
+    [("Inline Skating", "insufficient_evidence"), ("Running", "recalibrated")],
+)
+def test_gpx_upload_keeps_running_bucket_separate_from_race_evidence(
+    declared_sport: str, expected_status: str
+) -> None:
+    from backend.services.recalibration import evaluate_recalibration
+
+    gpx = f"""<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><type>{declared_sport}</type><trkseg>
+    <trkpt lat="0" lon="0"><time>2026-07-04T10:00:00Z</time></trkpt>
+    <trkpt lat="0" lon="0.09"><time>2026-07-04T10:25:00Z</time></trkpt>
+  </trkseg></trk>
+</gpx>""".encode()
+    activity = api_index._build_uploaded_activity_or_course(
+        user_id="athlete-1",
+        filename="race.gpx",
+        content_type="application/gpx+xml",
+        object_key="users/athlete-1/race.gpx",
+        public_url=None,
+        file_bytes=gpx,
+    )
+    assert isinstance(activity, Activity)
+    assert activity.sport == "running"
+    threshold = SportThreshold(
+        user_id=activity.user_id, sport="running", lt2_pace_sec_per_km=300, source="estimated"
+    )
+    result = evaluate_recalibration(
+        "running", [activity], threshold, activity.user_id, today=activity.activity_date
+    )
+    assert result.status == expected_status
+    assert activity.raw_extraction is not None
+    assert activity.raw_extraction["declared_sport"] == declared_sport
+    assert activity.activity_summary["session"]["declared_sport"] == declared_sport
 
 
 @pytest.mark.asyncio

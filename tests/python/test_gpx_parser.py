@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.engine.gpx_parser import ParsedActivity, ParsedCourse, parse_fit
+from backend.engine.gpx_parser import ParsedActivity, ParsedCourse, parse_fit, parse_tcx
 
 
 class _FakeField:
@@ -44,6 +44,20 @@ def _patch_fitparse(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[_FakeMess
     return messages_by_type
 
 
+def test_parse_tcx_keeps_declared_discipline_in_general_bucket(tmp_path: Path) -> None:
+    path = tmp_path / "activity.tcx"
+    path.write_text(
+        '<TrainingCenterDatabase><Activities><Activity Sport="Soccer">'
+        "<Id>2026-07-01T10:00:00Z</Id></Activity></Activities></TrainingCenterDatabase>"
+    )
+
+    activity = parse_tcx(path)
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.sport == "general"
+    assert activity.declared_sport == "Soccer"
+
+
 def test_parse_fit_extracts_elapsed_and_moving_duration_single_session(
     _patch_fitparse: dict[str, list[_FakeMessage]],
     tmp_path: Path,
@@ -64,6 +78,69 @@ def test_parse_fit_extracts_elapsed_and_moving_duration_single_session(
     assert activity.duration_seconds == 5880
     assert activity.elapsed_duration_seconds == 5880
     assert activity.moving_duration_seconds == 5880
+
+
+@pytest.mark.parametrize(
+    ("sport", "sub_sport", "expected"),
+    [
+        ("training", "strength_training", "strength"),
+        ("training", "yoga", "yoga"),
+        ("training", "flexibility_training", "mobility"),
+        ("training", "cardio_training", "cardio"),
+        ("training", "generic", "general"),
+        ("e_biking", None, "cycling"),
+        ("kayaking", None, "rowing"),
+        ("sailing", None, "general"),
+    ],
+)
+def test_parse_fit_resolves_session_sport_and_keeps_classification_detail(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+    sport: str,
+    sub_sport: str | None,
+    expected: str,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport=sport, sub_sport=sub_sport)]
+    _patch_fitparse["sport"] = [_fit_message(name="My device profile")]
+
+    activity = parse_fit(tmp_path / "activity.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.sport == expected
+    assert activity.declared_sport == sport
+    assert activity.sub_sport == sub_sport
+    assert activity.device_profile_name == "My device profile"
+
+
+@pytest.mark.parametrize(
+    ("sport_id", "expected_name", "expected_bucket"),
+    [(88, "canoeing", "rowing"), (86, "mobility", "mobility"), (62, "hiit", "cardio")],
+)
+def test_parse_fit_decodes_sports_newer_than_the_installed_fit_profile(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+    sport_id: int,
+    expected_name: str,
+    expected_bucket: str,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport=sport_id)]
+    activity = parse_fit(tmp_path / "activity.fit")
+    assert isinstance(activity, ParsedActivity)
+    assert activity.declared_sport == expected_name
+    assert activity.sport == expected_bucket
+
+
+def test_parse_fit_does_not_borrow_another_sessions_sub_sport(
+    _patch_fitparse: dict[str, list[_FakeMessage]], tmp_path: Path
+) -> None:
+    _patch_fitparse["session"] = [
+        _fit_message(sport="training", sub_sport="strength_training"),
+        _fit_message(sport="training"),
+    ]
+    activity = parse_fit(tmp_path / "activity.fit")
+    assert isinstance(activity, ParsedActivity)
+    assert activity.sport == "general"
+    assert activity.sub_sport is None
 
 
 def test_parse_fit_prefers_moving_time_when_elapsed_and_moving_differ(
@@ -302,6 +379,16 @@ def test_parse_fit_course_message_yields_a_course_not_an_activity(
     assert course.profile.avg_grade_pct == 8.0
 
 
+@pytest.mark.parametrize("sport", ["kayaking", "stand_up_paddleboarding"])
+def test_parse_fit_course_groups_paddling_with_rowing(
+    _patch_fitparse: dict[str, list[_FakeMessage]], tmp_path: Path, sport: str
+) -> None:
+    _patch_fitparse["course"] = [_fit_message(sport=sport)]
+    course = parse_fit(tmp_path / "course.fit")
+    assert isinstance(course, ParsedCourse)
+    assert course.sport == "rowing"
+
+
 def test_parse_fit_course_without_records_omits_grades_rather_than_faking_them(
     _patch_fitparse: dict[str, list[_FakeMessage]],
     tmp_path: Path,
@@ -316,6 +403,17 @@ def test_parse_fit_course_without_records_omits_grades_rather_than_faking_them(
     assert course.profile.elevation_gain_meters == 2308.6
     assert course.profile.avg_grade_pct is None
     assert course.profile.max_grade_pct is None
+
+
+def test_parse_fit_course_decodes_numeric_sport_ids(
+    _patch_fitparse: dict[str, list[_FakeMessage]], tmp_path: Path
+) -> None:
+    _patch_fitparse["course"] = [_fit_message(sport=88)]
+
+    course = parse_fit(tmp_path / "course.fit")
+
+    assert isinstance(course, ParsedCourse)
+    assert course.sport == "rowing"
 
 
 def test_parse_fit_course_with_unmappable_sport_reports_unknown(

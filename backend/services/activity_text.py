@@ -14,6 +14,7 @@ from httpx_retries import Retry, aretry_request
 from pydantic import BaseModel, Field
 
 from backend.config import settings
+from backend.engine.sport import normalize_sport
 from backend.engine.tss import compute_tss
 from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.training import Activity
@@ -109,7 +110,13 @@ class NutritionEstimate(BaseModel):
 
 
 class ActivityTextExtraction(BaseModel):
-    sport: str | None = None
+    sport: str | None = Field(
+        default=None,
+        description=(
+            "The actual discipline described, such as running, inline skating, "
+            "cross-country skiing or strength training. Do not fold it into a training bucket."
+        ),
+    )
     sport_confidence: float | None = Field(default=None, ge=0, le=1)
     sub_sport: str | None = None
     sub_sport_confidence: float | None = Field(default=None, ge=0, le=1)
@@ -142,6 +149,11 @@ class ActivityTextExtraction(BaseModel):
     food_items: list[ExtractedFoodItem] = Field(default_factory=list)
     nutrition_estimates: list[NutritionEstimate] = Field(default_factory=list)
     additional_important_data: list[AdditionalImportantData] = Field(default_factory=list)
+
+    @property
+    def sport_bucket(self) -> str | None:
+        # Keep the model's discipline as evidence; only the activity uses the bucket.
+        return normalize_sport(self.sport)
 
 
 @dataclass
@@ -350,9 +362,9 @@ def _empty_summary(source: str) -> dict[str, Any]:
 def _add_session_summary(summary: dict[str, Any], extraction: ActivityTextExtraction) -> None:
     session = summary["session"]
     estimates = summary["estimates"]
-    if extraction.sport is not None:
-        session["sport"] = extraction.sport
-        estimates["estimated_sport"] = extraction.sport
+    if (sport := extraction.sport_bucket) is not None:
+        session["sport"] = sport
+        estimates["estimated_sport"] = sport
         estimates["estimated_sport_confidence"] = extraction.sport_confidence
     if extraction.sub_sport is not None:
         session["sub_sport"] = extraction.sub_sport
@@ -626,10 +638,11 @@ async def build_activity_from_text(
         or extraction.rpe
     )
     activity_date = _try_parse_iso_date(extraction.activity_date)
+    sport = extraction.sport_bucket
     missing = [
         name
         for name, value in (
-            ("sport", extraction.sport),
+            ("sport", sport),
             ("activity_date", activity_date),
             ("duration or metric", useful_activity_signal),
         )
@@ -639,6 +652,8 @@ async def build_activity_from_text(
         "input_text": text,
         "openai_extraction": extraction.model_dump(mode="json", exclude_none=True),
     }
+    if sport is not None:
+        raw_extraction["declared_sport"] = extraction.sport
     if missing:
         return ActivityTextBuildResult(
             activity=None,
@@ -647,7 +662,7 @@ async def build_activity_from_text(
         )
     assert activity_date is not None
 
-    threshold = _threshold_for_sport(thresholds, extraction.sport)
+    threshold = _threshold_for_sport(thresholds, sport)
     summary = _build_summary(
         extraction,
         source="text_extract",
@@ -657,7 +672,7 @@ async def build_activity_from_text(
     duration_seconds = extraction.moving_duration_seconds or extraction.elapsed_duration_seconds
     activity = Activity(
         user_id=user_id,
-        sport=extraction.sport or "general",
+        sport=sport or "general",
         activity_date=activity_date,
         duration_seconds=duration_seconds,
         avg_hr_bpm=extraction.avg_hr_bpm,
@@ -847,10 +862,10 @@ def _apply_text_update_fields(
     rejected_date = _apply_activity_date_update(updated, summary, extraction)
     if rejected_date is not None:
         rejected_updates.append(rejected_date)
-    if extraction.sport is not None:
-        updated.sport = extraction.sport
-        summary["session"]["sport"] = extraction.sport
-        summary["estimates"]["estimated_sport"] = extraction.sport
+    if (sport := extraction.sport_bucket) is not None:
+        updated.sport = sport
+        summary["session"]["sport"] = sport
+        summary["estimates"]["estimated_sport"] = sport
         summary["estimates"]["estimated_sport_confidence"] = extraction.sport_confidence
     _apply_text_update_session_fields(updated, summary, extraction)
     _apply_text_update_stream_fields(updated, summary, extraction)
@@ -892,6 +907,9 @@ async def merge_activity_text_update(
     rejected_updates = _apply_text_update_fields(updated, summary, extraction)
 
     raw_extraction = copy.deepcopy(updated.raw_extraction) if updated.raw_extraction else {}
+    if extraction.sport_bucket is not None:
+        # Keep the most recent text classification separate from any device declaration.
+        raw_extraction["text_declared_sport"] = extraction.sport
     text_updates = raw_extraction.setdefault("text_updates", [])
     if isinstance(text_updates, list):
         text_updates.append(

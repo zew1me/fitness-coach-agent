@@ -314,9 +314,29 @@ pace — and returned with `kind: "course"`, **writing nothing**. Saved activiti
 `analysis_unavailable_reason`; it never fails the upload.
 
 Sport resolves in three steps: the file's declared type (`<type>`, FIT `course.sport`)
-via `_canonical_sport`, then pace inference, then `"general"`. A declared type wins over
+via `canonical_sport`, then pace inference, then `"general"`. A declared type wins over
 pace inference for recordings too — pace misreads a stop-heavy ride as a run, and the
 file simply says which it is.
+
+**One sport vocabulary (#604).** `backend/engine/sport.py` owns the alias table, collapsing
+the full Garmin sport enum (profile 21.222.0) into a small set of endurance buckets that
+group the same training stimulus: cycling (including e-bike and mountain bike), running
+(including inline skating and cross-country skiing), swimming, rowing (rowing, kayaking,
+canoeing and SUP), hiking, walking, strength, yoga, mobility and cardio. Other recognised Garmin sports fold into `"general"` rather than
+minting categories of their own. All ingestion paths and `_pair_score` use this table,
+so an activity and a plan with different spellings of one bucket still match. FIT
+recordings preserve their decoded `sport`, `sub_sport` and `device_profile_name` in
+`raw_extraction` and the activity summary; the ambiguous FIT `training` parent resolves through a small
+`sub_sport` table (`strength_training` → strength, `yoga` → yoga,
+`flexibility_training` → mobility, `cardio_training` → cardio) and otherwise stays
+`"general"`. Plan-workout sports are not canonicalized at write time; matching handles the
+aliases at comparison time. Endurance buckets are not sport-specific metric semantics:
+running threshold recalibration uses actual running disciplines only, never inline skating
+or cross-country skiing merely because they share the running aggregate. GPX and TCX recordings
+and chat extraction preserve the declared discipline separately from the bucket. A chat correction
+can rule out running evidence, but cannot override a recording's non-running discipline. When
+matching an activity bucketed as `general`, use its retained concrete discipline, if available,
+rather than treating it as a generic workout.
 
 **Never reintroduce a hardcoded sport fallback.** Pace inference needs elapsed time,
 which a course has none of, so the old `"running"` default labelled every uploaded ride
