@@ -1783,6 +1783,43 @@ def test_build_uploaded_activity_preserves_source_date_and_classification_detail
     assert activity.activity_summary["session"]["device_profile_name"] == "Road"
 
 
+@pytest.mark.parametrize(
+    ("declared_sport", "expected_status"),
+    [("Inline Skating", "insufficient_evidence"), ("Running", "recalibrated")],
+)
+def test_gpx_upload_keeps_running_bucket_separate_from_race_evidence(
+    declared_sport: str, expected_status: str
+) -> None:
+    from backend.services.recalibration import evaluate_recalibration
+
+    gpx = f"""<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><type>{declared_sport}</type><trkseg>
+    <trkpt lat="0" lon="0"><time>2026-07-04T10:00:00Z</time></trkpt>
+    <trkpt lat="0" lon="0.09"><time>2026-07-04T10:25:00Z</time></trkpt>
+  </trkseg></trk>
+</gpx>""".encode()
+    activity = api_index._build_uploaded_activity_or_course(
+        user_id="athlete-1",
+        filename="race.gpx",
+        content_type="application/gpx+xml",
+        object_key="users/athlete-1/race.gpx",
+        public_url=None,
+        file_bytes=gpx,
+    )
+    assert isinstance(activity, Activity)
+    assert activity.sport == "running"
+    threshold = SportThreshold(
+        user_id=activity.user_id, sport="running", lt2_pace_sec_per_km=300, source="estimated"
+    )
+    result = evaluate_recalibration(
+        "running", [activity], threshold, activity.user_id, today=activity.activity_date
+    )
+    assert result.status == expected_status
+    assert activity.raw_extraction is not None
+    assert activity.raw_extraction["declared_sport"] == declared_sport
+    assert activity.activity_summary["session"]["declared_sport"] == declared_sport
+
+
 @pytest.mark.asyncio
 async def test_process_uploaded_file_parses_gpx_from_authenticated_object(
     auth_service_fixture, monkeypatch, caplog

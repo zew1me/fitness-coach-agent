@@ -82,7 +82,7 @@ class _GpxSummary:
     rr_intervals: list[int] = dataclass_field(default_factory=list)
     start_time: datetime | None = None
     end_time: datetime | None = None
-    # Declared `<type>` from a <trk> or <rte>, already canonicalised.
+    # First recognized `<type>` from a <trk> or <rte>, before bucketing.
     declared_sport: str | None = None
     name: str | None = None
     # Counted so route fallback can tell "no track" from "a track with one point";
@@ -117,8 +117,9 @@ class _GpxSummary:
 
     @property
     def sport(self) -> str:
-        if self.declared_sport:
-            return self.declared_sport
+        declared_bucket = canonical_sport(self.declared_sport)
+        if declared_bucket is not None:
+            return declared_bucket
         if self.duration and self.total_distance > 0:
             pace_sec_km = self.duration / (self.total_distance / 1000)
             if pace_sec_km < CYCLING_INFERRED_PACE_SEC_KM:
@@ -173,6 +174,7 @@ def parse_gpx(file_path: str | Path) -> ParsedActivity | ParsedCourse:
         power_stream=power_values if power_values else None,
         rr_intervals_ms=rr_intervals if rr_intervals else None,
         hrv_summary=summarize_hrv(rr_intervals) if rr_intervals else None,
+        declared_sport=summary.declared_sport,
     )
 
 
@@ -201,13 +203,15 @@ def _extract_gpx_summary(gpx: Any) -> _GpxSummary:
 
 
 def _absorb_gpx_container_metadata(summary: _GpxSummary, container: Any) -> None:
-    """Take the declared sport and name off a <trk> or <rte>, first one wins.
+    """Keep the first recognized sport and the first name from a <trk> or <rte>.
 
     Read from routes even when their points are skipped: a track with no <type>
     sitting beside a route that has one should still resolve.
     """
     if summary.declared_sport is None:
-        summary.declared_sport = canonical_sport(getattr(container, "type", None))
+        declared = getattr(container, "type", None)
+        if isinstance(declared, str) and canonical_sport(declared) is not None:
+            summary.declared_sport = declared
     if summary.name is None:
         name = getattr(container, "name", None)
         summary.name = str(name) if name else None
