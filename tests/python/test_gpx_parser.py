@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.engine.gpx_parser import ParsedActivity, ParsedCourse, parse_fit
+from backend.engine.gpx_parser import ParsedActivity, ParsedCourse, parse_fit, parse_tcx
 
 
 class _FakeField:
@@ -42,6 +42,20 @@ def _patch_fitparse(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[_FakeMess
         lambda _path: _FakeFitFile(messages_by_type),
     )
     return messages_by_type
+
+
+def test_parse_tcx_keeps_declared_discipline_in_general_bucket(tmp_path: Path) -> None:
+    path = tmp_path / "activity.tcx"
+    path.write_text(
+        '<TrainingCenterDatabase><Activities><Activity Sport="Soccer">'
+        "<Id>2026-07-01T10:00:00Z</Id></Activity></Activities></TrainingCenterDatabase>"
+    )
+
+    activity = parse_tcx(path)
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.sport == "general"
+    assert activity.declared_sport == "Soccer"
 
 
 def test_parse_fit_extracts_elapsed_and_moving_duration_single_session(

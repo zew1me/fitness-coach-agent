@@ -659,6 +659,7 @@ def parse_tcx(file_path: str | Path) -> ParsedActivity | ParsedCourse:
         max_hr_bpm=max(hr_values) if hr_values else None,
         rr_intervals_ms=rr_intervals if rr_intervals else None,
         hrv_summary=summarize_hrv(rr_intervals) if rr_intervals else None,
+        declared_sport=activity.attrib.get("Sport"),
     )
 
 

@@ -59,6 +59,21 @@ class Activity(BaseModel):
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
+    @property
+    def declared_sport(self) -> str | None:
+        """The source discipline, before it was folded into a training bucket."""
+        raw = self.raw_extraction or {}
+        intervals = raw.get("intervals_summary")
+        session = self.activity_summary.get("session")
+        for value in (
+            raw.get("declared_sport"),
+            intervals.get("type") if isinstance(intervals, dict) else None,
+            session.get("declared_sport") if isinstance(session, dict) else None,
+        ):
+            if isinstance(value, str) and value.strip():
+                return value
+        return None
+
 
 ActivitySourceProvider = Literal[
     "garmin", "intervals", "strava", "wahoo", "coros", "polar", "suunto", "athlete", "unknown"

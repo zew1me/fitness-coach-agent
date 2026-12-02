@@ -62,10 +62,26 @@ def _sport_for_matching(value: str) -> str:
     return canonical
 
 
+def _activity_sport_for_matching(activity: Activity) -> str:
+    stored_sport = _sport_for_matching(activity.sport)
+    if stored_sport != UNKNOWN_SPORT:
+        return stored_sport
+
+    # A known discipline folded into general is not interchangeable with a generic
+    # workout. Keep matching truly generic (and legacy unclassified) rows as before.
+    text_sport = (activity.raw_extraction or {}).get("text_declared_sport")
+    declared = text_sport if isinstance(text_sport, str) else activity.declared_sport
+    if declared is not None and canonical_sport(declared) == UNKNOWN_SPORT:
+        discipline = _sport_for_matching(declared)
+        if discipline not in {UNKNOWN_SPORT, "generic"}:
+            return discipline
+    return stored_sport
+
+
 def _pair_score(workout: PlanWorkout, activity: Activity) -> float | None:
     """Score a candidate pair, or None when the pair is disqualified."""
     workout_sport = _sport_for_matching(workout.sport)
-    activity_sport = _sport_for_matching(activity.sport)
+    activity_sport = _activity_sport_for_matching(activity)
     if workout_sport != activity_sport:
         return None
 

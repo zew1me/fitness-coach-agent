@@ -2,6 +2,8 @@
 
 from datetime import date
 
+import pytest
+
 from backend.models.training import Activity, PlanWorkout, TrainingPlan
 from backend.services.activity_text import ActivityTextExtraction
 from backend.services.compliance import (
@@ -12,6 +14,7 @@ from backend.services.compliance import (
     compliance_window,
     match_activities_to_workouts,
 )
+from backend.services.intervals import map_intervals_activity
 
 TODAY = date(2026, 7, 3)
 
@@ -126,9 +129,32 @@ class TestMatching:
             activity = _activity(activity_date=date(2026, 7, 1), sport=recorded)
             assert match_activities_to_workouts([workout], [activity], today=TODAY) == []
 
-    def test_explicit_general_sports_still_match_each_other(self) -> None:
+    @pytest.mark.parametrize("planned", ["soccer", "golf", "general"])
+    def test_general_bucket_uses_retained_discipline_for_matching(self, planned: str) -> None:
+        day = date(2026, 7, 1)
+        from_fit = _activity(activity_date=day, sport="general").model_copy(
+            update={"source": "fit_upload", "raw_extraction": {"declared_sport": "soccer"}}
+        )
+        from_intervals = map_intervals_activity(
+            "athlete-1",
+            {"id": "soccer-1", "type": "Soccer", "start_date_local": "2026-07-01T10:00:00"},
+        )
+        assert from_intervals is not None
+        edited = from_fit.model_copy(
+            update={"raw_extraction": {"declared_sport": "golf", "text_declared_sport": "soccer"}}
+        )
+        workout = _workout(workout_date=day, sport=planned)
+        for activity in (from_fit, from_intervals, edited):
+            assert activity.sport == "general"
+            matches = match_activities_to_workouts([workout], [activity], today=TODAY)
+            assert bool(matches) == (planned == "soccer")
+
+    @pytest.mark.parametrize("declared", [None, "general", "generic"])
+    def test_explicit_general_sports_still_match_each_other(self, declared: str | None) -> None:
         workout = _workout(workout_date=date(2026, 7, 1), sport="general")
-        activity = _activity(activity_date=date(2026, 7, 1), sport="general")
+        activity = _activity(activity_date=date(2026, 7, 1), sport="general").model_copy(
+            update={"raw_extraction": {"declared_sport": declared}}
+        )
         assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
 
     def test_unknown_sports_keep_exact_case_insensitive_comparison(self) -> None:

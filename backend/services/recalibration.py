@@ -113,20 +113,6 @@ def _classify_effort(rpe: int | None, meets_or_beats_current: bool) -> str | Non
     return "high" if meets_or_beats_current else None
 
 
-def _declared_sport(activity: Activity) -> object:
-    """Best available source-discipline detail, with legacy-row fallback."""
-    raw = activity.raw_extraction or {}
-    if raw.get("declared_sport") is not None:
-        return raw["declared_sport"]
-    intervals_summary = raw.get("intervals_summary")
-    if isinstance(intervals_summary, dict) and intervals_summary.get("type") is not None:
-        return intervals_summary["type"]
-    session = activity.activity_summary.get("session")
-    if isinstance(session, dict) and session.get("declared_sport") is not None:
-        return session["declared_sport"]
-    return activity.sport
-
-
 def _running_confidence(activity: Activity, current: SportThreshold | None) -> str | None:
     # A text edit can rule out running, but cannot turn a recorded skate/ski into
     # running evidence. For text-created rows it can supersede the text classification.
@@ -134,7 +120,7 @@ def _running_confidence(activity: Activity, current: SportThreshold | None) -> s
     if text_sport is not None and not supports_running_pace(text_sport):
         return None
     if (text_sport is None or activity.source != "text_extract") and not supports_running_pace(
-        _declared_sport(activity)
+        activity.declared_sport or activity.sport
     ):
         return None
     if not activity.distance_meters or not activity.duration_seconds:
