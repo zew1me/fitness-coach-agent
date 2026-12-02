@@ -128,8 +128,14 @@ def _declared_sport(activity: Activity) -> object:
 
 
 def _running_confidence(activity: Activity, current: SportThreshold | None) -> str | None:
-    # Aggregating with running must not turn a ski or skate session into a running race.
-    if not supports_running_pace(_declared_sport(activity)):
+    # A text edit can rule out running, but cannot turn a recorded skate/ski into
+    # running evidence. For text-created rows it can supersede the text classification.
+    text_sport = (activity.raw_extraction or {}).get("text_declared_sport")
+    if text_sport is not None and not supports_running_pace(text_sport):
+        return None
+    if (text_sport is None or activity.source != "text_extract") and not supports_running_pace(
+        _declared_sport(activity)
+    ):
         return None
     if not activity.distance_meters or not activity.duration_seconds:
         return None

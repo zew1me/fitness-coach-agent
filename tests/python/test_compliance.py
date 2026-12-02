@@ -140,9 +140,9 @@ class TestMatching:
 
     def test_multiword_unknown_chat_sport_matches_the_same_plan_text(self) -> None:
         extraction = ActivityTextExtraction.model_validate({"sport": "orienteering race"})
-        assert extraction.sport == "orienteering_race"
+        assert extraction.sport_bucket == "orienteering_race"
         workout = _workout(workout_date=date(2026, 7, 1), sport="orienteering race")
-        activity = _activity(activity_date=date(2026, 7, 1), sport=extraction.sport)
+        activity = _activity(activity_date=date(2026, 7, 1), sport=extraction.sport_bucket)
         assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
 
     def test_ambiguous_training_does_not_match_strength(self) -> None:

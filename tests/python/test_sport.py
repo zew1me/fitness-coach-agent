@@ -471,7 +471,8 @@ def test_intervals_sync_maps_to_the_shared_buckets(intervals_type: str, expected
 def test_text_extraction_canonicalizes_sport() -> None:
     extraction = ActivityTextExtraction.model_validate({"sport": "strength_training"})
 
-    assert extraction.sport == "strength"
+    assert extraction.sport == "strength_training"
+    assert extraction.sport_bucket == "strength"
 
 
 @pytest.mark.parametrize(

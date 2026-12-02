@@ -332,7 +332,9 @@ recordings preserve their decoded `sport`, `sub_sport` and `device_profile_name`
 `"general"`. Plan-workout sports are not canonicalized at write time; matching handles the
 aliases at comparison time. Endurance buckets are not sport-specific metric semantics:
 running threshold recalibration uses actual running disciplines only, never inline skating
-or cross-country skiing merely because they share the running aggregate.
+or cross-country skiing merely because they share the running aggregate. GPX recordings and
+chat extraction preserve the declared discipline separately from the bucket. A chat correction
+can rule out running evidence, but cannot override a recording's non-running discipline.
 
 **Never reintroduce a hardcoded sport fallback.** Pace inference needs elapsed time,
 which a course has none of, so the old `"running"` default labelled every uploaded ride

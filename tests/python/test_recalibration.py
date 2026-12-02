@@ -94,6 +94,7 @@ class TestRunningEligibility:
             {"declared_sport": "cross_country_skiing"},
             {"declared_sport": "inline_skating"},
             {"intervals_summary": {"type": "CrossCountrySkiing"}},
+            {"declared_sport": "inline_skating", "text_declared_sport": "running"},
         ],
     )
     def test_grouped_gliding_sports_are_not_running_race_evidence(

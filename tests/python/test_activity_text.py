@@ -20,6 +20,7 @@ from backend.services.activity_text import (
     extract_activity_text,
     merge_activity_text_update,
 )
+from backend.services.recalibration import evaluate_recalibration
 
 ISSUE_209_TEXT = (
     "Volunteer Park crit, Sat 13 Jun 2026 — 45 min race start at ~12:56-13:00. "
@@ -30,6 +31,57 @@ ISSUE_209_TEXT = (
 )
 
 _OPENAI_CONFIGURED = bool(os.environ.get("OPENAI_API_KEY"))
+
+
+@pytest.mark.parametrize(
+    ("declared_sport", "expected_status"),
+    [
+        ("Inline Skating", "insufficient_evidence"),
+        ("Cross-country Skiing", "insufficient_evidence"),
+        ("Trail Running", "recalibrated"),
+    ],
+)
+async def test_chat_sport_keeps_source_discipline_for_running_recalibration(
+    declared_sport: str, expected_status: str
+) -> None:
+    day = date(2026, 7, 4)
+    profile = AthleteProfile(user_id="athlete-1")
+    threshold = SportThreshold(
+        user_id=profile.user_id, sport="running", lt2_pace_sec_per_km=300, source="estimated"
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(
+            sport=declared_sport, activity_date=day.isoformat(), moving_duration_seconds=1500
+        )
+
+    text = f"That session was {declared_sport}."
+    # Text creation has no distance today. Exercise the real edit path on a legacy
+    # upload with distance rather than inventing a distance on a text-created row.
+    existing = Activity(
+        user_id=profile.user_id,
+        sport="running",
+        activity_date=day,
+        distance_meters=10_000,
+        duration_seconds=1500,
+        source="gpx_upload",
+    )
+    updated = await merge_activity_text_update(
+        existing, text, profile=profile, thresholds=[threshold], extractor=extractor
+    )
+    assert updated.activity.sport == "running"
+    result = evaluate_recalibration(
+        "running", [updated.activity], threshold, profile.user_id, today=day
+    )
+    assert result.status == expected_status
+
+    created = await build_activity_from_text(
+        text, user_id=profile.user_id, profile=profile, thresholds=[threshold], extractor=extractor
+    )
+    assert created.activity is not None
+    assert created.activity.sport == "running"
+    assert created.raw_extraction["declared_sport"] == declared_sport
+    assert created.raw_extraction["openai_extraction"]["sport"] == declared_sport
 
 
 @pytest.mark.asyncio
