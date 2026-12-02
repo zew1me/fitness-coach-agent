@@ -1959,13 +1959,9 @@ _ACTIVITY_SUFFIX_TO_CONTENT_TYPE: Mapping[str, str] = {
     ".gpx": "application/gpx+xml",
     ".tcx": "application/vnd.garmin.tcx+xml",
 }
-_IMAGE_SUFFIX_TO_CONTENT_TYPE: Mapping[str, str] = {
-    ".gif": "image/gif",
-    ".jpeg": "image/jpeg",
-    ".jpg": "image/jpeg",
-    ".png": "image/png",
-    ".webp": "image/webp",
-}
+# Suffixes that route a zip member to image handling. The content type comes from the
+# member's bytes (`_sniff_image_content_type`), never from this suffix.
+_IMAGE_SUFFIXES = frozenset({".gif", ".jpeg", ".jpg", ".png", ".webp"})
 # Decompression guards. `zipfile` never returns more than a member's declared
 # `file_size`, but an unbounded `archive.read()` inflates the whole compressed stream
 # before truncating to it, so a forged small size would not bound memory. Members are
@@ -2021,6 +2017,29 @@ def _zip_member_inflation_bound(member: zipfile.ZipInfo) -> int:
     call can overshoot it by up to one chunk before truncation, so charge that too.
     """
     return member.file_size + _ZIP_READ_CHUNK_BYTES
+
+
+# Signatures of the image formats a zip member may carry (#351). A member's suffix only
+# says it *claims* to be an image; these leading bytes decide whether it is one, so a
+# renamed HTML/SVG/archive is never re-uploaded to the public R2 bucket under an image
+# content type nor sent to the paid vision model.
+_IMAGE_SIGNATURES: tuple[tuple[bytes, str], ...] = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+)
+
+
+def _sniff_image_content_type(data: bytes) -> str | None:
+    """Content type of ``data`` from its leading bytes, or None if it is no supported image."""
+    for signature, content_type in _IMAGE_SIGNATURES:
+        if data.startswith(signature):
+            return content_type
+    # WebP is a RIFF container; RIFF alone also covers WAV/AVI, so check the form type.
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
 
 def _is_zip_junk_member(name: str, basename: str) -> bool:
@@ -2106,10 +2125,17 @@ async def _best_effort_delete_r2_object(*, user_id: str, object_key: str) -> Non
 
 
 async def _zip_image_entry(
-    *, user_id: str, filename: str, content_type: str, member_bytes: bytes
+    *, user_id: str, filename: str, member_bytes: bytes
 ) -> dict[str, object] | None:
     from backend.services.screenshot import analyze_screenshot
 
+    # The suffix only routed this member here; its bytes say whether it is an image and
+    # which kind. A JPEG named .png is kept as image/jpeg, and non-image bytes are
+    # skipped before any upload or vision call.
+    content_type = _sniff_image_content_type(member_bytes)
+    if content_type is None:
+        logger.warning("zip image member is not a supported image user_id=%s", user_id)
+        return None
     object_key = r2_service.build_object_key(
         user_id=user_id, filename=filename, purpose="chat-attachment"
     )
@@ -2167,14 +2193,13 @@ async def _process_zip_member(
     filename = member_path.name
     suffix = member_path.suffix.lower()
     activity_content_type = _ACTIVITY_SUFFIX_TO_CONTENT_TYPE.get(suffix)
-    image_content_type = _IMAGE_SUFFIX_TO_CONTENT_TYPE.get(suffix)
 
     # Cheap rejects — junk, unknown type, oversized, or a codec whose decompression we
     # cannot bound. We never read these, so they cost nothing and must not consume the
     # work budget.
     is_unprocessable = (
         _is_zip_junk_member(member.filename, filename)
-        or (activity_content_type is None and image_content_type is None)
+        or (activity_content_type is None and suffix not in _IMAGE_SUFFIXES)
         or member.file_size > _ZIP_MEMBER_MAX_BYTES
         or member.compress_type not in _ZIP_BOUNDED_COMPRESSION_TYPES
     )
@@ -2215,13 +2240,10 @@ async def _process_zip_member(
             member_bytes=member_bytes,
         )
     else:
-        # Filtering above guarantees that a non-activity member is a supported image.
-        assert image_content_type is not None
+        # Filtering above guarantees that a non-activity member has an image suffix;
+        # _zip_image_entry decides from its bytes whether it really is an image.
         entry = await _zip_image_entry(
-            user_id=user_id,
-            filename=filename,
-            content_type=image_content_type,
-            member_bytes=member_bytes,
+            user_id=user_id, filename=filename, member_bytes=member_bytes
         )
 
     return _ZipMemberResult(entry=entry, counts_as_skipped=entry is None, counts_as_attempt=True)

@@ -604,6 +604,14 @@ _SAMPLE_TCX = b"""<?xml version="1.0" encoding="UTF-8"?>
 </TrainingCenterDatabase>"""
 
 
+# Leading bytes of each supported image format; zip image members are classified by
+# these signatures, not by their filename suffix (#351).
+_PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+_JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"\x00" * 16
+_GIF_BYTES = b"GIF89a" + b"\x00" * 16
+_WEBP_BYTES = b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"\x00" * 16
+
+
 def _make_zip(members: dict[str, bytes]) -> bytes:
     import io
     import zipfile
@@ -1059,9 +1067,7 @@ async def test_process_uploaded_zip_processes_activity_and_image(monkeypatch) ->
     monkeypatch.setattr("api.index.r2_service.upload_file", mock_upload_file)
     monkeypatch.setattr("backend.services.screenshot.analyze_screenshot", mock_analyze_screenshot)
 
-    zip_bytes = _make_zip(
-        {"run.gpx": _SAMPLE_GPX, "shot.png": b"fake png bytes", "readme.md": b"discard"}
-    )
+    zip_bytes = _make_zip({"run.gpx": _SAMPLE_GPX, "shot.png": _PNG_BYTES, "readme.md": b"discard"})
 
     body = await _post_process_zip(zip_bytes, monkeypatch)
 
@@ -1491,7 +1497,7 @@ async def test_process_uploaded_zip_skips_image_when_reupload_has_no_public_url(
 
     monkeypatch.setattr("api.index.r2_service.upload_file", mock_upload_file)
 
-    body = await _post_process_zip(_make_zip({"shot.png": b"fake png"}), monkeypatch)
+    body = await _post_process_zip(_make_zip({"shot.png": _PNG_BYTES}), monkeypatch)
 
     assert body["status"] == "no_processable_files"
     assert body["skipped_count"] == 1
@@ -1505,7 +1511,7 @@ async def test_process_uploaded_zip_skips_image_when_reupload_raises(monkeypatch
     monkeypatch.setattr("api.index.r2_service.upload_file", mock_upload_file)
 
     # A failed image upload must not abort a valid sibling activity.
-    zip_bytes = _make_zip({"run.gpx": _SAMPLE_GPX, "shot.png": b"fake png"})
+    zip_bytes = _make_zip({"run.gpx": _SAMPLE_GPX, "shot.png": _PNG_BYTES})
     body = await _post_process_zip(zip_bytes, monkeypatch)
 
     assert body["status"] == "ok"
@@ -1534,13 +1540,101 @@ async def test_process_uploaded_zip_skips_image_when_analysis_raises(monkeypatch
     monkeypatch.setattr("backend.services.screenshot.analyze_screenshot", mock_analyze_screenshot)
 
     # A flaky vision call on one image must not abort a valid sibling activity.
-    zip_bytes = _make_zip({"run.gpx": _SAMPLE_GPX, "shot.png": b"fake png"})
+    zip_bytes = _make_zip({"run.gpx": _SAMPLE_GPX, "shot.png": _PNG_BYTES})
     body = await _post_process_zip(zip_bytes, monkeypatch)
 
     assert body["status"] == "ok"
     assert len(body["processed"]) == 1
     assert body["processed"][0]["kind"] == "activity"
     assert body["skipped_count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (_PNG_BYTES, "image/png"),
+        (_JPEG_BYTES, "image/jpeg"),
+        (b"GIF87a" + b"\x00" * 8, "image/gif"),
+        (_GIF_BYTES, "image/gif"),
+        (_WEBP_BYTES, "image/webp"),
+        # RIFF alone is also WAV/AVI; only the WEBP form type is an image.
+        (b"RIFF\x10\x00\x00\x00WAVEfmt " + b"\x00" * 8, None),
+        (b"<html><script>alert(1)</script></html>", None),
+        (b'<svg xmlns="http://www.w3.org/2000/svg"></svg>', None),
+        (b"PK\x03\x04 nested archive", None),
+        (b"", None),
+    ],
+)
+def test_sniff_image_content_type_reads_signature_not_name(
+    data: bytes, expected: str | None
+) -> None:
+    assert api_index._sniff_image_content_type(data) == expected
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_zip_skips_image_member_whose_bytes_are_not_an_image(
+    monkeypatch,
+) -> None:
+    calls: list[str] = []
+
+    async def forbidden_upload_file(**kwargs):
+        calls.append("upload_file")
+        raise AssertionError("a non-image member must not be re-uploaded to R2")
+
+    async def forbidden_analyze_screenshot(image_url: str):
+        calls.append("analyze_screenshot")
+        raise AssertionError("a non-image member must not reach the vision model")
+
+    monkeypatch.setattr("api.index.r2_service.upload_file", forbidden_upload_file)
+    monkeypatch.setattr(
+        "backend.services.screenshot.analyze_screenshot", forbidden_analyze_screenshot
+    )
+
+    # An HTML page renamed to .png: the suffix alone used to route it to R2 (served
+    # publicly as image/png) and to a paid vision call.
+    zip_bytes = _make_zip(
+        {"run.gpx": _SAMPLE_GPX, "shot.png": b"<html><script>alert(1)</script></html>"}
+    )
+    body = await _post_process_zip(zip_bytes, monkeypatch)
+
+    assert calls == []
+    assert body["status"] == "ok"
+    assert [entry["kind"] for entry in body["processed"]] == ["activity"]
+    assert body["skipped_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_zip_stores_image_with_its_sniffed_content_type(
+    monkeypatch,
+) -> None:
+    from backend.models.screenshot import ExtractionResult
+    from backend.models.storage import PresignUploadResponse
+
+    uploaded_types: list[str] = []
+
+    async def mock_upload_file(**kwargs) -> PresignUploadResponse:
+        uploaded_types.append(kwargs["content_type"])
+        return PresignUploadResponse(
+            upload_url="",
+            object_key="users/athlete-1/chat-attachment/2024/01/01/photo.png",
+            public_url="https://cdn.example.com/photo.png",
+            headers={"Content-Type": kwargs["content_type"]},
+            method="POST",
+        )
+
+    async def mock_analyze_screenshot(image_url: str) -> ExtractionResult:
+        return ExtractionResult(screenshot_type="unknown", data={}, raw_response="{}")
+
+    monkeypatch.setattr("api.index.r2_service.upload_file", mock_upload_file)
+    monkeypatch.setattr("backend.services.screenshot.analyze_screenshot", mock_analyze_screenshot)
+
+    # A JPEG saved with a .png name is still a real image: keep it, but label it
+    # by what its bytes are.
+    body = await _post_process_zip(_make_zip({"photo.png": _JPEG_BYTES}), monkeypatch)
+
+    assert body["status"] == "ok"
+    assert [entry["kind"] for entry in body["processed"]] == ["image_analysis"]
+    assert uploaded_types == ["image/jpeg"]
 
 
 def test_check_upload_content_type_rejects_message_mentions_zip_archives() -> None:
