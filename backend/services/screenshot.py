@@ -599,7 +599,7 @@ def _get_vision_client() -> AsyncOpenAI:
     The client owns an HTTP connection pool, so building one per call cost a fresh TLS
     handshake to api.openai.com on every vision request. It is deliberately never closed:
     on Vercel the process is frozen between requests and reclaimed wholesale, so a
-    long-lived pool is what lets a warm instance skip the handshake. Mirrors the boto3
+    long-lived pool is what lets a warm instance skip the handshake. Mirrors the R2 client
     memoization in backend/services/r2.py.
     """
     client = _vision_client_cache.get("client")
