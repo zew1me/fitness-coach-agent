@@ -344,13 +344,13 @@ async def test_late_page_failure_preserves_all_existing_snapshots(monkeypatch, f
     original = FakeTableQuery.execute
     input_reads = 0
 
-    def execute(query):
+    async def execute(query):
         nonlocal input_reads
         if "activity_date" in query._gte_filters:
             input_reads += 1
             if query._gt_filters:
                 raise failure
-        return original(query)
+        return await original(query)
 
     monkeypatch.setattr(FakeTableQuery, "execute", execute)
     monkeypatch.setattr(api_index, "repo", SupabaseRepository(client=client))

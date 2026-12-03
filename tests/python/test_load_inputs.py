@@ -9,7 +9,7 @@ from postgrest.exceptions import APIError as PostgRESTAPIError
 from pydantic import ValidationError
 
 from backend.repos.supabase_repo import SupabaseRepository
-from supabase import ClientOptions, create_client
+from supabase import AsyncClient, AsyncClientOptions
 
 DAY = date(2026, 7, 3)
 
@@ -19,10 +19,12 @@ def _row(number: int, *, day: date = DAY, tss: float | None = 1.0) -> dict:
 
 
 def _repo(handler) -> SupabaseRepository:
-    client = create_client(
+    client = AsyncClient(
         "https://local.test",
         "test-key",
-        options=ClientOptions(httpx_client=httpx.Client(transport=httpx.MockTransport(handler))),
+        options=AsyncClientOptions(
+            httpx_client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        ),
     )
     return SupabaseRepository(client=client)
 
