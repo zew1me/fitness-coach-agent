@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import threading
 from contextlib import AsyncExitStack
 from typing import cast
 
@@ -236,6 +237,59 @@ def test_get_client_rebuilds_for_a_new_event_loop(monkeypatch) -> None:
 
     assert first_client is not second_client
     assert built_clients == [first_client, second_client]
+
+
+def test_displaced_client_is_closed_on_its_own_loop_while_that_loop_runs(monkeypatch) -> None:
+    # Review on #633: replacing a client for a new loop must not orphan the old pool.
+    service = R2Service()
+    closed_on: list[asyncio.AbstractEventLoop] = []
+    cleanup_done = threading.Event()
+
+    async def build_client(stack):
+        async def record_close() -> None:
+            closed_on.append(asyncio.get_running_loop())
+            cleanup_done.set()
+
+        stack.push_async_callback(record_close)
+        return object()
+
+    monkeypatch.setattr(service, "_build_client", build_client)
+    owner_loop = asyncio.new_event_loop()
+    owner_thread = threading.Thread(target=owner_loop.run_forever, daemon=True)
+    owner_thread.start()
+    try:
+        first_client = asyncio.run_coroutine_threadsafe(service._get_client(), owner_loop).result(
+            timeout=5
+        )
+        second_client = asyncio.run(service._get_client())
+
+        assert second_client is not first_client
+        assert cleanup_done.wait(timeout=5)
+        assert closed_on == [owner_loop]
+    finally:
+        owner_loop.call_soon_threadsafe(owner_loop.stop)
+        owner_thread.join(timeout=5)
+        owner_loop.close()
+
+
+def test_displaced_client_on_a_closed_loop_is_dropped_without_error(monkeypatch) -> None:
+    # A closed loop can no longer run the cleanup; replacement must still succeed.
+    service = R2Service()
+    closes: list[str] = []
+
+    async def build_client(stack):
+        async def record_close() -> None:
+            closes.append("closed")
+
+        stack.push_async_callback(record_close)
+        return object()
+
+    monkeypatch.setattr(service, "_build_client", build_client)
+
+    asyncio.run(service._get_client())  # asyncio.run closes this loop on return
+    asyncio.run(service._get_client())
+
+    assert closes == []
 
 
 @pytest.mark.asyncio

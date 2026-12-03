@@ -143,12 +143,30 @@ class R2Service:
             # Two first requests can race through the await above; keep the first client
             # this loop stored so every caller shares one connection pool, and close ours.
             if self._client is None or self._client_loop is not loop:
+                self._release_displaced_client()
                 self._client = client
                 self._client_loop = loop
                 self._client_exit_stack = stack
             else:
                 await stack.aclose()
         return self._client
+
+    def _release_displaced_client(self) -> None:
+        """Close the client being replaced for a new loop, on the loop that owns it.
+
+        aiohttp connectors must be closed on their own loop. If that loop is still open
+        the close is scheduled there; a closed loop can no longer run it (and its
+        transports went with it), so the stack is simply dropped.
+        """
+        stack, old_loop = self._client_exit_stack, self._client_loop
+        self._client_exit_stack = None
+        if stack is None or old_loop is None or old_loop.is_closed():
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(stack.aclose(), old_loop)
+        except RuntimeError:
+            # The loop closed between the check above and scheduling; nothing can run there.
+            logger.debug("r2 displaced client loop closed before cleanup could be scheduled")
 
     async def _build_client(self, stack: AsyncExitStack) -> AioBaseClient:
         # ``create_client`` returns an async context manager. Entering it on ``stack``
