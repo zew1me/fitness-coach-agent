@@ -54,6 +54,8 @@ export type RunResult = {
   git: { commit: string | null; dirty: boolean | null };
   judge: { model: string; prompt_version: string } | null;
   known_gaps: Tally;
+  /** Axis scores of known-gap scenarios, kept apart from the counted `axes`. */
+  known_gap_axes: Record<string, number>;
   run_id: string;
   schema_version: number;
   scenarios: ScenarioResult[];
@@ -113,6 +115,7 @@ export function buildRunResult(options: {
     git: options.git,
     judge: options.judge,
     known_gaps: tally(gaps),
+    known_gap_axes: meanAxes(gaps),
     run_id: options.runId,
     schema_version: RESULT_SCHEMA_VERSION,
     scenarios: options.scenarios,
@@ -209,6 +212,51 @@ const STATUS_ICON: Record<ScenarioStatus, string> = {
   error: "💥 error",
 };
 
+function axisTable(axes: Record<string, number>): string[] {
+  if (Object.keys(axes).length === 0) return ["_No rubric scores._"];
+  return [
+    "| Axis | Score |",
+    "| --- | --- |",
+    ...Object.entries(axes).map(
+      ([axis, score]) => `| ${axis} | ${percent(score)} |`,
+    ),
+  ];
+}
+
+function knownGapSection(
+  gaps: ScenarioResult[],
+  axes: Record<string, number>,
+): string[] {
+  if (gaps.length === 0) return ["_None._"];
+  const nowPassing = gaps.filter((result) => result.status === "passed");
+  return [
+    "| Scenario | Status | Axes | Remedy |",
+    "| --- | --- | --- | --- |",
+    ...gaps.map(
+      (result) =>
+        `| \`${result.id}\` | ${STATUS_ICON[result.status]} | ${axisCell(result.axes)} | #${result.known_gap?.issue ?? "?"} |`,
+    ),
+    "",
+    "Known-gap axis scores:",
+    "",
+    ...axisTable(axes),
+    ...(nowPassing.length > 0
+      ? [
+          "",
+          `🎉 Now passing: ${nowPassing.map((result) => `\`${result.id}\``).join(", ")}. Check whether the remedy issue landed, and rerun before promoting: one green run can be luck.`,
+        ]
+      : []),
+  ];
+}
+
+function axisCell(axes: Record<string, number>): string {
+  return (
+    Object.entries(axes)
+      .map(([axis, score]) => `${axis} ${percent(score)}`)
+      .join(", ") || "–"
+  );
+}
+
 function percent(value: number | null): string {
   return value === null ? "–" : `${Math.round(value * 100)}%`;
 }
@@ -250,10 +298,7 @@ function scenarioTable(results: ScenarioResult[]): string[] {
     "| Scenario | Status | Axes | Turns | Models |",
     "| --- | --- | --- | --- | --- |",
     ...results.map((result) => {
-      const axes =
-        Object.entries(result.axes)
-          .map(([axis, score]) => `${axis} ${percent(score)}`)
-          .join(", ") || "–";
+      const axes = axisCell(result.axes);
       const models =
         [...new Set(result.turns.flatMap((turn) => turn.models))].join(", ") ||
         "–";
@@ -308,7 +353,6 @@ function diffSection(diff: RunDiff | null): string[] {
 export function renderSummary(run: RunResult, diff: RunDiff | null): string {
   const counted = run.scenarios.filter((result) => result.known_gap === null);
   const gaps = run.scenarios.filter((result) => result.known_gap !== null);
-  const unexpectedlyGreen = gaps.filter((result) => result.status === "passed");
   const lines = [
     `# Coach eval run \`${run.run_id}\``,
     "",
@@ -319,15 +363,7 @@ export function renderSummary(run: RunResult, diff: RunDiff | null): string {
     "",
     "## Axis scores",
     "",
-    ...(Object.keys(run.axes).length === 0
-      ? ["_No rubric scores._"]
-      : [
-          "| Axis | Score |",
-          "| --- | --- |",
-          ...Object.entries(run.axes).map(
-            ([axis, score]) => `| ${axis} | ${percent(score)} |`,
-          ),
-        ]),
+    ...axisTable(run.axes),
     "",
     "## Scenarios",
     "",
@@ -335,22 +371,7 @@ export function renderSummary(run: RunResult, diff: RunDiff | null): string {
     "",
     "## Known gaps",
     "",
-    ...(gaps.length === 0
-      ? ["_None._"]
-      : [
-          "| Scenario | Status | Remedy |",
-          "| --- | --- | --- |",
-          ...gaps.map(
-            (result) =>
-              `| \`${result.id}\` | ${STATUS_ICON[result.status]} | #${result.known_gap?.issue ?? "?"} |`,
-          ),
-        ]),
-    ...(unexpectedlyGreen.length > 0
-      ? [
-          "",
-          `🎉 Now passing: ${unexpectedlyGreen.map((result) => `\`${result.id}\``).join(", ")}. Check whether the remedy issue landed and promote them.`,
-        ]
-      : []),
+    ...knownGapSection(gaps, run.known_gap_axes),
     "",
     "## Details",
     "",
