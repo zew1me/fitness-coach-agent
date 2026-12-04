@@ -59,9 +59,17 @@ function testRange(
   actual: unknown,
   operator: Record<string, Matcher>,
 ): boolean {
-  if (typeof actual !== "number") return false;
   const gte = operator["$gte"];
   const lte = operator["$lte"];
+  // The schema rejects these too; a direct caller must not get a silently open bound.
+  for (const bound of [gte, lte]) {
+    if (bound !== undefined && typeof bound !== "number") {
+      throw new Error(
+        `range bound must be a number, got ${JSON.stringify(bound)}`,
+      );
+    }
+  }
+  if (typeof actual !== "number") return false;
   return (
     (typeof gte !== "number" || actual >= gte) &&
     (typeof lte !== "number" || actual <= lte)

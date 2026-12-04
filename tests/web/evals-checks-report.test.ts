@@ -127,6 +127,16 @@ describe("eval check schema", () => {
       }).success,
     ).toBe(true);
   });
+
+  it("rejects matcher operands of the wrong type", () => {
+    const check = (args: unknown): boolean =>
+      checkSchema.safeParse({ type: "tool_called", tool: "x", args }).success;
+    expect(check({ watts: { $gte: "40" } })).toBe(false);
+    expect(check({ watts: { $gte: 40, $lte: 60 } })).toBe(true);
+    expect(check({ note: { $regex: 1 } })).toBe(false);
+    expect(check({ note: { $nope: 1 } })).toBe(false);
+    expect(() => matches(10, { $gte: "40" })).toThrow(/must be a number/);
+  });
 });
 
 describe("eval hard checks", () => {

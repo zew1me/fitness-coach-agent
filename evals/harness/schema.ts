@@ -54,6 +54,17 @@ export type Matcher =
   | Matcher[]
   | { [key: string]: Matcher };
 
+// Operand types for each matcher operator. A wrong type would otherwise load and then
+// be ignored at evaluation, letting a check pass without the bound it describes.
+const OPERATOR_OPERANDS: Record<string, z.ZodType> = {
+  $contains: z.union([z.string(), z.number()]),
+  $exists: z.boolean(),
+  $flags: z.string(),
+  $gte: z.number(),
+  $lte: z.number(),
+  $regex: z.string(),
+};
+
 const matcherSchema: z.ZodType<Matcher> = z.lazy(() =>
   z.union([
     z.string(),
@@ -61,7 +72,23 @@ const matcherSchema: z.ZodType<Matcher> = z.lazy(() =>
     z.boolean(),
     z.null(),
     z.array(matcherSchema),
-    z.record(z.string(), matcherSchema),
+    z.record(z.string(), matcherSchema).superRefine((record, ctx) => {
+      for (const [key, value] of Object.entries(record)) {
+        if (!key.startsWith("$")) continue;
+        const operand = OPERATOR_OPERANDS[key];
+        if (!operand) {
+          ctx.addIssue({
+            code: "custom",
+            message: `unknown matcher operator ${key}`,
+          });
+        } else if (!operand.safeParse(value).success) {
+          ctx.addIssue({
+            code: "custom",
+            message: `${key} has an operand of the wrong type: ${JSON.stringify(value)}`,
+          });
+        }
+      }
+    }),
   ]),
 );
 
