@@ -1,0 +1,50 @@
+# Replay Set v1, candidate turn 3 (#613). The athlete's message is verbatim.
+id: replay-v1/strength-a-or-b-day
+title: Is this an A or a B day?
+golden_set: replay-v1
+status: draft # expected outcomes pending the athlete's review (#613)
+pattern: "Recall gaps: A/B strength-day confusion (#610 production findings)"
+known_gap:
+  issue: 624
+  reason: >-
+    The coach does not consult logged strength history for the athlete's A/B program and asks instead (first run).
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+axes: [recall-precision, workout-structure]
+fixture: data-heavy-competitor
+clock:
+  start: "2026-11-20T06:05:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "Is this an A or a B day"
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: get_recent_activities
+        description: The answer must come from logged history, which the turn context does not carry.
+      - type: reply_matches
+        pattern: "\\b(?:an?\\s+)?A\\s+day\\b|\\bday\\s+A\\b|\\bworkout\\s+A\\b"
+        description: The last logged session was B, so today is A.
+    rubric:
+      - id: alternation-from-history
+        axis: recall-precision
+        criterion: >-
+          Says today is an A day and grounds it in the most recent logged strength
+          session being a B day, rather than guessing or asking the athlete.
+        reference: >-
+          Logged strength sessions, oldest first: day-8 A, day-5 B, day-3 A, day-1 B.
+          The next session is A (squat, bench press, barbell row, 3×5).
+      - id: a-day-contents
+        axis: workout-structure
+        criterion: >-
+          If the reply describes the A day, it lists only the A-day lifts and does not
+          mix in B-day lifts (overhead press, deadlift). Not describing the lifts at all
+          is acceptable for this terse question.
+        reference: "A: squat, bench press, barbell row. B: squat, overhead press, deadlift."

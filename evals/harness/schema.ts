@@ -80,14 +80,15 @@ const description = z.string().min(1).optional();
 export const checkSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("tool_called"),
-    tool: z.string().min(1),
+    // A tool name, or a matcher such as { $regex: "^tavily" } for a family of tools.
+    tool: matcherSchema,
     args: matcherSchema.optional(),
     count: countSchema.optional(),
     description,
   }),
   z.object({
     type: z.literal("tool_not_called"),
-    tool: z.string().min(1),
+    tool: matcherSchema,
     args: matcherSchema.optional(),
     description,
   }),
@@ -257,6 +258,12 @@ export type SeedableTable = (typeof SEEDABLE_TABLES)[number];
 
 export const fixtureSchema = z.object({
   description: z.string().min(1),
+  // Builds on another fixture: its rows come first, and an athlete_profiles row here is
+  // merged onto the parent's profile rather than inserted twice.
+  extends: z
+    .string()
+    .regex(/^[a-z0-9-]+$/)
+    .optional(),
   // Committed fixtures are synthetic plus at most 1–2 real samples (#610 decision 8).
   provenance: z.enum(["synthetic", "pseudonymized", "verbatim-consented"]),
   tables: z

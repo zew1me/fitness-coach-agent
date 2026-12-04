@@ -143,5 +143,6 @@ export async function runCoachTurn(
     reply: stream.reply,
     searchCalls: recorded.searchCalls,
     toolCalls: stream.toolCalls,
+    toolsOffered: recorded.toolsOffered,
   };
 }

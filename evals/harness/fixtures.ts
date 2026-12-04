@@ -32,7 +32,7 @@ export type FixtureClock = { start: Date; timeZone: string };
 
 export class FixtureError extends Error {}
 
-export async function loadFixture(
+async function readFixtureFile(
   fixturesDir: string,
   name: string,
 ): Promise<Fixture> {
@@ -45,6 +45,58 @@ export async function loadFixture(
     );
   }
   return parsed.data;
+}
+
+function profileRow(fixture: Fixture): FixtureRow {
+  return Object.assign(
+    {},
+    ...fixture.tables
+      .filter((entry) => entry.table === "athlete_profiles")
+      .flatMap((entry) => entry.rows),
+  ) as FixtureRow;
+}
+
+/** Layers `child` on `parent`: lists concatenate, the profile row merges. */
+export function mergeFixtures(parent: Fixture, child: Fixture): Fixture {
+  const profile = { ...profileRow(parent), ...profileRow(child) };
+  const otherTables = [...parent.tables, ...child.tables].filter(
+    (entry) => entry.table !== "athlete_profiles",
+  );
+  return {
+    ...child,
+    tables: [
+      ...(Object.keys(profile).length > 0
+        ? [{ table: "athlete_profiles" as const, rows: [profile] }]
+        : []),
+      ...otherTables,
+    ],
+    chat_history: [...parent.chat_history, ...child.chat_history],
+    coaching_memory: [...parent.coaching_memory, ...child.coaching_memory],
+    model_state_items:
+      child.model_state_items.length > 0
+        ? child.model_state_items
+        : parent.model_state_items,
+  };
+}
+
+export async function loadFixture(
+  fixturesDir: string,
+  name: string,
+  seen: ReadonlySet<string> = new Set(),
+): Promise<Fixture> {
+  if (seen.has(name)) {
+    throw new FixtureError(
+      `fixture "${name}" extends itself through ${[...seen].join(" → ")}`,
+    );
+  }
+  const fixture = await readFixtureFile(fixturesDir, name);
+  if (fixture.extends === undefined) return fixture;
+  const parent = await loadFixture(
+    fixturesDir,
+    fixture.extends,
+    new Set([...seen, name]),
+  );
+  return mergeFixtures(parent, fixture);
 }
 
 /** Resolves one time token, or returns null when `value` is not a token. */
@@ -187,8 +239,9 @@ async function seedChat(
     fixture.model_state_items.length > 0;
   if (!needsThread) return null;
 
+  // Like oauth_grants, chat_threads.id has no column default.
   const [thread] = await insertRows(client, "chat_threads", [
-    { user_id: userId, state: {} },
+    { id: randomUUID(), user_id: userId, state: {} },
   ]);
   const threadId = thread?.id;
   if (!threadId) throw new FixtureError("seeding chat_threads returned no id");
@@ -236,15 +289,16 @@ async function seedChat(
 }
 
 /**
- * Seeds a brand-new athlete. A fresh random user id per scenario keeps runs isolated
- * from each other and from anyone else sharing the local stack.
+ * Seeds a brand-new athlete under `userId`. The caller picks a fresh random id per
+ * scenario, which keeps runs isolated from each other and from anyone else sharing the
+ * local stack, and deletes by that id even when seeding fails partway.
  */
 export async function seedAthlete(
   client: SupabaseClient,
   fixture: Fixture,
-  options: { appBaseUrl: string; clock: FixtureClock },
+  options: { appBaseUrl: string; clock: FixtureClock; userId: string },
 ): Promise<SeededAthlete> {
-  const userId = randomUUID();
+  const { userId } = options;
   const refs = new Map<string, string>();
   const context = { clock: options.clock, refs, userId };
 
@@ -265,6 +319,8 @@ export async function seedAthlete(
 
   const [grant] = await insertRows(client, "oauth_grants", [
     {
+      // oauth_grants.id has no column default; the backend always supplies one.
+      id: randomUUID(),
       user_id: userId,
       client_id: options.appBaseUrl,
       redirect_uri: options.appBaseUrl,

@@ -30,6 +30,8 @@ export type TurnTrajectory = {
   reply: string;
   searchCalls: number;
   toolCalls: ToolCall[];
+  /** Tool names offered to the model, so "never offered" and "not chosen" differ. */
+  toolsOffered: string[];
 };
 
 type StreamChunk = Record<string, unknown> & { type?: unknown };
@@ -120,6 +122,7 @@ type RecordedTurn = {
   engineCalls: HttpCall[];
   models: string[];
   searchCalls: number;
+  toolsOffered: string[];
 };
 
 type FetchRecorder = {
@@ -144,6 +147,13 @@ function requestMethod(
   ).toUpperCase();
 }
 
+function offeredToolNames(tools: unknown): string[] {
+  if (!Array.isArray(tools)) return [];
+  return tools
+    .map((entry: unknown) => (entry as { name?: unknown } | null)?.name)
+    .filter((name): name is string => typeof name === "string");
+}
+
 /** Notes the model of an OpenAI Responses call and Tavily MCP tool calls. */
 function noteThirdPartyCall(
   log: RecordedTurn,
@@ -151,13 +161,18 @@ function noteThirdPartyCall(
   method: string,
   body: unknown,
 ): void {
-  const fields = (body ?? {}) as { method?: unknown; model?: unknown };
+  const fields = (body ?? {}) as {
+    method?: unknown;
+    model?: unknown;
+    tools?: unknown;
+  };
   if (
     url.hostname === "api.openai.com" &&
     url.pathname.endsWith("/responses") &&
     typeof fields.model === "string"
   ) {
     log.models.push(fields.model);
+    log.toolsOffered.push(...offeredToolNames(fields.tools));
   }
   if (
     url.hostname.endsWith("tavily.com") &&
@@ -176,7 +191,12 @@ export function installFetchRecorder(
   backendOrigin: () => string,
 ): FetchRecorder {
   const realFetch = globalThis.fetch;
-  let log: RecordedTurn = { engineCalls: [], models: [], searchCalls: 0 };
+  let log: RecordedTurn = {
+    engineCalls: [],
+    models: [],
+    searchCalls: 0,
+    toolsOffered: [],
+  };
 
   const recording: typeof fetch = async (input, init) => {
     const url = requestUrl(input);
@@ -199,10 +219,14 @@ export function installFetchRecorder(
   globalThis.fetch = Object.assign(recording, realFetch);
   return {
     begin(): void {
-      log = { engineCalls: [], models: [], searchCalls: 0 };
+      log = { engineCalls: [], models: [], searchCalls: 0, toolsOffered: [] };
     },
     end(): RecordedTurn {
-      return { ...log, models: [...new Set(log.models)] };
+      return {
+        ...log,
+        models: [...new Set(log.models)],
+        toolsOffered: [...new Set(log.toolsOffered)].sort(),
+      };
     },
     uninstall(): void {
       globalThis.fetch = realFetch;

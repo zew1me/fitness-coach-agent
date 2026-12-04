@@ -3,6 +3,7 @@
  * clock, play the scripted turns, run hard Checks after each turn and the judge once at
  * the end, then clean up.
  */
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
@@ -287,10 +288,10 @@ async function gradeScenario(
 async function cleanUp(
   context: RunContext,
   scenario: Scenario,
-  athlete: SeededAthlete | null,
+  userId: string,
 ): Promise<void> {
-  if (athlete === null || context.keepData) return;
-  const failures = await deleteAthlete(context.db, athlete.userId);
+  if (context.keepData) return;
+  const failures = await deleteAthlete(context.db, userId);
   if (failures.length > 0) {
     console.error(
       `cleanup for ${scenario.id} left rows: ${failures.join("; ")}`,
@@ -312,15 +313,16 @@ export async function runScenario(
   }
 
   const started = performance.now();
-  let athlete: SeededAthlete | null = null;
+  const userId = randomUUID();
   try {
     const fixture = await loadFixture(context.fixturesDir, scenario.fixture);
-    athlete = await seedAthlete(context.db, fixture, {
+    const athlete = await seedAthlete(context.db, fixture, {
       appBaseUrl: context.backendEnv.appBaseUrl,
       clock: {
         start: new Date(scenario.clock.start),
         timeZone: scenario.clock.timezone,
       },
+      userId,
     });
     const tavilyKey = process.env["TAVILY_API_KEY"];
     const session: TurnSession = {
@@ -334,7 +336,7 @@ export async function runScenario(
   } catch (error) {
     result.error = error instanceof Error ? error.message : String(error);
   } finally {
-    await cleanUp(context, scenario, athlete);
+    await cleanUp(context, scenario, userId);
   }
   result.durationMs = Math.round(performance.now() - started);
   result.status = scenarioStatus(result);

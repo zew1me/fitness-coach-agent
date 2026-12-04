@@ -175,13 +175,18 @@ export function findJargon(reply: string, terms: string[]): string[] {
 
 function toolCallsNamed(
   calls: ToolCall[],
-  tool: string,
+  tool: Matcher,
   args: Matcher | undefined,
 ): ToolCall[] {
   return calls.filter(
     (call) =>
-      call.tool === tool && (args === undefined || matches(call.args, args)),
+      matches(call.tool, tool) &&
+      (args === undefined || matches(call.args, args)),
   );
+}
+
+function toolLabel(tool: Matcher): string {
+  return typeof tool === "string" ? tool : JSON.stringify(tool);
 }
 
 function names(calls: ToolCall[]): string {
@@ -232,18 +237,20 @@ const EVALUATORS: Evaluators = {
   tool_called(check, evidence) {
     const found = toolCallsNamed(evidence.toolCalls, check.tool, check.args);
     const expectation = check.count ?? { min: 1 };
+    const label = toolLabel(check.tool);
     return countSatisfies(found.length, expectation)
-      ? pass(`${check.tool} called ${found.length}×`)
+      ? pass(`${label} called ${found.length}×`)
       : fail(
-          `expected ${check.tool}${check.args ? " with matching args" : ""} ${describeCount(expectation)} time(s), saw ${found.length} (called: ${names(evidence.toolCalls)})`,
+          `expected ${label}${check.args ? " with matching args" : ""} ${describeCount(expectation)} time(s), saw ${found.length} (called: ${names(evidence.toolCalls)})`,
         );
   },
   tool_not_called(check, evidence) {
     const found = toolCallsNamed(evidence.toolCalls, check.tool, check.args);
+    const label = toolLabel(check.tool);
     return found.length === 0
-      ? pass(`${check.tool} not called`)
+      ? pass(`${label} not called`)
       : fail(
-          `${check.tool} was called ${found.length}× with ${JSON.stringify(found[0]?.args)}`,
+          `${label} was called ${found.length}× with ${JSON.stringify(found[0]?.args)}`,
         );
   },
   reply_not_empty(_check, evidence) {
