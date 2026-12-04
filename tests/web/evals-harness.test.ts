@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { mintAccessToken } from "../../evals/harness/auth";
+import { startBackend } from "../../evals/harness/backend";
 import {
   addDays,
   advanceInstant,
@@ -295,6 +296,28 @@ describe("eval environment safety", () => {
       await readFile(path.join(process.cwd(), "package.json"), "utf8"),
     ) as { scripts: Record<string, string> };
     expect(pkg.scripts["eval"]).toMatch(/^bun --no-env-file /);
+  });
+});
+
+describe("eval backend process", () => {
+  it("rejects, rather than crashing, when the launcher cannot spawn", async () => {
+    vi.stubEnv("PATH", "/nonexistent-eval-path");
+    try {
+      await expect(
+        startBackend({
+          env: {
+            appBaseUrl: "http://eval.localhost",
+            jwtSecret: "secret",
+            supabaseServiceRoleKey: "key",
+            supabaseUrl: "http://127.0.0.1:54321",
+          },
+          now: new Date("2026-11-20T14:00:00Z"),
+          repoRoot: process.cwd(),
+        }),
+      ).rejects.toThrow(/could not start/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

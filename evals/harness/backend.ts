@@ -66,9 +66,16 @@ async function waitForHealth(
   throw new Error(`eval backend did not become healthy:\n${output()}`);
 }
 
-/** A child killed by a signal has a null exitCode, so both must be checked. */
+/**
+ * A child killed by a signal has a null exitCode, so both must be checked. A child that
+ * never spawned has no pid and will never emit "exit".
+ */
 function hasExited(child: ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
+  return (
+    child.pid === undefined ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  );
 }
 
 async function stopChild(child: ChildProcess): Promise<void> {
@@ -132,6 +139,16 @@ export async function startBackend(options: {
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  // spawn reports a missing or unrunnable `uv` as an "error" event rather than a
+  // throw; unhandled, it would crash the harness before the scenario's cleanup runs.
+  const spawned = new Promise<void>((resolve, reject) => {
+    child.once("spawn", () => {
+      resolve();
+    });
+    child.once("error", reject);
+  });
+  // A later error (for example a failed kill) must not crash the harness either.
+  child.on("error", () => undefined);
   let output = "";
   const collect = (chunk: Buffer): void => {
     output = (output + chunk.toString()).slice(-8_000);
@@ -140,6 +157,11 @@ export async function startBackend(options: {
   child.stderr.on("data", collect);
 
   try {
+    await spawned.catch((error: unknown) => {
+      throw new Error(
+        `eval backend could not start: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
     await waitForHealth(baseUrl, child, () => output);
   } catch (error) {
     await stopChild(child);
