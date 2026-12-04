@@ -96,12 +96,10 @@ const countSchema = z.union([
   z.number().int().min(0),
   // Strict, so a matcher-style bound such as { $gte: 2 } is rejected rather than
   // stripped to {}, which would make the count unbounded.
-  z
-    .object({
-      min: z.number().int().min(0).optional(),
-      max: z.number().int().min(0).optional(),
-    })
-    .strict(),
+  z.strictObject({
+    min: z.number().int().min(0).optional(),
+    max: z.number().int().min(0).optional(),
+  }),
 ]);
 export type CountExpectation = z.infer<typeof countSchema>;
 
