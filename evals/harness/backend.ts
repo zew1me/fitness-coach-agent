@@ -12,6 +12,7 @@ import { type EvalBackendEnv } from "./env";
 const READY_TIMEOUT_MS = 60_000;
 const READY_POLL_MS = 250;
 const STOP_TIMEOUT_MS = 5_000;
+const HEALTH_REQUEST_MS = 2_000;
 
 export type RunningBackend = {
   baseUrl: string;
@@ -49,10 +50,16 @@ async function waitForHealth(
       );
     }
     try {
-      const response = await fetch(`${baseUrl}/health`);
+      // Bounded per request, so a backend that accepts the connection but never
+      // answers cannot hold the loop past its deadline or hide a child exit.
+      const response = await fetch(`${baseUrl}/health`, {
+        signal: AbortSignal.timeout(
+          Math.max(1, Math.min(HEALTH_REQUEST_MS, deadline - Date.now())),
+        ),
+      });
       if (response.ok) return;
     } catch {
-      // Not listening yet.
+      // Not listening yet, or the request timed out.
     }
     await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
   }
