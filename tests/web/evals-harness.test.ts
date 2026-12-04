@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { mkdtemp, mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -275,13 +275,26 @@ describe("eval environment safety", () => {
         "SUPABASE_URL=https://prod.supabase.co",
         "SENTRY_DSN=https://sentry",
         "R2_SECRET_ACCESS_KEY=secret",
+        "OPENAI_ORG=org-1 # inline comment",
+        'EVAL_NOTE="keeps # inside quotes"',
       ].join("\n"),
     );
     expect(env).toEqual({
       OPENAI_API_KEY: "sk-test",
+      OPENAI_ORG: "org-1",
       TAVILY_API_KEY: "tv",
       EVAL_JUDGE_MODEL: "judge",
+      EVAL_NOTE: "keeps # inside quotes",
     });
+  });
+
+  it("stops Bun from auto-loading .env files into an eval run", async () => {
+    // Bun loads .env.local into process.env by default, and the main checkout's points
+    // at a hosted project; only the allowlisted loader may read it.
+    const pkg = JSON.parse(
+      await readFile(path.join(process.cwd(), "package.json"), "utf8"),
+    ) as { scripts: Record<string, string> };
+    expect(pkg.scripts["eval"]).toMatch(/^bun --no-env-file /);
   });
 });
 
@@ -418,7 +431,7 @@ describe("eval judge plumbing", () => {
             {
               args: { q: "x" },
               callId: "1",
-              output: "y".repeat(2_000),
+              output: "y".repeat(25_000),
               tool: "search",
             },
           ],
@@ -537,6 +550,24 @@ describe("eval scenario outcome", () => {
       }),
     ).toBe("failed");
     expect(scenarioStatus({ ...base, error: "boom" })).toBe("error");
+    const turn = {
+      athlete: "hi",
+      date: "2026-11-20",
+      durationMs: 0,
+      engineCalls: [],
+      logs: ["a warning"],
+      models: [],
+      reply: "ok",
+      searchCalls: 0,
+      streamErrors: [],
+      toolCalls: [],
+      toolsOffered: [],
+    };
+    // Logged warnings are informational; an error chunk in the stream fails the turn.
+    expect(scenarioStatus({ ...base, turns: [turn] })).toBe("passed");
+    expect(
+      scenarioStatus({ ...base, turns: [{ ...turn, streamErrors: ["boom"] }] }),
+    ).toBe("failed");
   });
 
   it("explains which capability a skipped scenario lacks", async () => {

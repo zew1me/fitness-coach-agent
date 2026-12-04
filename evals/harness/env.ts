@@ -8,6 +8,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { parseEnv } from "node:util";
 
 // `supabase start` always serves these demo credentials on the local stack.
 export const LOCAL_SUPABASE_URL = "http://127.0.0.1:54321";
@@ -42,23 +43,13 @@ export function requireLoopback(label: string, url: string): void {
 
 /** Parses dotenv text, keeping only allowlisted keys. */
 export function parseAllowedEnv(text: string): Record<string, string> {
-  const allowed: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const separator = trimmed.indexOf("=");
-    if (separator === -1) continue;
-    const key = trimmed
-      .slice(0, separator)
-      .replace(/^export\s+/, "")
-      .trim();
-    if (!ALLOWED_ENV_KEYS.test(key)) continue;
-    allowed[key] = trimmed
-      .slice(separator + 1)
-      .trim()
-      .replace(/^["']|["']$/g, "");
-  }
-  return allowed;
+  // The runtime's dotenv parser handles quoting, inline comments and `export`.
+  return Object.fromEntries(
+    Object.entries(parseEnv(text)).filter(
+      (entry): entry is [string, string] =>
+        ALLOWED_ENV_KEYS.test(entry[0]) && typeof entry[1] === "string",
+    ),
+  );
 }
 
 /**
