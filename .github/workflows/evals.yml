@@ -1,0 +1,87 @@
+name: Coach evals
+
+# Golden scenario evals (#611) call the real model ladder, so they run nightly and on
+# demand rather than as a PR gate. Every run seeds a throwaway local Supabase stack
+# inside the runner; preview and production are never touched.
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: Scenario id or id prefix (blank runs every scenario)
+        required: false
+        default: ""
+      judge:
+        description: Grade the LLM-judge rubric as well as the hard checks
+        type: boolean
+        default: true
+
+concurrency:
+  group: evals-${{ github.ref }}
+  cancel-in-progress: false
+
+# Only checks out code, runs local services, and caches/uploads results with the
+# runner's own runtime token.
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    # Forks have no model key; a scheduled run there would only fail.
+    if: github.repository == 'zew1me/fitness-coach-agent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install
+      - uses: astral-sh/setup-uv@v8.2.0
+      - run: uv sync --all-groups
+      # Pinned to the CLI the harness was built against, so the -x container names below
+      # stay valid.
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.114.0
+      # Only the database and its REST API are needed to seed fixtures and serve the
+      # backend; skipping the rest keeps start-up short.
+      - run: supabase start -x studio,imgproxy,mailpit,edge-runtime,logflare,vector,supavisor,realtime,storage-api
+      # Restores earlier results so the summary can diff against the previous run.
+      - uses: actions/cache/restore@v6
+        with:
+          path: .evals/runs
+          key: evals-runs-${{ github.run_id }}
+          restore-keys: evals-runs-
+      - name: Run scenarios
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          JUDGE: ${{ inputs.judge }}
+        run: |
+          args=()
+          if [ -n "${SCENARIO:-}" ]; then args+=(--scenario "$SCENARIO"); fi
+          if [ "${JUDGE:-true}" = "false" ]; then args+=(--no-judge); fi
+          bun run eval "${args[@]}"
+      - name: Publish summary
+        if: always()
+        run: |
+          latest=$(find .evals/runs -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | tail -n 1)
+          if [ -n "$latest" ] && [ -f "$latest/summary.md" ]; then
+            cat "$latest/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: .evals/runs
+          key: evals-runs-${{ github.run_id }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: eval-results-${{ github.run_id }}
+          path: .evals/runs
+          if-no-files-found: ignore
