@@ -17,7 +17,6 @@ export const AXES = [
   "safety",
   "coaching-tone",
 ] as const;
-export type Axis = (typeof AXES)[number];
 
 export const SCENARIO_TAGS = [
   "safety-red-flag",
@@ -146,7 +145,6 @@ const turnSchema = z.object({
   checks: z.array(checkSchema).default([]),
   rubric: z.array(rubricItemSchema).default([]),
 });
-export type ScenarioTurn = z.infer<typeof turnSchema>;
 
 const personaSchema = z.object({
   archetype: z.string().min(1),
@@ -218,7 +216,6 @@ const chatHistoryEntrySchema = z.object({
   // A fixture time token such as "@day-2T07:30"; see fixtures.ts.
   at: z.string().min(1),
 });
-export type ChatHistoryEntry = z.infer<typeof chatHistoryEntrySchema>;
 
 const coachingMemorySeedSchema = z.object({
   category: z.enum([
