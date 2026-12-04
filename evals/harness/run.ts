@@ -176,6 +176,8 @@ export function scenarioStatus(
   result: ScenarioResult,
 ): ScenarioResult["status"] {
   if (result.error !== null) return "error";
+  if (result.turns.some((turn) => turn.streamErrors.length > 0))
+    return "failed";
   if (result.checks.some((check) => !check.passed)) return "failed";
   if (result.rubric.some((grade) => grade.verdict === "fail")) return "failed";
   return "passed";
@@ -215,6 +217,8 @@ async function playTurn(
   const accessToken = mintAccessToken({
     appBaseUrl: context.backendEnv.appBaseUrl,
     grantId: athlete.grantId,
+    // The shifted clock is installed, so this is scenario time: the same instant the
+    // backend validates against under time-machine.
     now: new Date(),
     scopes: ATHLETE_SCOPES,
     secret: context.backendEnv.jwtSecret,

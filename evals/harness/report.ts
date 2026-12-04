@@ -286,9 +286,12 @@ function failureReasons(result: ScenarioResult): string[] {
         (grade) =>
           `rubric \`${grade.id}\` (${grade.axis}) ${grade.verdict}: ${grade.reason}`,
       ),
-    ...result.turns.flatMap((turn, index) =>
-      turn.errors.map((error) => `turn ${index + 1} log: ${error}`),
-    ),
+    ...result.turns.flatMap((turn, index) => [
+      ...turn.streamErrors.map(
+        (error) => `turn ${index + 1} stream error: ${error}`,
+      ),
+      ...turn.logs.map((log) => `turn ${index + 1} log: ${log}`),
+    ]),
   ];
 }
 

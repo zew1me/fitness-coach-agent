@@ -25,10 +25,13 @@ export type HttpCall = {
 export type TurnTrajectory = {
   durationMs: number;
   engineCalls: HttpCall[];
-  errors: string[];
+  /** Warnings and errors the orchestrator logged; informational, they do not fail a turn. */
+  logs: string[];
   models: string[];
   reply: string;
   searchCalls: number;
+  /** Error chunks in the UI stream: the turn failed, whatever the checks say. */
+  streamErrors: string[];
   toolCalls: ToolCall[];
   /** Tool names offered to the model, so "never offered" and "not chosen" differ. */
   toolsOffered: string[];

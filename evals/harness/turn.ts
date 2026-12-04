@@ -25,6 +25,34 @@ const REQUEST_TIMEOUT_MS = 20_000;
 // A distinctive stream error text lets the report separate a crashed turn from a
 // coach reply that merely says it is unavailable.
 const STREAM_ERROR_MESSAGE = "[eval] coach turn failed";
+// Bounds a stalled stream so the scenario still reaches cleanup. Web search and
+// specialist delegation can make a healthy turn take minutes.
+const TURN_TIMEOUT_MS = 5 * 60_000;
+
+/** Reads the whole stream, aborting the turn if it outlives the deadline. */
+async function readWithDeadline(
+  response: Response,
+  controller: AbortController,
+): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      // The body may already be locked by text(); aborting the turn still ends it.
+      response.body?.cancel().catch(() => undefined);
+      reject(
+        new Error(
+          `coach turn did not finish within ${TURN_TIMEOUT_MS / 1000}s`,
+        ),
+      );
+    }, TURN_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([response.text(), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export type TurnDependencies = {
   recorder: ReturnType<typeof installFetchRecorder>;
@@ -119,18 +147,20 @@ export async function runCoachTurn(
   const logs: string[] = [];
   deps.recorder.begin();
   const started = performance.now();
+  const controller = new AbortController();
   const response = deps.streamCoachTurn({
     accessToken: request.accessToken,
     baseUrl: request.baseUrl,
     context,
     logger: capturingLogger(logs, deps.verbose),
     messages: [message],
+    signal: controller.signal,
     streamErrorMessage: STREAM_ERROR_MESSAGE,
     timeZone: request.timeZone,
     useDurableSession: true,
     ...(request.tavilyMcpUrl ? { tavilyMcpUrl: request.tavilyMcpUrl } : {}),
   });
-  const body = await response.text();
+  const body = await readWithDeadline(response, controller);
   const durationMs = Math.round(performance.now() - started);
   const recorded = deps.recorder.end();
   const stream = summarizeStream(parseUiStream(body));
@@ -138,10 +168,11 @@ export async function runCoachTurn(
   return {
     durationMs,
     engineCalls: recorded.engineCalls,
-    errors: [...stream.errors, ...logs],
+    logs,
     models: recorded.models,
     reply: stream.reply,
     searchCalls: recorded.searchCalls,
+    streamErrors: stream.errors,
     toolCalls: stream.toolCalls,
     toolsOffered: recorded.toolsOffered,
   };
