@@ -457,6 +457,14 @@ describe("eval reporting", () => {
     expect(diff.axisDeltas).toEqual([
       { axis: "grounding", current: 0.75, delta: 0.25, previous: 0.5 },
     ]);
+    // Known-gap scores are compared too, apart from the counted axes.
+    expect(diff.knownGapAxisDeltas).toEqual([
+      { axis: "grounding", current: 0, delta: null, previous: null },
+    ]);
+    expect(
+      diffRuns(current, { ...current, known_gap_axes: { grounding: 0.5 } })
+        .knownGapAxisDeltas,
+    ).toEqual([{ axis: "grounding", current: 0.5, delta: 0.5, previous: 0 }]);
   });
 
   it("renders a summary with known gaps, reasons and the diff", () => {
@@ -471,6 +479,7 @@ describe("eval reporting", () => {
     expect(summary).toContain("check `tool_called` (turn 1) — searched: saw 0");
     expect(summary).toContain("skipped: requires web search");
     expect(summary).toContain("`a`: absent → passed");
+    expect(summary).toContain("Known-gap axis scores (not counted):");
     expect(renderSummary(current, null)).toContain(
       "_No previous run to compare with._",
     );

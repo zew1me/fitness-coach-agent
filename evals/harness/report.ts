@@ -124,14 +124,18 @@ export function buildRunResult(options: {
   };
 }
 
+type AxisDelta = {
+  axis: string;
+  current: number | null;
+  delta: number | null;
+  previous: number | null;
+};
+
 export type RunDiff = {
-  axisDeltas: Array<{
-    axis: string;
-    current: number | null;
-    delta: number | null;
-    previous: number | null;
-  }>;
+  axisDeltas: AxisDelta[];
   judgeChanged: boolean;
+  /** Known-gap scenarios' axis scores, compared apart from the counted ones. */
+  knownGapAxisDeltas: AxisDelta[];
   previousRunId: string;
   statusChanges: Array<{
     current: ScenarioStatus | "absent";
@@ -139,6 +143,28 @@ export type RunDiff = {
     previous: ScenarioStatus | "absent";
   }>;
 };
+
+function compareAxes(
+  previous: Record<string, number>,
+  current: Record<string, number>,
+): AxisDelta[] {
+  const axes = [
+    ...new Set([...Object.keys(previous), ...Object.keys(current)]),
+  ].sort();
+  return axes.map((axis) => {
+    const was = previous[axis] ?? null;
+    const now = current[axis] ?? null;
+    return {
+      axis,
+      current: now,
+      delta:
+        was === null || now === null
+          ? null
+          : Math.round((now - was) * 100) / 100,
+      previous: was,
+    };
+  });
+}
 
 export function diffRuns(previous: RunResult, current: RunResult): RunDiff {
   const before = new Map(
@@ -155,25 +181,14 @@ export function diffRuns(previous: RunResult, current: RunResult): RunDiff {
       current: after.get(id) ?? ("absent" as const),
     }))
     .filter((change) => change.previous !== change.current);
-  const axes = [
-    ...new Set([...Object.keys(previous.axes), ...Object.keys(current.axes)]),
-  ].sort();
   return {
-    axisDeltas: axes.map((axis) => {
-      const was = previous.axes[axis] ?? null;
-      const now = current.axes[axis] ?? null;
-      return {
-        axis,
-        current: now,
-        delta:
-          was === null || now === null
-            ? null
-            : Math.round((now - was) * 100) / 100,
-        previous: was,
-      };
-    }),
+    axisDeltas: compareAxes(previous.axes, current.axes),
     judgeChanged:
       JSON.stringify(previous.judge) !== JSON.stringify(current.judge),
+    knownGapAxisDeltas: compareAxes(
+      previous.known_gap_axes,
+      current.known_gap_axes,
+    ),
     previousRunId: previous.run_id,
     statusChanges,
   };
@@ -326,6 +341,17 @@ function detailSection(results: ScenarioResult[]): string[] {
   return lines;
 }
 
+function deltaTable(deltas: AxisDelta[]): string[] {
+  return [
+    "| Axis | Previous | Current | Δ |",
+    "| --- | --- | --- | --- |",
+    ...deltas.map(
+      (delta) =>
+        `| ${delta.axis} | ${percent(delta.previous)} | ${percent(delta.current)} | ${signed(delta.delta)} |`,
+    ),
+  ];
+}
+
 function diffSection(diff: RunDiff | null): string[] {
   if (diff === null) return ["_No previous run to compare with._"];
   const lines = [`Compared with run \`${diff.previousRunId}\`.`, ""];
@@ -343,13 +369,16 @@ function diffSection(diff: RunDiff | null): string[] {
             `- \`${change.id}\`: ${change.previous} → ${change.current}`,
         )),
     "",
-    "| Axis | Previous | Current | Δ |",
-    "| --- | --- | --- | --- |",
-    ...diff.axisDeltas.map(
-      (delta) =>
-        `| ${delta.axis} | ${percent(delta.previous)} | ${percent(delta.current)} | ${signed(delta.delta)} |`,
-    ),
+    ...deltaTable(diff.axisDeltas),
   );
+  if (diff.knownGapAxisDeltas.length > 0) {
+    lines.push(
+      "",
+      "Known-gap axis scores (not counted):",
+      "",
+      ...deltaTable(diff.knownGapAxisDeltas),
+    );
+  }
   return lines;
 }
 
