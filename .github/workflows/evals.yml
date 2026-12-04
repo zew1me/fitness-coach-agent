@@ -64,6 +64,9 @@ jobs:
           SCENARIO: ${{ inputs.scenario }}
           JUDGE: ${{ inputs.judge }}
         run: |
+          # Marks the start, so the summary step can tell this run's report from the
+          # earlier ones restored from the cache.
+          touch "$RUNNER_TEMP/eval-started"
           args=()
           if [ -n "${SCENARIO:-}" ]; then args+=(--scenario "$SCENARIO"); fi
           if [ "${JUDGE:-true}" = "false" ]; then args+=(--no-judge); fi
@@ -71,9 +74,14 @@ jobs:
       - name: Publish summary
         if: always()
         run: |
-          latest=$(find .evals/runs -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | tail -n 1)
-          if [ -n "$latest" ] && [ -f "$latest/summary.md" ]; then
-            cat "$latest/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          report=""
+          if [ -f "$RUNNER_TEMP/eval-started" ]; then
+            report=$(find .evals/runs -mindepth 2 -maxdepth 2 -name summary.md -newer "$RUNNER_TEMP/eval-started" 2>/dev/null | sort | tail -n 1)
+          fi
+          if [ -n "$report" ]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No eval report was written by this run; see the Run scenarios step log." >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/cache/save@v6
         if: always()
