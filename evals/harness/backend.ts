@@ -43,9 +43,9 @@ async function waitForHealth(
 ): Promise<void> {
   const deadline = Date.now() + READY_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
+    if (hasExited(child)) {
       throw new Error(
-        `eval backend exited with code ${child.exitCode}:\n${output()}`,
+        `eval backend exited (${child.exitCode ?? child.signalCode}):\n${output()}`,
       );
     }
     try {
@@ -59,8 +59,13 @@ async function waitForHealth(
   throw new Error(`eval backend did not become healthy:\n${output()}`);
 }
 
+/** A child killed by a signal has a null exitCode, so both must be checked. */
+function hasExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
 async function stopChild(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null) return;
+  if (hasExited(child)) return;
   const exited = new Promise<void>((resolve) =>
     child.once("exit", () => resolve()),
   );

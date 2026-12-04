@@ -99,11 +99,15 @@ function matchOperator(
   actual: unknown,
   operator: Record<string, Matcher>,
 ): boolean {
-  const entry = OPERATOR_TESTS.find(([key]) => key in operator);
-  if (!entry) {
+  const unknown = Object.keys(operator).filter(
+    (key) => key !== "$flags" && !OPERATOR_TESTS.some(([name]) => name === key),
+  );
+  const tests = OPERATOR_TESTS.filter(([key]) => key in operator);
+  if (unknown.length > 0 || tests.length === 0) {
     throw new Error(`unknown matcher operator in ${JSON.stringify(operator)}`);
   }
-  return entry[1](actual, operator);
+  // Every operator given must hold, e.g. { $exists: true, $regex: "…" }.
+  return tests.every(([, test]) => test(actual, operator));
 }
 
 function matchObject(

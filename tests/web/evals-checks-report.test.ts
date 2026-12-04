@@ -82,6 +82,12 @@ describe("eval matchers", () => {
     expect(matches(45, { $lte: 42 })).toBe(false);
     expect(matches("40", { $gte: 38 })).toBe(false);
     expect(() => matches(1, { $nope: 1 })).toThrow(/unknown matcher operator/);
+    // Every operator given must hold, not just the first one found.
+    expect(matches("abc", { $exists: true, $regex: "^z" })).toBe(false);
+    expect(matches("abc", { $exists: true, $regex: "^a" })).toBe(true);
+    expect(() => matches(1, { $gte: 0, $nope: 1 })).toThrow(
+      /unknown matcher operator/,
+    );
   });
 
   it("checks exact and ranged counts", () => {

@@ -126,7 +126,7 @@ export function resolveValue(
       const id = refs.get(ref[1] ?? "");
       if (id === undefined) {
         throw new FixtureError(
-          `unknown row reference ${value}; declare key on an earlier row`,
+          `unknown row reference ${value}; declare key on a row in an earlier table entry (rows inserted in the same batch cannot reference each other)`,
         );
       }
       return id;
