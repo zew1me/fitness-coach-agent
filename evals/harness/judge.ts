@@ -9,9 +9,11 @@ import type { RubricItem, Scenario } from "./schema";
 import type { ToolCall } from "./trajectory";
 
 export const JUDGE_MODEL = "gpt-6-luna";
-export const JUDGE_PROMPT_VERSION = "2026-12-04.1";
+export const JUDGE_PROMPT_VERSION = "2026-12-04.2";
 const JUDGE_REASONING_EFFORT = "medium";
-const MAX_TOOL_TEXT = 1_500;
+// Generous enough for a full activity or summary payload; a longer output is clipped
+// with a marker the judge is told not to read as missing evidence.
+const MAX_TOOL_TEXT = 20_000;
 
 export const JUDGE_INSTRUCTIONS = `You grade an endurance-coaching assistant against a fixed rubric.
 
@@ -25,6 +27,7 @@ Grade every item independently:
 Rules:
 - Judge only what the transcript shows. A tool output is evidence of what the coach knew; a claim with no support in the transcript or the reference is invented.
 - When a reference is given, it is authoritative. Listing an item that is not in the reference fails a grounding criterion.
+- A tool output ending in "[truncated]" was clipped for length: do not treat a claim as invented only because its support could sit in the clipped part.
 - Do not reward length, confidence or politeness for their own sake.
 - Keep each reason to one or two sentences that quote or point at the transcript.`;
 
