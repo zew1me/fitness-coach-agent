@@ -237,42 +237,46 @@ async def test_get_load_snapshot_on_or_before_uses_live_postgrest_filters(
         AthleteProfile(user_id=unique_user, primary_sports=["cycling"], coaching_state="active")
     )
     client = repo._require_client()
-    client.table("daily_load_snapshots").insert(
-        [
-            {
-                "user_id": unique_user,
-                "snapshot_date": "2026-07-01",
-                "sport": None,
-                "ctl": 10.0,
-                "atl": 15.0,
-                "tsb": -5.0,
-            },
-            {
-                "user_id": unique_user,
-                "snapshot_date": "2026-07-03",
-                "sport": None,
-                "ctl": 12.0,
-                "atl": 18.0,
-                "tsb": -6.0,
-            },
-            {
-                "user_id": unique_user,
-                "snapshot_date": "2026-07-04",
-                "sport": "cycling",
-                "ctl": 40.0,
-                "atl": 45.0,
-                "tsb": -5.0,
-            },
-            {
-                "user_id": unique_user,
-                "snapshot_date": "2026-07-05",
-                "sport": None,
-                "ctl": 14.0,
-                "atl": 20.0,
-                "tsb": -6.0,
-            },
-        ]
-    ).execute()
+    (
+        await client.table("daily_load_snapshots")
+        .insert(
+            [
+                {
+                    "user_id": unique_user,
+                    "snapshot_date": "2026-07-01",
+                    "sport": None,
+                    "ctl": 10.0,
+                    "atl": 15.0,
+                    "tsb": -5.0,
+                },
+                {
+                    "user_id": unique_user,
+                    "snapshot_date": "2026-07-03",
+                    "sport": None,
+                    "ctl": 12.0,
+                    "atl": 18.0,
+                    "tsb": -6.0,
+                },
+                {
+                    "user_id": unique_user,
+                    "snapshot_date": "2026-07-04",
+                    "sport": "cycling",
+                    "ctl": 40.0,
+                    "atl": 45.0,
+                    "tsb": -5.0,
+                },
+                {
+                    "user_id": unique_user,
+                    "snapshot_date": "2026-07-05",
+                    "sport": None,
+                    "ctl": 14.0,
+                    "atl": 20.0,
+                    "tsb": -6.0,
+                },
+            ]
+        )
+        .execute()
+    )
 
     exact = await repo.get_load_snapshot_on_or_before(unique_user, date(2026, 7, 3))
     earlier = await repo.get_load_snapshot_on_or_before(unique_user, date(2026, 7, 2))
@@ -409,7 +413,7 @@ async def test_recalibration_candidate_decision_claim_and_threshold_write_are_at
     assert len(active_thresholds) == 1
     assert active_thresholds[0].lt2_pace_sec_per_km == 250
     history_response = (
-        repo._require_client()
+        await repo._require_client()
         .table("sport_thresholds")
         .select("id")
         .eq("user_id", unique_user)
@@ -457,7 +461,7 @@ async def test_replace_intervals_connection_serializes_concurrent_replaces(
 
     assert not any(isinstance(outcome, BaseException) for outcome in outcomes), outcomes
     rows_response = (
-        repo._require_client()
+        await repo._require_client()
         .table("intervals_connections")
         .select("id, revoked_at")
         .eq("user_id", unique_user)
@@ -520,43 +524,49 @@ async def test_replace_intervals_connection_rpc_rejects_empty_required_fields(
     client = repo._require_client()
 
     with pytest.raises(PostgRESTAPIError, match="user_id is required"):
-        client.rpc(
-            "replace_intervals_connection",
-            {
-                "p_user_id": "",
-                "p_intervals_athlete_id": "i111",
-                "p_intervals_athlete_name": "Nigel",
-                "p_scopes": ["ACTIVITY:READ"],
-                "p_access_token_ciphertext": "ciphertext",
-                "p_token_type": "Bearer",
-            },
-        ).execute()
+        (
+            await client.rpc(
+                "replace_intervals_connection",
+                {
+                    "p_user_id": "",
+                    "p_intervals_athlete_id": "i111",
+                    "p_intervals_athlete_name": "Nigel",
+                    "p_scopes": ["ACTIVITY:READ"],
+                    "p_access_token_ciphertext": "ciphertext",
+                    "p_token_type": "Bearer",
+                },
+            ).execute()
+        )
 
     with pytest.raises(PostgRESTAPIError, match="intervals_athlete_id is required"):
-        client.rpc(
-            "replace_intervals_connection",
-            {
-                "p_user_id": unique_user,
-                "p_intervals_athlete_id": "",
-                "p_intervals_athlete_name": "Nigel",
-                "p_scopes": ["ACTIVITY:READ"],
-                "p_access_token_ciphertext": "ciphertext",
-                "p_token_type": "Bearer",
-            },
-        ).execute()
+        (
+            await client.rpc(
+                "replace_intervals_connection",
+                {
+                    "p_user_id": unique_user,
+                    "p_intervals_athlete_id": "",
+                    "p_intervals_athlete_name": "Nigel",
+                    "p_scopes": ["ACTIVITY:READ"],
+                    "p_access_token_ciphertext": "ciphertext",
+                    "p_token_type": "Bearer",
+                },
+            ).execute()
+        )
 
     with pytest.raises(PostgRESTAPIError, match="access_token_ciphertext is required"):
-        client.rpc(
-            "replace_intervals_connection",
-            {
-                "p_user_id": unique_user,
-                "p_intervals_athlete_id": "i111",
-                "p_intervals_athlete_name": "Nigel",
-                "p_scopes": ["ACTIVITY:READ"],
-                "p_access_token_ciphertext": "",
-                "p_token_type": "Bearer",
-            },
-        ).execute()
+        (
+            await client.rpc(
+                "replace_intervals_connection",
+                {
+                    "p_user_id": unique_user,
+                    "p_intervals_athlete_id": "i111",
+                    "p_intervals_athlete_name": "Nigel",
+                    "p_scopes": ["ACTIVITY:READ"],
+                    "p_access_token_ciphertext": "",
+                    "p_token_type": "Bearer",
+                },
+            ).execute()
+        )
 
     active = await intervals_repo.get_active_connection(unique_user)
     assert active is None, "a rejected replacement must not leave a partial row behind"
@@ -577,7 +587,7 @@ async def test_replace_intervals_connection_rpc_defaults_missing_scopes_and_toke
     )
     client = repo._require_client()
 
-    response = client.rpc(
+    response = await client.rpc(
         "replace_intervals_connection",
         {
             "p_user_id": unique_user,
@@ -739,7 +749,7 @@ async def test_daily_activity_tss_pages_and_isolates_live_rows(repo: SupabaseRep
                 {"user_id": other, "sport": "cycling", "activity_date": "2026-07-03", "tss": 999},
             ]
         )
-        client.table("activities").insert(rows).execute()
+        await client.table("activities").insert(rows).execute()
 
         aggregate = await repo.get_daily_activity_tss(owner, since=previous, through=day)
         cycling = await repo.get_daily_activity_tss(
@@ -749,7 +759,7 @@ async def test_daily_activity_tss_pages_and_isolates_live_rows(repo: SupabaseRep
         assert cycling == {previous: 84.0, day: 1101.0}
         assert await repo.get_daily_activity_tss(other, since=day, through=day) == {day: 999.0}
     finally:
-        client.table("athlete_profiles").delete().in_("user_id", [owner, other]).execute()
+        await client.table("athlete_profiles").delete().in_("user_id", [owner, other]).execute()
 
 
 @pytest.mark.asyncio
@@ -773,12 +783,11 @@ async def test_load_snapshot_upserts_replace_aggregate_and_preserve_sports(
                 owner, [{"snapshot_date": day, "daily_tss": 84.0}], sport=sport
             )
         rows = (
-            client.table("daily_load_snapshots")
+            await client.table("daily_load_snapshots")
             .select("sport,daily_tss")
             .eq("user_id", owner)
             .execute()
-            .data
-        )
+        ).data
         assert len(rows) == 3
         assert {row["sport"]: row["daily_tss"] for row in rows} == {
             None: 84.0,
@@ -788,7 +797,7 @@ async def test_load_snapshot_upserts_replace_aggregate_and_preserve_sports(
         other_snapshot = await repo.get_latest_load(other)
         assert other_snapshot is not None and other_snapshot.daily_tss == 21.0
     finally:
-        client.table("athlete_profiles").delete().in_("user_id", [owner, other]).execute()
+        await client.table("athlete_profiles").delete().in_("user_id", [owner, other]).execute()
 
 
 @pytest.mark.asyncio
@@ -810,20 +819,29 @@ async def test_large_history_rebuild_is_idempotent_through_live_database(
         await repo.upsert_load_snapshots(
             owner, [{"snapshot_date": seed_date, "ctl": 12.0, "atl": 18.0}], sport=sport
         )
-        client.table("activities").insert(
-            [
-                {"user_id": owner, "sport": "cycling", "activity_date": today.isoformat(), "tss": 1}
-                for _ in range(1101)
-            ]
-            + [
-                {
-                    "user_id": owner,
-                    "sport": "cycling",
-                    "activity_date": since.isoformat(),
-                    "tss": 84,
-                }
-            ]
-        ).execute()
+        (
+            await client.table("activities")
+            .insert(
+                [
+                    {
+                        "user_id": owner,
+                        "sport": "cycling",
+                        "activity_date": today.isoformat(),
+                        "tss": 1,
+                    }
+                    for _ in range(1101)
+                ]
+                + [
+                    {
+                        "user_id": owner,
+                        "sport": "cycling",
+                        "activity_date": since.isoformat(),
+                        "tss": 84,
+                    }
+                ]
+            )
+            .execute()
+        )
         monkeypatch.setattr(api_index, "repo", repo)
         api_index.app.dependency_overrides[api_index.require_user_context] = context
         async with AsyncClient(
@@ -840,13 +858,12 @@ async def test_large_history_rebuild_is_idempotent_through_live_database(
         assert second.json()["seed_date"] == seed_date.isoformat()
         assert second.json()["snapshots_written"] == 3
         rows = (
-            client.table("daily_load_snapshots")
+            await client.table("daily_load_snapshots")
             .select("snapshot_date,sport,daily_tss,ctl,atl,tsb")
             .eq("user_id", owner)
             .order("snapshot_date")
             .execute()
-            .data
-        )
+        ).data
         assert len(rows) == 4  # One seed plus three days, even after two aggregate rebuilds.
         ctl, atl = 12.0, 18.0
         for row, tss in zip(rows[1:], [84.0, 0.0, 1101.0], strict=True):
@@ -863,7 +880,7 @@ async def test_large_history_rebuild_is_idempotent_through_live_database(
         assert current.snapshot_date == today
         assert current.ctl == second.json()["latest_ctl"] == round(ctl, 1)
     finally:
-        client.table("athlete_profiles").delete().eq("user_id", owner).execute()
+        await client.table("athlete_profiles").delete().eq("user_id", owner).execute()
 
 
 async def _seed_two_workouts_and_activity(

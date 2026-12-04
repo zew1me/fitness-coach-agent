@@ -35,25 +35,25 @@ PostgREST boundary. Event-based tests check that pending writes and retry sleeps
 unrelated requests to proceed. Existing HTTP/error contracts remain unchanged, including
 bearer validation's existing invalid-token response handling.
 
-## Next PR-sized slices
+## Completed `SupabaseRepository` cutover (#556)
 
-| Order | Complete slice                                                 | Production boundary and callers                                                                                                                                                                                                                                                                                                                                                                                                                        | Validation                                                                                                                                                                                                                                  |
-| ----- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | Intervals connection persistence                               | `backend/repos/intervals_repo.py`: connection read, atomic replacement RPC, revoke. Make `IntervalsConnectionRepository` and the persistence-crossing methods in `backend/services/intervals.py` async (`get_status`, `resolve_auth`, `disconnect`, and replacement during code exchange). Await the status/disconnect routes and sync callers in `api/index.py`. Keep state signing and authorization URL construction synchronous. Add pool cleanup. | `test_intervals_repo.py`, `test_intervals_oauth.py`, `test_intervals_sync.py`, Intervals API cases; retain development bypass and encrypted-token behavior, and prove callback/RPC and pending connection reads yield.                      |
-| 2     | Chat persistence and lease lifecycle                           | `backend/repos/supabase_repo.py`: thread/message/model-state and acquire/renew/release/status RPCs. Callers in `backend/services/chat.py` already await the repository, but its `.execute()` calls are synchronous. Introduce a typed async client boundary and migrate this entire domain, including schema-cache retries.                                                                                                                            | `test_supabase_repo.py`, `test_supabase_db.py`, chat/model-state API cases; preserve lease ownership, idempotency, version conflicts, and full-history behavior. Do not change compaction semantics.                                        |
-| 3     | Athlete context, thresholds, recovery, goals, and availability | Migrate the corresponding `SupabaseRepository` queries and callers in `api/index.py` / `backend/services/goal_service.py`. Group reads and writes by a complete domain if the change is too large.                                                                                                                                                                                                                                                     | Profile, threshold, recovery, goal, and schedule repository/API tests; assert real async `.execute()` boundaries rather than just async service mocks.                                                                                      |
-| 4     | Activities, training load, plans, workouts, and compliance     | Migrate the remaining `SupabaseRepository` I/O together with ingest/sync/planning consumers. Keep existing persistence semantics, pagination, atomic RPCs, and historical preservation unchanged.                                                                                                                                                                                                                                                      | Activity/load/plan/compliance repository and API tests, opt-in DB RPC tests; read `ACTIVITY_MATERIALIZATION_DESIGN.md` before touching activity writes. Coordinate with the separate #447 load-rebuild stack to avoid overwriting its work. |
+The planned per-domain slices (chat, athlete context, activities/plans) landed as one
+cutover instead (decision on #556), following the #484 pattern; Intervals had already moved
+in its own slice.
 
-For the shared `SupabaseRepository`, use a domain-scoped async client alongside the legacy
-client during intermediate slices, or extract a domain adapter if needed. Do not globally
-swap the client while unmigrated methods still expect synchronous responses. Remove the
-legacy client only after the final domain has cut over. Each independently functional
-slice should branch from current `main` and open its own PR against `main`; sharing a
-file or async theme is not a dependency. Keep an adapter's client cutover, affected callers,
-and async fakes together when they must land atomically. Use `gh stack add` / `gh stack submit`
-only when a slice genuinely requires another unmerged PR, or combine the changes into one
-PR when they cannot function independently. After a squash merge, start from current `main`
-instead of replaying the merged branch's old commits.
+- `SupabaseRepository` builds a `supabase.AsyncClient` synchronously in `_build_client()`
+  (the constructor is sync; `acreate_client` only wraps it). Every query awaits
+  `.execute()` directly; the `_execute` thread-offload helper is gone.
+- **One client per process.** `api/index.py` builds the single module-level `repo`, and
+  `ChatService` receives it instead of constructing a second repository. The lifespan
+  closes its PostgREST pool through `SupabaseRepository.aclose()`.
+- Schema-cache (PGRST205) retries, pagination, RPCs and error propagation are unchanged:
+  `PostgRESTAPIError` still reaches the central handler in `api/index.py`.
+
+Tests: the fakes in `test_supabase_repo.py` expose an async `execute()`. Event-based tests
+check that a pending read or write lets another coroutine run, `test_load_inputs.py` drives
+the real async query serializer over a mocked HTTP transport, and the opt-in DB suites
+(`bun run test:db`) exercise the real client against local Supabase.
 
 ## Not async-migration targets
 

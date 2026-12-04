@@ -52,9 +52,13 @@ async def athletes(repo: SupabaseRepository) -> AsyncIterator[tuple[str, str]]:
     try:
         yield owner, other
     finally:
-        repo._require_client().table("athlete_profiles").delete().in_(
-            "user_id", [owner, other]
-        ).execute()
+        (
+            await repo._require_client()
+            .table("athlete_profiles")
+            .delete()
+            .in_("user_id", [owner, other])
+            .execute()
+        )
 
 
 def _ride(user_id: str, **overrides: Any) -> Activity:
@@ -73,15 +77,14 @@ def _ride(user_id: str, **overrides: Any) -> Activity:
     return Activity(**fields)
 
 
-def _sources(repo: SupabaseRepository, activity_id: str) -> list[dict[str, Any]]:
+async def _sources(repo: SupabaseRepository, activity_id: str) -> list[dict[str, Any]]:
     return (
-        repo._require_client()
+        await repo._require_client()
         .table("activity_sources")
         .select("*")
         .eq("activity_id", activity_id)
         .execute()
-        .data
-    )
+    ).data
 
 
 def _error_code(error: pytest.ExceptionInfo[PostgRESTAPIError]) -> str | None:
@@ -135,7 +138,7 @@ async def test_concurrent_hash_conflict_rolls_back_losing_activity(
     assert '"activity_sources_content_hash_idx"' in (conflict.message or "")
     assert [activity.id for activity in await repo.list_activities(owner)] == [created.id]
     changes = repo._require_client().table("coach_data_changes").select("id").eq("user_id", owner)
-    assert len(changes.execute().data) == 1
+    assert len((await changes.execute()).data) == 1
 
 
 @pytest.mark.asyncio
@@ -206,16 +209,15 @@ async def test_intervals_write_records_external_id_and_duplicate_returns_none(
     assert source.external_id == "i4242"
     assert source.object_key == "intervals:i4242"
     activities = (
-        repo._require_client().table("activities").select("id").eq("user_id", owner).execute().data
-    )
+        await repo._require_client().table("activities").select("id").eq("user_id", owner).execute()
+    ).data
     all_sources = (
-        repo._require_client()
+        await repo._require_client()
         .table("activity_sources")
         .select("id")
         .eq("user_id", owner)
         .execute()
-        .data
-    )
+    ).data
     assert len(activities) == len(all_sources) == 1
 
 
@@ -281,12 +283,14 @@ async def test_rpc_rejects_disagreeing_unknown_or_foreign_input_atomically(
 
     for params in bad_calls:
         with pytest.raises(PostgRESTAPIError) as error:
-            client.rpc("create_activity_with_source", params).execute()
+            await client.rpc("create_activity_with_source", params).execute()
         assert _error_code(error) == "22023"
 
     # A rejected call leaves neither an activity nor a source behind.
-    assert client.table("activities").select("id").eq("id", activity_id).execute().data == []
-    assert _sources(repo, activity_id) == []
+    assert (
+        await client.table("activities").select("id").eq("id", activity_id).execute()
+    ).data == []
+    assert await _sources(repo, activity_id) == []
 
 
 @pytest.mark.asyncio
@@ -297,10 +301,12 @@ async def test_unmapped_legacy_source_raises_instead_of_defaulting(
 
     for unmapped in ("file_upload", "strava_sync", ""):
         with pytest.raises(PostgRESTAPIError) as error:
-            client.rpc("activity_legacy_source_mapping", {"p_source": unmapped}).execute()
+            await client.rpc("activity_legacy_source_mapping", {"p_source": unmapped}).execute()
         assert _error_code(error) == "22023"
 
-    rows = client.rpc("activity_legacy_source_mapping", {"p_source": "tcx_upload"}).execute().data
+    rows = (
+        await client.rpc("activity_legacy_source_mapping", {"p_source": "tcx_upload"}).execute()
+    ).data
     assert rows == [{"provider": "unknown", "ingest_format": "tcx"}]
 
 
@@ -314,20 +320,25 @@ async def test_direct_legacy_insert_is_captured_by_the_trigger(
     owner, _ = athletes
     activity_id = str(uuid.uuid4())
 
-    repo._require_client().table("activities").insert(
-        {
-            "id": activity_id,
-            "user_id": owner,
-            "sport": "running",
-            "activity_date": "2026-07-04",
-            "started_at": STARTED_AT.isoformat(),
-            "duration_seconds": 2400,
-            "source": "gpx_upload",
-            "source_file_key": "uploads/legacy.gpx",
-        }
-    ).execute()
+    (
+        await repo._require_client()
+        .table("activities")
+        .insert(
+            {
+                "id": activity_id,
+                "user_id": owner,
+                "sport": "running",
+                "activity_date": "2026-07-04",
+                "started_at": STARTED_AT.isoformat(),
+                "duration_seconds": 2400,
+                "source": "gpx_upload",
+                "source_file_key": "uploads/legacy.gpx",
+            }
+        )
+        .execute()
+    )
 
-    [source] = _sources(repo, activity_id)
+    [source] = await _sources(repo, activity_id)
     assert source["id"] == activity_id
     assert (source["provider"], source["ingest_format"]) == ("unknown", "gpx")
     assert source["object_key"] == "uploads/legacy.gpx"
@@ -429,12 +440,12 @@ async def test_evidence_update_raises_but_lifecycle_update_is_allowed(
         {"created_at": "2020-01-01T00:00:00Z"},
     ):
         with pytest.raises(PostgRESTAPIError) as error:
-            table.update(evidence).eq("id", created.id).execute()
+            await table.update(evidence).eq("id", created.id).execute()
         assert _error_code(error) == "22023", evidence
 
     retired = (
-        table.update({"retired_at": "2026-07-05T00:00:00Z"}).eq("id", created.id).execute().data
-    )
+        await table.update({"retired_at": "2026-07-05T00:00:00Z"}).eq("id", created.id).execute()
+    ).data
     assert retired[0]["retired_at"] is not None
     assert await repo.list_live_activity_sources(owner, created.id) == []
 
@@ -448,15 +459,20 @@ async def test_cross_user_source_reference_fails_the_composite_foreign_key(
     assert created.id is not None
 
     with pytest.raises(PostgRESTAPIError) as error:
-        repo._require_client().table("activity_sources").insert(
-            {
-                "user_id": other,
-                "activity_id": created.id,
-                "origin_activity_id": created.id,
-                "provider": "garmin",
-                "ingest_format": "fit",
-            }
-        ).execute()
+        (
+            await repo._require_client()
+            .table("activity_sources")
+            .insert(
+                {
+                    "user_id": other,
+                    "activity_id": created.id,
+                    "origin_activity_id": created.id,
+                    "provider": "garmin",
+                    "ingest_format": "fit",
+                }
+            )
+            .execute()
+        )
 
     assert _error_code(error) == "23503"
 
@@ -473,25 +489,34 @@ async def test_superseded_by_pointer_is_same_user_and_set_null_keeps_the_row(
     assert older.id and newer.id and foreign.id
 
     with pytest.raises(PostgRESTAPIError) as error:
-        client.table("activities").update(
-            {"presentation_state": "superseded", "superseded_by_activity_id": foreign.id}
-        ).eq("id", older.id).execute()
+        (
+            await client.table("activities")
+            .update({"presentation_state": "superseded", "superseded_by_activity_id": foreign.id})
+            .eq("id", older.id)
+            .execute()
+        )
     assert _error_code(error) == "23503"
 
-    client.table("activities").update(
-        {"presentation_state": "superseded", "superseded_by_activity_id": newer.id}
-    ).eq("id", older.id).execute()
-    client.table("activities").delete().eq("id", newer.id).execute()
+    (
+        await client.table("activities")
+        .update({"presentation_state": "superseded", "superseded_by_activity_id": newer.id})
+        .eq("id", older.id)
+        .execute()
+    )
+    await client.table("activities").delete().eq("id", newer.id).execute()
 
-    [survivor] = client.table("activities").select("*").eq("id", older.id).execute().data
+    [survivor] = (await client.table("activities").select("*").eq("id", older.id).execute()).data
     assert survivor["superseded_by_activity_id"] is None
     assert survivor["user_id"] == owner
     assert survivor["presentation_state"] == "superseded"
 
     with pytest.raises(PostgRESTAPIError) as invalid_state:
-        client.table("activities").update({"presentation_state": "bogus"}).eq(
-            "id", older.id
-        ).execute()
+        (
+            await client.table("activities")
+            .update({"presentation_state": "bogus"})
+            .eq("id", older.id)
+            .execute()
+        )
     assert _error_code(invalid_state) == "23514"
 
 
@@ -502,9 +527,13 @@ async def test_update_activity_does_not_reset_rpc_owned_projection_columns(
     owner, _ = athletes
     created = await repo.create_activity(_ride(owner))
     assert created.id is not None
-    repo._require_client().table("activities").update(
-        {"presentation_state": "superseded", "source_count": 3}
-    ).eq("id", created.id).execute()
+    (
+        await repo._require_client()
+        .table("activities")
+        .update({"presentation_state": "superseded", "source_count": 3})
+        .eq("id", created.id)
+        .execute()
+    )
 
     await repo.update_activity(created.model_copy(update={"athlete_notes": "felt good"}))
 
@@ -554,26 +583,31 @@ async def test_content_hash_and_known_provider_external_id_collisions_reject(
         }
 
     table = client.table("activity_sources")
-    table.insert(extra_source(first, first.id, content_hash="h1")).execute()
+    await table.insert(extra_source(first, first.id, content_hash="h1")).execute()
     with pytest.raises(PostgRESTAPIError) as same_hash:
-        table.insert(extra_source(second, second.id, content_hash="h1")).execute()
+        await table.insert(extra_source(second, second.id, content_hash="h1")).execute()
     assert _error_code(same_hash) == "23505"
     # Byte identity is per athlete, never global.
-    table.insert(extra_source(foreign, foreign.id, content_hash="h1")).execute()
+    await table.insert(extra_source(foreign, foreign.id, content_hash="h1")).execute()
 
-    table.insert(extra_source(first, first.id, provider="garmin", external_id="g1")).execute()
+    await table.insert(extra_source(first, first.id, provider="garmin", external_id="g1")).execute()
     with pytest.raises(PostgRESTAPIError) as same_external_id:
-        table.insert(extra_source(second, second.id, provider="garmin", external_id="g1")).execute()
+        await table.insert(
+            extra_source(second, second.id, provider="garmin", external_id="g1")
+        ).execute()
     assert _error_code(same_external_id) == "23505"
     # 'unknown' is not a namespace, so identical ids from unknown providers coexist.
-    table.insert(extra_source(first, first.id, external_id="u1")).execute()
-    table.insert(extra_source(second, second.id, external_id="u1")).execute()
+    await table.insert(extra_source(first, first.id, external_id="u1")).execute()
+    await table.insert(extra_source(second, second.id, external_id="u1")).execute()
 
     # A retired source no longer holds its identity.
-    table.update({"retired_at": "2026-07-05T00:00:00Z"}).eq("activity_id", first.id).eq(
-        "content_hash", "h1"
-    ).execute()
-    table.insert(extra_source(second, second.id, content_hash="h1")).execute()
+    (
+        await table.update({"retired_at": "2026-07-05T00:00:00Z"})
+        .eq("activity_id", first.id)
+        .eq("content_hash", "h1")
+        .execute()
+    )
+    await table.insert(extra_source(second, second.id, content_hash="h1")).execute()
 
 
 @pytest.mark.asyncio
@@ -594,9 +628,9 @@ async def test_one_live_athlete_override_per_activity(
             "ingest_format": "athlete_override",
         }
 
-    table.insert(override()).execute()
+    await table.insert(override()).execute()
     with pytest.raises(PostgRESTAPIError) as error:
-        table.insert(override()).execute()
+        await table.insert(override()).execute()
     assert _error_code(error) == "23505"
 
 
@@ -610,14 +644,19 @@ async def test_deleting_the_athlete_cascades_through_activities_and_sources(
     older = await repo.create_activity(_ride(owner))
     newer = await repo.create_activity(_ride(owner))
     assert older.id and newer.id
-    client.table("activities").update(
-        {"presentation_state": "superseded", "superseded_by_activity_id": newer.id}
-    ).eq("id", older.id).execute()
+    (
+        await client.table("activities")
+        .update({"presentation_state": "superseded", "superseded_by_activity_id": newer.id})
+        .eq("id", older.id)
+        .execute()
+    )
 
-    client.table("athlete_profiles").delete().eq("user_id", owner).execute()
+    await client.table("athlete_profiles").delete().eq("user_id", owner).execute()
 
-    assert client.table("activity_sources").select("id").eq("user_id", owner).execute().data == []
-    assert client.table("activities").select("id").eq("user_id", owner).execute().data == []
+    assert (
+        await client.table("activity_sources").select("id").eq("user_id", owner).execute()
+    ).data == []
+    assert (await client.table("activities").select("id").eq("user_id", owner).execute()).data == []
 
 
 # ── Reference data, grants, and RLS (direct Postgres, local only) ───────────
@@ -625,7 +664,9 @@ async def test_deleting_the_athlete_cascades_through_activities_and_sources(
 
 @pytest.mark.asyncio
 async def test_ingest_formats_are_seeded_with_unique_ranks(repo: SupabaseRepository) -> None:
-    rows = repo._require_client().table("activity_ingest_formats").select("*").execute().data
+    rows = (
+        await repo._require_client().table("activity_ingest_formats").select("*").execute()
+    ).data
 
     assert {row["ingest_format"]: row["fidelity_rank"] for row in rows} == {
         "athlete_override": 0,
@@ -747,10 +788,14 @@ async def test_load_rebuild_pending_treats_null_sport_as_one_key(
 ) -> None:
     owner, _ = athletes
     table = repo._require_client().table("load_rebuild_pending")
-    table.insert({"user_id": owner, "sport": None, "pending_from": "2026-07-01"}).execute()
-    table.insert({"user_id": owner, "sport": "cycling", "pending_from": "2026-07-01"}).execute()
+    await table.insert({"user_id": owner, "sport": None, "pending_from": "2026-07-01"}).execute()
+    await table.insert(
+        {"user_id": owner, "sport": "cycling", "pending_from": "2026-07-01"}
+    ).execute()
 
     with pytest.raises(PostgRESTAPIError) as error:
-        table.insert({"user_id": owner, "sport": None, "pending_from": "2026-07-02"}).execute()
+        await table.insert(
+            {"user_id": owner, "sport": None, "pending_from": "2026-07-02"}
+        ).execute()
 
     assert _error_code(error) == "23505"

@@ -6051,3 +6051,8 @@ async def test_process_uploaded_zip_survives_a_course_member_that_cannot_be_anal
     assert [entry["kind"] for entry in body["processed"]] == ["activity"]
     assert body["skipped_count"] == 1
     assert len(repo.created) == 1
+
+
+def test_chat_service_shares_the_process_supabase_repository() -> None:
+    # #556: one async Supabase client per process; chat persistence must not build its own.
+    assert api_index.chat_service._repo is api_index.repo

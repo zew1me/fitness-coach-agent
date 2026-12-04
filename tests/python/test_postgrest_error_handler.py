@@ -75,7 +75,7 @@ class _RaisingQuery:
         # .table(...).update(...).eq(...).is_(...) all chain back to self.
         return lambda *_a, **_k: self
 
-    def execute(self) -> Any:
+    async def execute(self) -> Any:
         raise self._exc
 
 
