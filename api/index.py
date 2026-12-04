@@ -206,6 +206,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         shutdown.push_async_callback(auth_service.aclose)
         shutdown.push_async_callback(intervals_service.aclose)
         shutdown.push_async_callback(r2_service.aclose)
+        shutdown.push_async_callback(repo.aclose)
         yield
 
 
@@ -280,10 +281,12 @@ async def _handle_s3_client_error(
 
 
 auth_service = AuthService()
-chat_service = ChatService()
+# One Supabase async client per process: every consumer shares this repository, and the
+# lifespan closes its HTTP pool.
+repo = SupabaseRepository()
+chat_service = ChatService(repo=repo)
 goal_service = GoalService()
 intervals_service = IntervalsOAuthService()
-repo = SupabaseRepository()
 r2_service = R2Service()
 
 RECOVERY_WEEK_AGE_BREAKPOINT = 40

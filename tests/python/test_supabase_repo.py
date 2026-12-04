@@ -1,6 +1,5 @@
 import asyncio
 import re
-import threading
 from collections.abc import Awaitable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -132,7 +131,7 @@ class FakeTableQuery:
 
     # This fake emulates the PostgREST query builder's filter, insert, update and
     # ordering semantics in one place; splitting it would obscure the emulation.
-    def execute(self) -> FakeResponse:  # noqa: C901, PLR0912
+    async def execute(self) -> FakeResponse:  # noqa: C901, PLR0912
         if self._inserted_payload is not None:
             self._rows.append(self._inserted_payload)
             return FakeResponse([self._inserted_payload])
@@ -381,7 +380,7 @@ class FakeRpcQuery:
     def __init__(self, data: object) -> None:
         self._data = data
 
-    def execute(self) -> FakeResponse:
+    async def execute(self) -> FakeResponse:
         # RPC fakes return a single row object or None as well as row lists, which is wider than
         # FakeResponse's row-list annotation.
         return FakeResponse(self._data)  # type: ignore[arg-type]
@@ -575,13 +574,14 @@ async def test_resolve_plan_workout_uses_atomic_rpc() -> None:
     ]
 
 
-def test_fake_table_upsert_replaces_existing_conflict_row() -> None:
+@pytest.mark.asyncio
+async def test_fake_table_upsert_replaces_existing_conflict_row() -> None:
     rows: list[dict[str, object]] = [
         {"external_id": "activity-1", "name": "Old"},
         {"external_id": "activity-2", "name": "Keep"},
     ]
 
-    response = (
+    response = await (
         FakeTableQuery(rows)
         .upsert(
             {"external_id": "activity-1", "name": "New"},
@@ -597,13 +597,14 @@ def test_fake_table_upsert_replaces_existing_conflict_row() -> None:
     ]
 
 
-def test_fake_table_upsert_matches_composite_conflict_key() -> None:
+@pytest.mark.asyncio
+async def test_fake_table_upsert_matches_composite_conflict_key() -> None:
     rows: list[dict[str, object]] = [
         {"user_id": "athlete-1", "snapshot_date": "2026-06-28", "sport": "run", "ctl": 10},
         {"user_id": "athlete-1", "snapshot_date": "2026-06-28", "sport": "bike", "ctl": 20},
     ]
 
-    response = (
+    response = await (
         FakeTableQuery(rows)
         .upsert(
             {
@@ -626,12 +627,13 @@ def test_fake_table_upsert_matches_composite_conflict_key() -> None:
     ]
 
 
-def test_fake_table_upsert_handles_batch_payloads() -> None:
+@pytest.mark.asyncio
+async def test_fake_table_upsert_handles_batch_payloads() -> None:
     rows: list[dict[str, object]] = [
         {"user_id": "athlete-1", "snapshot_date": "2026-06-28", "sport": "run", "ctl": 10},
     ]
 
-    response = (
+    response = await (
         FakeTableQuery(rows)
         .upsert(
             [
@@ -2126,7 +2128,7 @@ async def test_chat_model_state_initialization_recovers_from_concurrent_insert()
             self.operation = "upsert"
             return self
 
-        def execute(self) -> FakeResponse:
+        async def execute(self) -> FakeResponse:
             if self.operation == "upsert":
                 self.client.inserted = True
                 return FakeResponse([])
@@ -2297,11 +2299,11 @@ class _FailOnceClient:
         original_execute = query.execute
         owner = self
 
-        def execute() -> FakeResponse:
+        async def execute() -> FakeResponse:
             owner.calls += 1
             if owner.calls == 1:
                 raise owner._error
-            return original_execute()
+            return await original_execute()
 
         # Deliberately monkeypatches this query instance's execute to inject a
         # transient failure; the checker forbids assigning to a method.
@@ -2655,18 +2657,18 @@ async def test_manual_activity_rpc_payload_is_exact() -> None:
 
 
 class _EventLoopProbeClient:
-    """Fake client whose ``execute()`` blocks until the event loop proves it is free.
+    """Fake client whose ``execute()`` stays pending until another coroutine runs.
 
-    Each ``execute()`` waits for a ``threading.Event`` that only a coroutine running on
-    the event loop sets. If the repository calls the synchronous PostgREST ``execute()``
-    directly inside its coroutine, the loop is blocked, the probe coroutine never runs,
-    and the wait times out — so the test fails deterministically rather than on timing.
+    Each ``execute()`` awaits an ``asyncio.Event`` that only a sibling coroutine sets. If
+    the repository did not hand the loop back while its PostgREST request was pending
+    (for example by calling a blocking ``execute()``), the sibling never runs and the
+    wait times out, so the test fails deterministically rather than on timing.
     """
 
     def __init__(self, inner: FakeSupabaseClient) -> None:
         self._inner = inner
         self.loop_was_free: list[bool] = []
-        self.loop_ticked = threading.Event()
+        self.loop_ticked = asyncio.Event()
 
     def table(self, table_name: str) -> FakeTableQuery:
         return self._probe(self._inner.table(table_name))
@@ -2675,9 +2677,14 @@ class _EventLoopProbeClient:
         original_execute = query.execute
         owner = self
 
-        def execute() -> FakeResponse:
-            owner.loop_was_free.append(owner.loop_ticked.wait(timeout=1.0))
-            return original_execute()
+        async def execute() -> FakeResponse:
+            try:
+                await asyncio.wait_for(owner.loop_ticked.wait(), timeout=1.0)
+            except TimeoutError:
+                owner.loop_was_free.append(False)
+            else:
+                owner.loop_was_free.append(True)
+            return await original_execute()
 
         # Deliberately monkeypatches this query instance's execute to observe the event
         # loop; the checker forbids assigning to a method.
@@ -2697,7 +2704,7 @@ async def _run_while_probing_loop(client: _EventLoopProbeClient, operation: Awai
 
 @pytest.mark.asyncio
 async def test_repository_reads_do_not_block_the_event_loop() -> None:
-    """Regression for #283: sync PostgREST I/O must be offloaded from async methods."""
+    """Regression for #283: a pending PostgREST read must not hold the event loop."""
     inner = FakeSupabaseClient(
         athlete_rows=[{"user_id": "athlete-1", "primary_sports": ["cycling"]}],
     )
@@ -2712,7 +2719,7 @@ async def test_repository_reads_do_not_block_the_event_loop() -> None:
 
 @pytest.mark.asyncio
 async def test_repository_writes_do_not_block_the_event_loop() -> None:
-    """Regression for #283: writes take the same offloaded path as reads."""
+    """Regression for #283: writes await the async client just like reads."""
     inner = FakeSupabaseClient()
     client = _EventLoopProbeClient(inner)
     repo = SupabaseRepository(client=client)
@@ -2724,6 +2731,36 @@ async def test_repository_writes_do_not_block_the_event_loop() -> None:
 
     assert client.loop_was_free == [True]
     assert inner._tables["athlete_profiles"]._rows[0]["user_id"] == "athlete-1"
+
+
+def test_default_client_is_the_async_supabase_client(monkeypatch) -> None:
+    # #556: the repository is built at import time, so the async client must come from
+    # the synchronous constructor rather than the ``acreate_client`` coroutine.
+    monkeypatch.setattr(supabase_repo.settings, "supabase_url", "https://project.supabase.co")
+    monkeypatch.setattr(supabase_repo.settings, "supabase_service_role_key", "service-role-key")
+
+    repo = SupabaseRepository()
+
+    assert isinstance(repo._require_client(), supabase_repo.SupabaseAsyncClient)
+
+
+@pytest.mark.asyncio
+async def test_aclose_closes_the_postgrest_pool() -> None:
+    client = AsyncMock()
+    repo = SupabaseRepository(client=client)
+
+    await repo.aclose()
+
+    client.postgrest.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_aclose_is_a_no_op_when_supabase_is_not_configured(monkeypatch) -> None:
+    monkeypatch.setattr(supabase_repo.settings, "supabase_url", None)
+
+    repo = SupabaseRepository()
+
+    await repo.aclose()
 
 
 @pytest.mark.asyncio

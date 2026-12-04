@@ -34,7 +34,7 @@ from backend.models.training import (
     PlanWorkout,
     TrainingPlan,
 )
-from supabase import Client, create_client
+from supabase import AsyncClient as SupabaseAsyncClient
 
 
 class RepositoryNotConfiguredError(RuntimeError):
@@ -66,19 +66,6 @@ _SCHEMA_CACHE_RETRY_ATTEMPTS = 3
 _SCHEMA_CACHE_RETRY_BACKOFF_SECONDS = 0.5
 
 _T = TypeVar("_T")
-
-
-async def _execute(query: Any) -> Any:
-    """Send a synchronous PostgREST request without blocking the event loop.
-
-    ``SupabaseRepository`` uses the synchronous Supabase client, whose ``execute()``
-    performs blocking HTTP I/O. Every repository method is ``async def`` and runs on
-    the event loop, so calling ``execute()`` inline stalls every other in-flight
-    request on the instance for the duration of the round trip (#283). Running it in
-    a worker thread keeps the loop free; the sync client's connection pool is
-    thread-safe, and errors (including ``PostgRESTAPIError``) propagate unchanged.
-    """
-    return await asyncio.to_thread(query.execute)
 
 
 async def _with_schema_cache_retry(operation: Callable[[], Awaitable[_T]]) -> _T:
@@ -343,14 +330,22 @@ class SupabaseRepository:
     """Supabase-backed adapter for all domain persistence."""
 
     def __init__(self, client: Any | None = None) -> None:
+        # One async client (and its HTTP connection pool) per repository. The app builds
+        # a single module-level repository, so this is one client per process; the
+        # FastAPI lifespan releases it through ``aclose()``.
         self._client = client or self._build_client()
+
+    async def aclose(self) -> None:
+        """Close the PostgREST pool; unconfigured repositories have nothing to close."""
+        if self._client is not None:
+            await self._client.postgrest.aclose()
 
     # ── Athlete Profiles ──────────────────────────────────────
 
     async def get_athlete_profile(self, user_id: str) -> AthleteProfile:
         client = self._require_client()
-        response = await _execute(
-            client.table("athlete_profiles").select("*").eq("user_id", user_id)
+        response = (
+            await client.table("athlete_profiles").select("*").eq("user_id", user_id).execute()
         )
         rows = response.data or []
         if not rows:
@@ -360,8 +355,8 @@ class SupabaseRepository:
     async def upsert_athlete_profile(self, profile: AthleteProfile) -> AthleteProfile:
         client = self._require_client()
         payload = profile.model_dump(mode="json", exclude={"created_at", "updated_at"})
-        response = await _execute(
-            client.table("athlete_profiles").upsert(payload, on_conflict="user_id")
+        response = (
+            await client.table("athlete_profiles").upsert(payload, on_conflict="user_id").execute()
         )
         rows = response.data or []
         if not rows:
@@ -373,8 +368,10 @@ class SupabaseRepository:
         client = self._require_client()
         safe_fields = _safe_athlete_profile_fields(fields)
         safe_fields["user_id"] = user_id
-        response = await _execute(
-            client.table("athlete_profiles").upsert(safe_fields, on_conflict="user_id")
+        response = (
+            await client.table("athlete_profiles")
+            .upsert(safe_fields, on_conflict="user_id")
+            .execute()
         )
         rows = response.data or []
         if not rows:
@@ -385,43 +382,43 @@ class SupabaseRepository:
 
     async def get_active_thresholds(self, user_id: str) -> list[SportThreshold]:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("sport_thresholds")
             .select("*")
             .eq("user_id", user_id)
             .is_("superseded_at", "null")
             .order("effective_from", desc=True)
-        )
+        ).execute()
         return [SportThreshold.model_validate(r) for r in (response.data or [])]
 
     async def confirm_active_threshold(self, user_id: str, sport: str) -> None:
         """Mark the athlete's active threshold for ``sport`` as user-confirmed."""
         client = self._require_client()
-        await _execute(
+        await (
             client.table("sport_thresholds")
             .update({"estimation_method": "manual", "confidence": "high", "source": "user"})
             .eq("user_id", user_id)
             .eq("sport", sport)
             .is_("superseded_at", "null")
-        )
+        ).execute()
 
     async def upsert_sport_threshold(self, threshold: SportThreshold) -> SportThreshold:
         client = self._require_client()
         # Supersede existing active threshold for this sport
-        await _execute(
+        await (
             client.table("sport_thresholds")
             .update({"superseded_at": datetime.now(UTC).isoformat()})
             .eq("user_id", threshold.user_id)
             .eq("sport", threshold.sport)
             .is_("superseded_at", "null")
-        )
+        ).execute()
 
         payload = threshold.model_dump(
             mode="json", exclude={"created_at", "updated_at", "superseded_at"}
         )
         if not payload.get("id"):
             payload["id"] = str(uuid4())
-        response = await _execute(client.table("sport_thresholds").insert(payload))
+        response = await client.table("sport_thresholds").insert(payload).execute()
         rows = response.data or []
         if not rows:
             raise RuntimeError("Supabase did not return the inserted sport threshold row.")
@@ -431,14 +428,14 @@ class SupabaseRepository:
         self, user_id: str, sport: str
     ) -> ThresholdRecalibrationCandidate | None:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("threshold_recalibration_candidates")
             .select("*")
             .eq("user_id", user_id)
             .eq("sport", sport)
             .order("generated_at", desc=True)
             .limit(1)
-        )
+        ).execute()
         rows = response.data or []
         return ThresholdRecalibrationCandidate.model_validate(rows[0]) if rows else None
 
@@ -449,9 +446,9 @@ class SupabaseRepository:
         payload = candidate.model_dump(mode="json", exclude={"created_at", "updated_at"})
         if not payload.get("id"):
             payload["id"] = str(uuid4())
-        response = await _execute(
-            client.rpc("create_recalibration_candidate_atomic", {"p_candidate": payload})
-        )
+        response = await client.rpc(
+            "create_recalibration_candidate_atomic", {"p_candidate": payload}
+        ).execute()
         # Declared `returns public.threshold_recalibration_candidates` (a single composite
         # row), so PostgREST returns a JSON object, not an array — same shape contract as
         # `create_training_plan_atomic`. Indexing it as a list raises `KeyError: 0`.
@@ -464,12 +461,12 @@ class SupabaseRepository:
         self, user_id: str, candidate_id: str
     ) -> ThresholdRecalibrationCandidate | None:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("threshold_recalibration_candidates")
             .select("*")
             .eq("id", candidate_id)
             .eq("user_id", user_id)
-        )
+        ).execute()
         rows = response.data or []
         return ThresholdRecalibrationCandidate.model_validate(rows[0]) if rows else None
 
@@ -489,7 +486,7 @@ class SupabaseRepository:
             )
             if not threshold_payload.get("id"):
                 threshold_payload["id"] = str(uuid4())
-        response = await _execute(
+        response = await (
             client.rpc(
                 "decide_recalibration_candidate_atomic",
                 {
@@ -499,7 +496,7 @@ class SupabaseRepository:
                     "p_threshold": threshold_payload,
                 },
             )
-        )
+        ).execute()
         result = response.data
         if not result:
             raise RecordNotFoundError("Recalibration candidate not found.")
@@ -539,7 +536,7 @@ class SupabaseRepository:
         return existing
 
     async def _reject_duplicate_upload(self, user_id: str, content_hash: str) -> None:
-        response = await _execute(
+        response = await (
             self._require_client()
             .table("activity_sources")
             .select("activity_id")
@@ -547,7 +544,7 @@ class SupabaseRepository:
             .eq("content_hash", content_hash)
             .is_("retired_at", "null")
             .limit(1)
-        )
+        ).execute()
         if response.data:
             raise DuplicateActivityUploadError(response.data[0]["activity_id"])
 
@@ -555,14 +552,14 @@ class SupabaseRepository:
         if activity.source != "intervals_sync" or not activity.source_file_key:
             return None
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("activities")
             .select("*")
             .eq("user_id", activity.user_id)
             .eq("source", "intervals_sync")
             .eq("source_file_key", activity.source_file_key)
             .limit(1)
-        )
+        ).execute()
         rows = response.data or []
         return Activity.model_validate(rows[0]) if rows else None
 
@@ -585,7 +582,7 @@ class SupabaseRepository:
         source = _activity_source_payload(activity)
         if content_hash is not None:
             source["content_hash"] = content_hash
-        response = await _execute(
+        response = await (
             client.rpc(
                 "create_activity_with_source",
                 {
@@ -594,7 +591,7 @@ class SupabaseRepository:
                     "p_source": source,
                 },
             )
-        )
+        ).execute()
         row = response.data
         # A function declared `returns public.activities` that returns SQL NULL reaches us as
         # an object whose columns are all null (PostgREST does not emit JSON null for it), so
@@ -608,7 +605,7 @@ class SupabaseRepository:
     ) -> list[ActivitySource]:
         """Non-retired sources of one activity, oldest first (ties broken by id)."""
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("activity_sources")
             .select("*")
             .eq("user_id", user_id)
@@ -616,18 +613,18 @@ class SupabaseRepository:
             .is_("retired_at", "null")
             .order("created_at")
             .order("id")
-        )
+        ).execute()
         return [ActivitySource.model_validate(r) for r in (response.data or [])]
 
     async def get_activity(self, user_id: str, activity_id: str) -> Activity:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("activities")
             .select("*")
             .eq("user_id", user_id)
             .eq("id", activity_id)
             .limit(1)
-        )
+        ).execute()
         rows = response.data or []
         if not rows:
             raise RecordNotFoundError(
@@ -640,12 +637,12 @@ class SupabaseRepository:
             raise ValueError("Activity id is required for update.")
         client = self._require_client()
         payload = _activity_payload(activity)
-        response = await _execute(
+        response = await (
             client.table("activities")
             .update(payload)
             .eq("user_id", activity.user_id)
             .eq("id", activity.id)
-        )
+        ).execute()
         rows = response.data or []
         if not rows:
             raise RuntimeError("Supabase did not return the updated activity row.")
@@ -665,21 +662,21 @@ class SupabaseRepository:
             query = query.eq("sport", sport)
         if since:
             query = query.gte("activity_date", since.isoformat())
-        response = await _execute(query.order("activity_date", desc=True).limit(limit))
+        response = await query.order("activity_date", desc=True).limit(limit).execute()
         return [Activity.model_validate(r) for r in (response.data or [])]
 
     async def list_activities_between(
         self, user_id: str, *, start: date, end: date
     ) -> list[Activity]:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("activities")
             .select("*")
             .eq("user_id", user_id)
             .gte("activity_date", start.isoformat())
             .lte("activity_date", end.isoformat())
             .order("activity_date")
-        )
+        ).execute()
         return [Activity.model_validate(r) for r in (response.data or [])]
 
     async def get_daily_activity_tss(
@@ -716,7 +713,7 @@ class SupabaseRepository:
                 query = query.eq("sport", sport)
             if cursor is not None:
                 query = query.gt("id", str(cursor))
-            response = await _execute(query)
+            response = await query.execute()
             rows = response.data or []
             if not rows:
                 return daily_tss
@@ -744,7 +741,7 @@ class SupabaseRepository:
             )
             if last_key is not None:
                 query = query.gt("source_file_key", last_key)
-            response = await _execute(query)
+            response = await query.execute()
             rows = response.data or []
             page_keys = [
                 key for row in rows if isinstance((key := row.get("source_file_key")), str) and key
@@ -770,11 +767,11 @@ class SupabaseRepository:
                 if isinstance(s["snapshot_date"], date)
                 else s["snapshot_date"]
             )
-        await _execute(
+        await (
             client.table("daily_load_snapshots").upsert(
                 snapshots, on_conflict="user_id,snapshot_date,sport"
             )
-        )
+        ).execute()
 
     async def get_latest_load(
         self, user_id: str, sport: str | None = None
@@ -782,7 +779,7 @@ class SupabaseRepository:
         client = self._require_client()
         query = client.table("daily_load_snapshots").select("*").eq("user_id", user_id)
         query = query.is_("sport", "null") if sport is None else query.eq("sport", sport)
-        response = await _execute(query.order("snapshot_date", desc=True).limit(1))
+        response = await query.order("snapshot_date", desc=True).limit(1).execute()
         rows = response.data or []
         if not rows:
             return None
@@ -794,11 +791,11 @@ class SupabaseRepository:
         client = self._require_client()
         query = client.table("daily_load_snapshots").select("*").eq("user_id", user_id)
         query = query.is_("sport", "null") if sport is None else query.eq("sport", sport)
-        response = await _execute(
+        response = await (
             query.lte("snapshot_date", on_date.isoformat())
             .order("snapshot_date", desc=True)
             .limit(1)
-        )
+        ).execute()
         rows = response.data or []
         if not rows:
             return None
@@ -811,7 +808,7 @@ class SupabaseRepository:
         payload = goal.model_dump(mode="json", exclude={"created_at", "updated_at"})
         if not payload.get("id"):
             payload["id"] = str(uuid4())
-        response = await _execute(client.table("goals").insert(payload))
+        response = await client.table("goals").insert(payload).execute()
         rows = response.data or []
         if not rows:
             raise RuntimeError("Supabase did not return the inserted goal row.")
@@ -819,19 +816,23 @@ class SupabaseRepository:
 
     async def list_active_goals(self, user_id: str) -> list[Goal]:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("goals")
             .select("*")
             .eq("user_id", user_id)
             .eq("status", "active")
             .order("priority")
-        )
+        ).execute()
         return [Goal.model_validate(r) for r in (response.data or [])]
 
     async def get_goal(self, goal_id: str, user_id: str) -> Goal:
         client = self._require_client()
-        response = await _execute(
-            client.table("goals").select("*").eq("id", goal_id).eq("user_id", user_id)
+        response = (
+            await client.table("goals")
+            .select("*")
+            .eq("id", goal_id)
+            .eq("user_id", user_id)
+            .execute()
         )
         rows = response.data or []
         if not rows:
@@ -840,8 +841,12 @@ class SupabaseRepository:
 
     async def update_goal(self, goal_id: str, user_id: str, updates: dict) -> Goal:
         client = self._require_client()
-        response = await _execute(
-            client.table("goals").update(updates).eq("id", goal_id).eq("user_id", user_id)
+        response = (
+            await client.table("goals")
+            .update(updates)
+            .eq("id", goal_id)
+            .eq("user_id", user_id)
+            .execute()
         )
         rows = response.data or []
         if not rows:
@@ -853,7 +858,7 @@ class SupabaseRepository:
     ) -> Goal:
         """Atomically merge course-profile notes without overwriting sibling keys."""
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.rpc(
                 "update_goal_course_profile_notes_atomic",
                 {
@@ -862,7 +867,7 @@ class SupabaseRepository:
                     "p_notes": notes,
                 },
             )
-        )
+        ).execute()
         row = response.data
         if not row:
             raise RecordNotFoundError(f"Goal '{goal_id}' not found.")
@@ -883,8 +888,10 @@ class SupabaseRepository:
             payload.pop("source", None)
         if not payload.get("id"):
             payload["id"] = str(uuid4())
-        response = await _execute(
-            client.table("recovery_logs").upsert(payload, on_conflict="user_id,log_date")
+        response = (
+            await client.table("recovery_logs")
+            .upsert(payload, on_conflict="user_id,log_date")
+            .execute()
         )
         rows = response.data or []
         if not rows:
@@ -898,7 +905,7 @@ class SupabaseRepository:
         query = client.table("recovery_logs").select("*").eq("user_id", user_id)
         if since:
             query = query.gte("log_date", since.isoformat())
-        response = await _execute(query.order("log_date", desc=True).limit(limit))
+        response = await query.order("log_date", desc=True).limit(limit).execute()
         return [RecoveryLog.model_validate(r) for r in (response.data or [])]
 
     # ── Schedule ──────────────────────────────────────────────
@@ -908,8 +915,10 @@ class SupabaseRepository:
         payload = schedule.model_dump(mode="json", exclude={"created_at", "updated_at"})
         if not payload.get("id"):
             payload["id"] = str(uuid4())
-        response = await _execute(
-            client.table("schedule_availability").upsert(payload, on_conflict="user_id")
+        response = (
+            await client.table("schedule_availability")
+            .upsert(payload, on_conflict="user_id")
+            .execute()
         )
         rows = response.data or []
         if not rows:
@@ -918,8 +927,8 @@ class SupabaseRepository:
 
     async def get_schedule(self, user_id: str) -> ScheduleAvailability | None:
         client = self._require_client()
-        response = await _execute(
-            client.table("schedule_availability").select("*").eq("user_id", user_id)
+        response = (
+            await client.table("schedule_availability").select("*").eq("user_id", user_id).execute()
         )
         rows = response.data or []
         return ScheduleAvailability.model_validate(rows[0]) if rows else None
@@ -929,8 +938,10 @@ class SupabaseRepository:
         payload = override.model_dump(mode="json", exclude={"created_at"})
         if not payload.get("id"):
             payload["id"] = str(uuid4())
-        response = await _execute(
-            client.table("schedule_overrides").upsert(payload, on_conflict="user_id,override_date")
+        response = (
+            await client.table("schedule_overrides")
+            .upsert(payload, on_conflict="user_id,override_date")
+            .execute()
         )
         rows = response.data or []
         if not rows:
@@ -942,14 +953,14 @@ class SupabaseRepository:
     ) -> list[ScheduleOverride]:
         """Dated availability overrides in ``[start, end]`` (issue #232)."""
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("schedule_overrides")
             .select("*")
             .eq("user_id", user_id)
             .gte("override_date", start.isoformat())
             .lte("override_date", end.isoformat())
             .order("override_date")
-        )
+        ).execute()
         return [ScheduleOverride.model_validate(r) for r in (response.data or [])]
 
     # ── Training Plans ────────────────────────────────────────
@@ -959,7 +970,7 @@ class SupabaseRepository:
         payload = plan.model_dump(mode="json", exclude={"created_at", "updated_at"})
         if not payload.get("id"):
             payload["id"] = str(uuid4())
-        response = await _execute(client.rpc("create_training_plan_atomic", {"p_plan": payload}))
+        response = await client.rpc("create_training_plan_atomic", {"p_plan": payload}).execute()
         # ``create_training_plan_atomic`` is declared ``returns public.training_plans``
         # (a single composite row, not ``setof``), so PostgREST returns the inserted row
         # as a JSON *object*, not an array. Treating it as a list (``rows[0]``) raised
@@ -971,35 +982,35 @@ class SupabaseRepository:
 
     async def update_training_plan_status(self, user_id: str, plan_id: str, status: str) -> None:
         client = self._require_client()
-        await _execute(
+        await (
             client.table("training_plans")
             .update({"status": status})
             .eq("user_id", user_id)
             .eq("id", plan_id)
-        )
+        ).execute()
 
     async def update_training_plan_generation_context(
         self, user_id: str, plan_id: str, generation_context: dict[str, Any]
     ) -> None:
         """Persist a fresh ``generation_context`` (e.g. append an adjust audit entry)."""
         client = self._require_client()
-        await _execute(
+        await (
             client.table("training_plans")
             .update({"generation_context": generation_context})
             .eq("user_id", user_id)
             .eq("id", plan_id)
-        )
+        ).execute()
 
     async def get_active_plan(self, user_id: str) -> TrainingPlan | None:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("training_plans")
             .select("*")
             .eq("user_id", user_id)
             .eq("status", "active")
             .order("created_at", desc=True)
             .limit(1)
-        )
+        ).execute()
         rows = response.data or []
         return TrainingPlan.model_validate(rows[0]) if rows else None
 
@@ -1011,7 +1022,7 @@ class SupabaseRepository:
             if not p.get("id"):
                 p["id"] = str(uuid4())
             payloads.append(p)
-        response = await _execute(client.table("plan_workouts").insert(payloads))
+        response = await client.table("plan_workouts").insert(payloads).execute()
         return [PlanWorkout.model_validate(r) for r in (response.data or [])]
 
     async def delete_future_scheduled_workouts(
@@ -1026,7 +1037,7 @@ class SupabaseRepository:
         left alone. Returns the number of rows removed.
         """
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("plan_workouts")
             .delete()
             .eq("user_id", user_id)
@@ -1034,7 +1045,7 @@ class SupabaseRepository:
             .eq("status", "scheduled")
             .is_("actual_activity_id", "null")
             .gte("workout_date", from_date.isoformat())
-        )
+        ).execute()
         return len(response.data or [])
 
     async def list_plan_workouts(
@@ -1044,18 +1055,18 @@ class SupabaseRepository:
         query = client.table("plan_workouts").select("*").eq("plan_id", plan_id)
         if since:
             query = query.gte("workout_date", since.isoformat())
-        response = await _execute(query.order("workout_date"))
+        response = await query.order("workout_date").execute()
         return [PlanWorkout.model_validate(r) for r in (response.data or [])]
 
     async def get_plan_workout(self, user_id: str, workout_id: str) -> PlanWorkout:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("plan_workouts")
             .select("*")
             .eq("user_id", user_id)
             .eq("id", workout_id)
             .limit(1)
-        )
+        ).execute()
         rows = response.data or []
         if not rows:
             raise RecordNotFoundError(f"No plan workout '{workout_id}' for user '{user_id}'.")
@@ -1076,8 +1087,12 @@ class SupabaseRepository:
         if disallowed:
             raise ValueError(f"Fields not patchable on plan_workouts: {sorted(disallowed)}")
         client = self._require_client()
-        response = await _execute(
-            client.table("plan_workouts").update(fields).eq("user_id", user_id).eq("id", workout_id)
+        response = (
+            await client.table("plan_workouts")
+            .update(fields)
+            .eq("user_id", user_id)
+            .eq("id", workout_id)
+            .execute()
         )
         rows = response.data or []
         if not rows:
@@ -1103,7 +1118,7 @@ class SupabaseRepository:
         activity_id: str,
     ) -> Activity:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.rpc(
                 "unlink_plan_workout_from_activity",
                 {
@@ -1112,7 +1127,7 @@ class SupabaseRepository:
                     "p_activity_id": activity_id,
                 },
             )
-        )
+        ).execute()
         row = response.data
         if not row:
             raise RuntimeError("Supabase RPC did not return the unlinked activity row.")
@@ -1127,7 +1142,7 @@ class SupabaseRepository:
         completion_source: str,
     ) -> PlanWorkout:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.rpc(
                 "match_plan_workout_to_activity",
                 {
@@ -1137,7 +1152,7 @@ class SupabaseRepository:
                     "p_completion_source": completion_source,
                 },
             )
-        )
+        ).execute()
         return self._plan_workout_from_rpc_response(response.data, workout_id)
 
     async def resolve_plan_workout_atomic(
@@ -1150,7 +1165,7 @@ class SupabaseRepository:
         source: str,
     ) -> PlanWorkout:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.rpc(
                 "resolve_plan_workout",
                 {
@@ -1161,21 +1176,21 @@ class SupabaseRepository:
                     "p_source": source,
                 },
             )
-        )
+        ).execute()
         return self._plan_workout_from_rpc_response(response.data, workout_id)
 
     async def list_plan_workouts_between(
         self, user_id: str, *, start: date, end: date
     ) -> list[PlanWorkout]:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("plan_workouts")
             .select("*")
             .eq("user_id", user_id)
             .gte("workout_date", start.isoformat())
             .lte("workout_date", end.isoformat())
             .order("workout_date")
-        )
+        ).execute()
         return [PlanWorkout.model_validate(r) for r in (response.data or [])]
 
     # ── Chat (unchanged from original) ────────────────────────
@@ -1184,7 +1199,7 @@ class SupabaseRepository:
         self, user_id: str, *, include_messages: bool = True
     ) -> ChatThread:
         client = self._require_client()
-        response = await _execute(client.table("chat_threads").select("*").eq("user_id", user_id))
+        response = await client.table("chat_threads").select("*").eq("user_id", user_id).execute()
         rows = response.data or []
         if rows:
             thread = self._parse_chat_thread(rows[0])
@@ -1196,7 +1211,7 @@ class SupabaseRepository:
                 "created_at": datetime.now(UTC).isoformat(),
                 "updated_at": datetime.now(UTC).isoformat(),
             }
-            created = await _execute(client.table("chat_threads").insert(payload))
+            created = await client.table("chat_threads").insert(payload).execute()
             created_rows = created.data or []
             if not created_rows:
                 raise RuntimeError("Supabase did not return the inserted chat thread row.")
@@ -1209,17 +1224,17 @@ class SupabaseRepository:
     async def get_coach_data_changes(self, user_id: str) -> dict[str, Any]:
         """Bounded committed-change snapshot, acknowledged by this thread's successful replies."""
         thread = await self.get_chat_thread(user_id)
-        response = await _execute(
+        response = await (
             self._require_client().rpc(
                 "get_coach_data_changes",
                 {"p_user_id": user_id, "p_thread_id": thread.id if thread else None},
             )
-        )
+        ).execute()
         return response.data
 
     async def get_chat_thread(self, user_id: str) -> ChatThread | None:
         client = self._require_client()
-        response = await _execute(client.table("chat_threads").select("*").eq("user_id", user_id))
+        response = await client.table("chat_threads").select("*").eq("user_id", user_id).execute()
         rows = response.data or []
         if not rows:
             return None
@@ -1227,8 +1242,11 @@ class SupabaseRepository:
 
     async def update_chat_thread_state(self, thread_id: str, state: dict[str, Any]) -> ChatThread:
         client = self._require_client()
-        response = await _execute(
-            client.table("chat_threads").update({"state": state}).eq("id", thread_id)
+        response = (
+            await client.table("chat_threads")
+            .update({"state": state})
+            .eq("id", thread_id)
+            .execute()
         )
         rows = response.data or []
         if not rows:
@@ -1256,8 +1274,8 @@ class SupabaseRepository:
             query = query.or_(
                 f"created_at.lt.{timestamp},and(created_at.eq.{timestamp},id.lt.{message_id})"
             )
-        response = await _execute(
-            query.order("created_at", desc=True).order("id", desc=True).limit(limit)
+        response = (
+            await query.order("created_at", desc=True).order("id", desc=True).limit(limit).execute()
         )
         rows = response.data or []
         return list(reversed([self._parse_chat_message(row) for row in rows]))
@@ -1290,18 +1308,18 @@ class SupabaseRepository:
         }
         query = client.table("chat_messages")
         response = (
-            await _execute(query.upsert(payload, on_conflict="id", ignore_duplicates=True))
+            await query.upsert(payload, on_conflict="id", ignore_duplicates=True).execute()
             if caller_supplied_id
-            else await _execute(query.insert(payload))
+            else await query.insert(payload).execute()
         )
         rows = response.data or []
         if caller_supplied_id and not rows:
-            existing = await _execute(
+            existing = await (
                 client.table("chat_messages")
                 .select("*")
                 .eq("id", message_id)
                 .eq("user_id", user_id)
-            )
+            ).execute()
             rows = existing.data or []
         if not rows:
             raise RuntimeError("Supabase did not return the inserted chat message row.")
@@ -1311,12 +1329,12 @@ class SupabaseRepository:
         self, *, thread_id: str, user_id: str
     ) -> ChatModelState:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("chat_model_states")
             .select("*")
             .eq("thread_id", thread_id)
             .eq("user_id", user_id)
-        )
+        ).execute()
         rows = response.data or []
         if rows:
             return self._parse_chat_model_state(rows[0])
@@ -1334,20 +1352,20 @@ class SupabaseRepository:
             "created_at": now,
             "updated_at": now,
         }
-        created = await _execute(
+        created = await (
             client.table("chat_model_states").upsert(
                 payload, on_conflict="thread_id", ignore_duplicates=True
             )
-        )
+        ).execute()
         created_rows = created.data or []
         if created_rows:
             return self._parse_chat_model_state(created_rows[0])
-        concurrent = await _execute(
+        concurrent = await (
             client.table("chat_model_states")
             .select("*")
             .eq("thread_id", thread_id)
             .eq("user_id", user_id)
-        )
+        ).execute()
         concurrent_rows = concurrent.data or []
         if not concurrent_rows:
             raise RuntimeError("Supabase did not return the chat model state row.")
@@ -1368,7 +1386,7 @@ class SupabaseRepository:
             "version": replacement.expected_version + 1,
             "updated_at": datetime.now(UTC).isoformat(),
         }
-        response = await _execute(
+        response = await (
             client.table("chat_model_states")
             .update(payload)
             .eq("thread_id", thread_id)
@@ -1376,7 +1394,7 @@ class SupabaseRepository:
             .eq("version", replacement.expected_version)
             .eq("lease_id", replacement.lease_id)
             .gt("lease_expires_at", datetime.now(UTC).isoformat())
-        )
+        ).execute()
         rows = response.data or []
         if not rows:
             raise ValueError("Chat model state lease or version conflict.")
@@ -1387,13 +1405,13 @@ class SupabaseRepository:
     ) -> ChatTurnLeaseStatus:
         async def _attempt() -> ChatTurnLeaseStatus:
             client = self._require_client()
-            response = await _execute(
+            response = await (
                 client.table("chat_model_states")
                 .select("lease_id,lease_expires_at")
                 .eq("thread_id", thread_id)
                 .eq("user_id", user_id)
                 .limit(1)
-            )
+            ).execute()
             rows = response.data or []
             if not rows:
                 return ChatTurnLeaseStatus(in_flight=False)
@@ -1424,7 +1442,7 @@ class SupabaseRepository:
         async def _attempt() -> ChatModelState:
             client = self._require_client()
             now = datetime.now(UTC)
-            response = await _execute(
+            response = await (
                 client.table("chat_model_states")
                 .update(
                     {
@@ -1436,7 +1454,7 @@ class SupabaseRepository:
                 .eq("user_id", user_id)
                 .eq("lease_id", lease_id)
                 .gt("lease_expires_at", now.isoformat())
-            )
+            ).execute()
             rows = response.data or []
             if not rows:
                 raise ValueError("Chat turn lease is no longer owned by this request.")
@@ -1468,7 +1486,7 @@ class SupabaseRepository:
                     return current
                 raise ValueError("A chat turn is already in progress.")
             client = self._require_client()
-            response = await _execute(
+            response = await (
                 client.table("chat_model_states")
                 .update(
                     {
@@ -1481,7 +1499,7 @@ class SupabaseRepository:
                 .eq("thread_id", thread_id)
                 .eq("user_id", user_id)
                 .eq("version", current.version)
-            )
+            ).execute()
             rows = response.data or []
             if not rows:
                 raise ValueError("A chat turn is already in progress.")
@@ -1493,7 +1511,7 @@ class SupabaseRepository:
         self, *, thread_id: str, user_id: str, lease_id: str
     ) -> ChatModelState:
         client = self._require_client()
-        response = await _execute(
+        response = await (
             client.table("chat_model_states")
             .update(
                 {
@@ -1505,7 +1523,7 @@ class SupabaseRepository:
             .eq("thread_id", thread_id)
             .eq("user_id", user_id)
             .eq("lease_id", lease_id)
-        )
+        ).execute()
         rows = response.data or []
         if not rows:
             raise ValueError("Chat turn lease is no longer owned by this request.")
@@ -1513,10 +1531,12 @@ class SupabaseRepository:
 
     # ── Internal helpers ──────────────────────────────────────
 
-    def _build_client(self) -> Client | None:
+    def _build_client(self) -> SupabaseAsyncClient | None:
+        # The constructor is synchronous; ``acreate_client`` only wraps it in a coroutine,
+        # so the repository can still be built at import time (the #484 pattern).
         if not settings.supabase_url or not settings.supabase_service_role_key:
             return None
-        return create_client(settings.supabase_url, settings.supabase_service_role_key)
+        return SupabaseAsyncClient(settings.supabase_url, settings.supabase_service_role_key)
 
     def _require_client(self) -> Any:
         if self._client is None:
