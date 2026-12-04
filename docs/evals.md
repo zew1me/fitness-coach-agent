@@ -111,8 +111,9 @@ scenario declares.
 | `db`                | Rows in `table` for this athlete matching `where` satisfy `count` and/or `rows` |
 | `memory`            | An active coaching-memory statement matches `pattern`                           |
 
-Matchers (`tool`, `args`, `where`, `rows`, `count`) accept literals (strings compare
-case-insensitively) or operators: `$regex`/`$flags`, `$exists`, `$contains`, `$gte`, `$lte`.
+Matchers (`tool`, `args`, `where`, `rows`) accept literals (strings compare
+case-insensitively) or operators: `$regex`/`$flags`, `$exists`, `$contains`, and numeric
+`$gte`/`$lte`. `count` is an exact number or `{ min, max }`.
 
 ### Fixtures
 

@@ -67,10 +67,14 @@ const matcherSchema: z.ZodType<Matcher> = z.lazy(() =>
 
 const countSchema = z.union([
   z.number().int().min(0),
-  z.object({
-    min: z.number().int().min(0).optional(),
-    max: z.number().int().min(0).optional(),
-  }),
+  // Strict, so a matcher-style bound such as { $gte: 2 } is rejected rather than
+  // stripped to {}, which would make the count unbounded.
+  z
+    .object({
+      min: z.number().int().min(0).optional(),
+      max: z.number().int().min(0).optional(),
+    })
+    .strict(),
 ]);
 export type CountExpectation = z.infer<typeof countSchema>;
 

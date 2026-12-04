@@ -110,6 +110,25 @@ describe("eval matchers", () => {
   });
 });
 
+describe("eval check schema", () => {
+  it("rejects a count written as a matcher operator", () => {
+    expect(
+      checkSchema.safeParse({
+        type: "tool_called",
+        tool: "get_recent_activities",
+        count: { $gte: 2 },
+      }).success,
+    ).toBe(false);
+    expect(
+      checkSchema.safeParse({
+        type: "tool_called",
+        tool: "get_recent_activities",
+        count: { min: 2 },
+      }).success,
+    ).toBe(true);
+  });
+});
+
 describe("eval hard checks", () => {
   const calls = [
     {
