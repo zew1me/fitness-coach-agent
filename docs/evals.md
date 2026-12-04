@@ -136,7 +136,8 @@ fixture. Never set `user_id`; the harness supplies it.
 
 ## Grading and reports
 
-**Status.** A scenario fails if it errors, any check fails, or any rubric item is graded
+**Status.** A scenario fails if it errors (including a turn that runs past five minutes),
+the coach's stream reports an error, any check fails, or any rubric item is graded
 `fail`; `partial` does not fail it. A `known_gap` scenario still runs and is reported in
 its own section, but it is left out of the pass rate and axis scores; the summary calls
 it out when a known gap starts passing.
