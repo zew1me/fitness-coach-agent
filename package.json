@@ -28,6 +28,7 @@
     "react-doctor": "react-doctor . --yes",
     "check": "bun run lint && bun run lint:css && bun run lint:actions && bun run typecheck && bun run test && bun run ast-grep:check && bun run react-doctor",
     "test:oai": "vitest run --config vitest.oai.config.ts",
+    "eval": "bun evals/cli.ts",
     "test:db": "RUN_DB_TESTS=1 uv run pytest -m db tests/python/",
     "test:ui": "playwright test",
     "format": "prettier --write .",
