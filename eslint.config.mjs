@@ -23,7 +23,8 @@ const compat = new FlatCompat({
 export default defineConfig([
   ...compat.extends("next/core-web-vitals"),
   // Generated output, dependency and tool caches, and local agent/worktree state are not source we
-  // own. Playwright specs (tests/ui) follow Playwright's async fixture style rather than this
+  // own (supabase/.temp holds files the Supabase CLI writes on `supabase start`, such as the
+  // edge runtime's entrypoint). Playwright specs (tests/ui) follow Playwright's async fixture style rather than this
   // app ruleset, and are still type-checked by `tsc` through tsconfig.json.
   globalIgnores([
     ".cache/**",
@@ -35,6 +36,7 @@ export default defineConfig([
     ".vercel/**",
     ".worktrees/**",
     "node_modules/**",
+    "supabase/.temp/**",
     "tests/ui/**",
   ]),
   js.configs.recommended,
