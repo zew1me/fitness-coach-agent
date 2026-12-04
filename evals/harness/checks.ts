@@ -305,17 +305,17 @@ export async function runChecks(
   checks: Check[],
   evidence: CheckEvidence,
 ): Promise<CheckResult[]> {
-  const results: CheckResult[] = [];
-  for (const check of checks) {
-    try {
-      results.push({ check, ...(await evaluate(check, evidence)) });
-    } catch (error) {
-      results.push({
-        check,
-        passed: false,
-        detail: `check errored: ${error instanceof Error ? error.message : String(error)}`,
-      });
-    }
-  }
-  return results;
+  return await Promise.all(
+    checks.map(async (check): Promise<CheckResult> => {
+      try {
+        return { check, ...(await evaluate(check, evidence)) };
+      } catch (error) {
+        return {
+          check,
+          passed: false,
+          detail: `check errored: ${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+    }),
+  );
 }

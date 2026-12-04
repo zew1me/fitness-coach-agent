@@ -178,6 +178,9 @@ async function runAll(
   try {
     const { streamCoachTurn } = await import("../lib/agent/orchestrator");
     for (const scenario of scenarios) {
+      // Scenarios share one shifted clock, one fetch recorder and one backend process,
+      // so they cannot overlap.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       const result = await runScenario(scenario, {
         backendEnv,
         clock,

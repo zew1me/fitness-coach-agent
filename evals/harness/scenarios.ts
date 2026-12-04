@@ -21,11 +21,18 @@ export async function loadScenarios(scenariosDir: string): Promise<Scenario[]> {
   const files = (await readdir(scenariosDir, { recursive: true }))
     .filter((file) => file.endsWith(".yaml"))
     .sort();
+  const parsed = await Promise.all(
+    files.map(async (file) => {
+      const fullPath = path.join(scenariosDir, file);
+      return {
+        fullPath,
+        scenario: parseScenario(await readFile(fullPath, "utf8"), fullPath),
+      };
+    }),
+  );
   const scenarios: Scenario[] = [];
   const seen = new Map<string, string>();
-  for (const file of files) {
-    const fullPath = path.join(scenariosDir, file);
-    const scenario = parseScenario(await readFile(fullPath, "utf8"), fullPath);
+  for (const { fullPath, scenario } of parsed) {
     const earlier = seen.get(scenario.id);
     if (earlier) {
       throw new ScenarioFileError(
@@ -49,15 +56,15 @@ export function filterScenarios(
   scenarios: Scenario[],
   filter: ScenarioFilter,
 ): Scenario[] {
+  const goldenSets = new Set(filter.goldenSets);
+  const tags = new Set(filter.tags);
   return scenarios.filter(
     (scenario) =>
       (filter.ids.length === 0 ||
         filter.ids.some(
           (id) => scenario.id === id || scenario.id.startsWith(`${id}/`),
         )) &&
-      (filter.goldenSets.length === 0 ||
-        filter.goldenSets.includes(scenario.golden_set)) &&
-      (filter.tags.length === 0 ||
-        filter.tags.some((tag) => (scenario.tags as string[]).includes(tag))),
+      (goldenSets.size === 0 || goldenSets.has(scenario.golden_set)) &&
+      (tags.size === 0 || scenario.tags.some((tag) => tags.has(tag))),
   );
 }

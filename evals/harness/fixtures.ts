@@ -314,6 +314,9 @@ export async function seedAthlete(
   );
   for (const entry of fixture.tables) {
     if (entry.table === "athlete_profiles") continue;
+    // In file order: a later table's @ref values point at ids an earlier insert returned
+    // (plan_workouts → training_plans).
+    // react-doctor-disable-next-line react-doctor/async-await-in-loop
     await seedTable(client, entry.table, entry.rows, context);
   }
 
@@ -338,10 +341,11 @@ export async function deleteAthlete(
   client: SupabaseClient,
   userId: string,
 ): Promise<string[]> {
-  const failures: string[] = [];
-  for (const table of ["chat_threads", "oauth_grants", "athlete_profiles"]) {
-    const { error } = await client.from(table).delete().eq("user_id", userId);
-    if (error) failures.push(`${table}: ${error.message}`);
-  }
-  return failures;
+  const tables = ["chat_threads", "oauth_grants", "athlete_profiles"];
+  const results = await Promise.all(
+    tables.map((table) => client.from(table).delete().eq("user_id", userId)),
+  );
+  return results.flatMap(({ error }, index) =>
+    error ? [`${tables[index] ?? "?"}: ${error.message}`] : [],
+  );
 }
