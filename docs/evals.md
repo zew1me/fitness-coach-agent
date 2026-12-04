@@ -28,7 +28,7 @@ setup error.
 ### Keys
 
 `OPENAI_API_KEY` is required; `TAVILY_API_KEY` enables web search, and scenarios that
-`require: [tavily]` are skipped with a reason without it. Both may come from the shell or
+`requires: [tavily]` are skipped with a reason without it. Both may come from the shell or
 from `EVAL_ENV_FILE` (default `.env.local`). Only `OPENAI_*`, `TAVILY_API_KEY` and
 `EVAL_*` are read from that file: `.env.local` usually points at a hosted project, and
 nothing else in it (Supabase URL, Sentry DSN, R2 or Intervals keys) may reach an eval
