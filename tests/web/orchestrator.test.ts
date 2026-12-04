@@ -2,6 +2,7 @@ import type { AgentInputItem } from "@openai/agents";
 import type { UIMessage } from "ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { planSpecialistDelegation } from "../../lib/agent/delegation-planner";
 import {
   DEFAULT_AUTO_COMPACT_TOKENS,
   estimateStoredContext,
@@ -2283,5 +2284,83 @@ describe("streamCoachTurn specialist delegation and lease renewal", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("streamCoachTurn aborts during delegation and specialists", () => {
+  function capturedSubsystems(): unknown[] {
+    return sentryMocks.captureException.mock.calls.map(
+      (call) =>
+        (call as unknown[] as [unknown, { tags?: { subsystem?: string } }])[1]
+          .tags?.subsystem,
+    );
+  }
+
+  function warnMessages(): unknown[] {
+    return sentryMocks.logger.warn.mock.calls.map(
+      (call) => (call as unknown[])[0],
+    );
+  }
+
+  async function runAbortableTurn(signal: AbortSignal): Promise<string> {
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+      signal,
+    });
+    return response.text();
+  }
+
+  it("hands the turn's signal to the delegation planner and specialists", async () => {
+    const controller = new AbortController();
+
+    await runAbortableTurn(controller.signal);
+
+    const plannerSignal = vi.mocked(planSpecialistDelegation).mock.calls[0]?.[0]
+      .signal;
+    const specialistSignal =
+      vi.mocked(runSpecialists).mock.calls[0]?.[0].signal;
+    // The turn combines the request signal with its lease abort, so the
+    // callee sees a derived signal that follows the request's.
+    expect(plannerSignal).toBeInstanceOf(AbortSignal);
+    expect(specialistSignal).toBe(plannerSignal);
+    expect(plannerSignal?.aborted).toBe(false);
+    controller.abort();
+    expect(plannerSignal?.aborted).toBe(true);
+  });
+
+  it("ends the turn when it aborts during delegation planning", async () => {
+    const controller = new AbortController();
+    vi.mocked(planSpecialistDelegation).mockImplementationOnce(() => {
+      controller.abort();
+      return Promise.reject(new Error("The operation was aborted."));
+    });
+
+    await runAbortableTurn(controller.signal);
+
+    expect(runSpecialists).not.toHaveBeenCalled();
+    expect(orchestratorMocks.agentsRun).not.toHaveBeenCalled();
+    expect(capturedSubsystems()).not.toContain("delegation-planner");
+    expect(warnMessages()).not.toContain(
+      "coach: delegation failed; continuing lead-only",
+    );
+  });
+
+  it("ends the turn when it aborts during the specialist runs", async () => {
+    const controller = new AbortController();
+    vi.mocked(runSpecialists).mockImplementationOnce(() => {
+      controller.abort();
+      return Promise.reject(new Error("The operation was aborted."));
+    });
+
+    await runAbortableTurn(controller.signal);
+
+    expect(orchestratorMocks.agentsRun).not.toHaveBeenCalled();
+    expect(capturedSubsystems()).not.toContain("specialists");
+    expect(warnMessages()).not.toContain(
+      "coach: specialist run failed; continuing lead-only",
+    );
   });
 });

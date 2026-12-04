@@ -719,8 +719,12 @@ async function planDelegation(
       athleteContext: turn.request.context,
       tier: specialistTier,
       logger: turn.request.logger,
+      signal: turn.lifecycle.effectiveSignal,
     });
   } catch (error) {
+    // An abort tears the turn down (client disconnect, lost lease, caller
+    // deadline); it is not a planner failure to degrade around.
+    if (turn.lifecycle.isTurnAborted()) throw error;
     if (isRateLimitError(error)) {
       turn.lifecycle.rateLimits.note(specialistTier, error);
       captureRateLimit({ tier: specialistTier, outcome: "exhausted", error });
@@ -756,8 +760,12 @@ async function consultSpecialists(
       slices: buildContextSlices(turn.request.context),
       timeZone: turn.request.timeZone,
       logger: turn.request.logger,
+      signal: turn.lifecycle.effectiveSignal,
     });
   } catch (error) {
+    // runSpecialists rejects on abort by design; propagate it rather than
+    // starting the lead on a turn that is being torn down.
+    if (turn.lifecycle.isTurnAborted()) throw error;
     Sentry.captureException(error, {
       tags: { subsystem: "specialists" },
     });
