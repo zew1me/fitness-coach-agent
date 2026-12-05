@@ -35,8 +35,8 @@
 - `20261110213928_revoke_client_table_writes.sql` — browser roles lose all direct table writes: `anon` loses every table privilege, `authenticated` loses INSERT/UPDATE/DELETE/TRUNCATE, the owner `for all` policies become `for select`, and default privileges stop granting browser roles access to future tables (#452)
 - `20261115120000_oauth_device_codes.sql` — server-only `oauth_device_codes` table for the coach CLI's RFC 8628 device authorization grant (#568)
 - `20261118061831_coach_data_changes.sql` — transactional, server-only activity/recovery change notices and per-conversation successful-reply receipts (#591)
-
 - `20261126074815_activity_source_content_identity.sql` — accepts exact byte hashes for recorded upload evidence (#397 Phase 2a)
+- `20261129231921_activity_sources_backfill_file_identity.sql` — makes backfill verification and replay compatible with Phase 2a file hashes (#533, #397)
 
 `20261011183239` requires PostgreSQL 15+ (the local configuration uses 17). It retains the
 aggregate snapshot with the newest `created_at`, breaking ties by descending `id`, and removes
@@ -990,3 +990,29 @@ permissions are granted.
 **All environments:** Apply the migration before deploying the app writer that passes
 `content_hash`. Older app versions can omit it; a newer app must not write against the old RPC,
 which rejects unknown keys. No hosted backfill, trigger removal, or Intervals migration is needed.
+
+## 20261129231921 — Backfill compatibility with exact file identity (2026-11-29)
+
+**File:** `supabase/migrations/20261129231921_activity_sources_backfill_file_identity.sql`
+
+**Change:** Replaces the batch and verification RPC bodies to accept a canonical lowercase
+SHA-256 on a supported upload source. Batch replay still requires the locked activity's
+bootstrap row to match in every other non-timestamp field; verification still checks the
+original capture invariants. New bootstrap rows still have a null hash. No source or checkpoint
+is rewritten by the migration.
+
+**Why (#533, #397):** The legacy query flagged three capture errors and three rerun conflicts
+on 2026-11-29 in production (215 activities, two clean passes recorded, zero holes and zero
+live-source errors). A read-only diagnostic found three compatible hashes and no other capture
+or batch mismatch. It did not rehash the files. Preview was complete and clean but did not
+reproduce the hashed case. This explains the historical flags without rerunning the backfill.
+
+**Security note:** Existing signatures, service-role-only execution, empty search paths, and
+transaction/locking behavior are unchanged. A compatible digest is not proof of the original
+bytes or of which writer inserted the row.
+
+**All environments:** Rehearse on disposable data with legacy and writer-hashed sources; then
+review and approve preview and production separately. Use the updated
+[read-only status query](activity-sources-backfill.md#read-only-status-check-completed-environments)
+before and after each apply and compare the completion marker. Do not run backfill RPCs against
+completed environments. PR C remains blocked on independent telemetry and writer-deployment gates.

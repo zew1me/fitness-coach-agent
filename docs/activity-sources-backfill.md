@@ -10,6 +10,8 @@ files, change presentation, or perform the gated PR C contract step.
 - Migration `20261104061335_activity_sources_backfill.sql` defines the progress singleton and
   preflight/batch/verify RPCs. Its exact applied SQL was restored to `main` in `998e52e`; do not
   modify that historical migration to change an already-deployed function.
+- Forward migration `20261129231921_activity_sources_backfill_file_identity.sql` updates the
+  batch and verifier rules for Phase 2a without running either RPC or changing stored state.
 - This CLI invokes those RPCs. SQL, not local files, owns the checkpoint. Each Supabase project
   has independent progress. Migration installation is **not** evidence that the backfill ran.
 - PR C remains gated on separately recorded completion and absence of legacy-trigger captures
@@ -73,10 +75,24 @@ uv run --package fitness-coach-activity-sources-backfill activity-sources-backfi
 5. Stops on conflicting evidence, RPC failure, or the batch budget. It never silently clears a
    checkpoint, changes privileges, or removes the legacy trigger.
 
-The batch RPC compares an existing deterministic source against the locked activity. If a legacy
-projection edit made that comparison disagree, it fails closed. Do not rewrite captured fields
-or reset progress to bypass this guard. Verification round-trips captured fields rather than
-requiring mutable metrics to equal today's projection; later projection drift belongs to Phase 3.
+### Phase 2a file identity
+
+Historical bootstrap inserts still write `content_hash = NULL`. An existing non-null hash is
+compatible only if it is 64 lowercase hexadecimal characters and `activities.source` is
+`fit_upload`, `gpx_upload`, or `tcx_upload`. This matches the deployed writer's hash contract:
+it builds the same bootstrap row and adds the optional hash. The database can check the stored
+source label, matching source mapping, and evidence consistency. It cannot prove that the writer
+created the row, that the upload was parsed as a recording, or that the hash matches the original
+bytes. The app distinguishes recordings from courses before writing; the database has no separate
+proof of that classification. Neither timestamps nor an object key prove provenance.
+
+Verification still checks ownership, attachment to the original activity, source mapping, object
+key, external ID, captured-field round trip, recording time, and fingerprint. It uses captured
+fields rather than today's mutable projection. The batch RPC is stricter: it compares every
+non-timestamp field to the bootstrap row derived from the locked activity, allowing a writer-valid
+hash as the only difference. It leaves the existing source unchanged. A projection edit or any
+other mismatch still aborts the whole batch. Do not rewrite captured fields or reset progress to
+bypass this guard; later projection drift belongs to Phase 3.
 
 Output is JSONL with aggregate preflight counts, batch counts, and verification results. Row
 payloads, raw RPC error bodies, cursor IDs, and credentials are not printed. Treat even aggregate
@@ -88,11 +104,14 @@ A standalone first clean `verify` can return 1 because completion needs a second
 
 The CLI has no read-only command. To collect gate evidence without mutating anything, run
 this query in a `begin read only` transaction (Supabase SQL editor or the reviewed project's
-MCP `execute_sql`). It mirrors `activity_sources_backfill_verify()`'s checks without
-touching the progress row, and adds `rerun_conflicts`: rows in the current batch scan range
-whose existing source does not match what the batch would capture. A batch aborts if it reaches
-one of those rows. A zero count does not rule out conflicts on earlier rows that verification
-may bring back into range by rewinding the checkpoint.
+MCP `execute_sql`). It mirrors the verifier's hole, live-source, and capture checks without
+running preflight or touching the progress row. `rerun_conflicts` counts rows in the current batch
+scan range whose existing sources the batch would reject. A zero count does not rule out conflicts
+on earlier rows that verification may bring back into range by rewinding the checkpoint.
+
+The query uses the Phase 2a-compatible rules even before `20261129231921` is applied. Until then,
+the deployed RPCs still reject any existing non-null hash. `phase_2a_compatibility_installed` checks
+for that exact migration, not just the latest version.
 
 ```sql
 begin read only;
@@ -115,7 +134,10 @@ select
      cross join lateral jsonb_populate_record(null::public.activities, s.fields) captured
      where s.user_id is distinct from a.user_id
        or s.activity_id is distinct from a.id or s.origin_activity_id is distinct from a.id
-       or s.retired_at is not null or s.content_hash is not null
+       or s.retired_at is not null
+       or (s.content_hash is not null
+           and (a.source in ('fit_upload', 'gpx_upload', 'tcx_upload')
+                and s.content_hash ~ '^[0-9a-f]{64}$') is not true)
        or s.provider is distinct from m.provider or s.ingest_format is distinct from m.ingest_format
        or s.object_key is distinct from a.source_file_key
        or s.external_id is distinct from case when a.source = 'intervals_sync'
@@ -130,9 +152,14 @@ select
      cross join public.activity_sources_backfill_progress p
      -- Same cursor predicate as the batch RPC: a rerun only re-scans rows after the checkpoint.
      where (p.last_created_at is null or (a.created_at, a.id) > (p.last_created_at, p.last_id))
-       and (to_jsonb(s) - 'created_at' - 'updated_at') is distinct from
-           (to_jsonb(public.activity_bootstrap_source(a)) - 'created_at' - 'updated_at'))
-     as rerun_conflicts,
+       and ((s.content_hash is not null
+             and (a.source in ('fit_upload', 'gpx_upload', 'tcx_upload')
+                  and s.content_hash ~ '^[0-9a-f]{64}$') is not true)
+            or (to_jsonb(s) - 'created_at' - 'updated_at' - 'content_hash') is distinct from
+               (to_jsonb(public.activity_bootstrap_source(a))
+                - 'created_at' - 'updated_at' - 'content_hash'))) as rerun_conflicts,
+  exists (select 1 from supabase_migrations.schema_migrations
+     where version = '20261129231921') as phase_2a_compatibility_installed,
   (select max(version) from supabase_migrations.schema_migrations) as latest_migration;
 rollback;
 ```
@@ -143,6 +170,12 @@ backfill drained may already have been captured by the shadow writer or legacy t
 rewind the checkpoint without resetting that count, so replay can count rows again. Do not
 require `processed_rows + rows_after_checkpoint` to equal `activities`. Check for zero holes,
 live-source errors, and capture errors instead.
+
+On 2026-11-29, the old production query reported three capture errors and three rerun conflicts
+with 215 activities, two clean passes recorded, and no holes or live-source errors. The read-only
+diagnostic found three canonical hashes on supported file sources with no other capture or batch
+comparison mismatch. This explains the flags under the old rules; the diagnostic did not rehash
+original files. Shared preview was complete and clean but did not exercise the hashed case.
 
 For legacy-capture telemetry, query the project's `postgres_logs` with an **explicit**
 `iso_timestamp_start`/`iso_timestamp_end` (each query covers at most 24 hours; repeat per day
@@ -160,13 +193,12 @@ from logs where source = 'postgres_logs'
 ### Do not re-run `run` in a completed environment
 
 Once `completed_at` is set, use the read-only check above instead of `run` or `verify`. A
-re-run re-scans every row created after the old checkpoint. Those rows were shadow-captured
-at insert time, so any later projection edit (RPE, notes, TSS) makes the batch's
-deterministic-source comparison fail closed with `Backfill source conflict`. The abort is
+re-run re-scans rows after the old checkpoint. A later projection edit (RPE, notes, TSS) can
+still make the batch's deterministic-source comparison fail closed with `Backfill source conflict`. The abort is
 atomic (the progress row, including `completed_at`, is unchanged — covered by
 `test_rerun_after_completion_aborts_atomically_on_edited_shadow_row`), but it is noise, and a
-batch that _does_ process rows clears `completed_at` until two new clean passes. Hole repair
-is the only exception; follow the recovery rules below before rerunning.
+batch that _does_ process rows clears `completed_at` until two new clean passes. Even a healthy
+`verify` can refresh `completed_at`. For actual hole repair, follow the recovery rules below.
 
 ## Interruption and recovery
 
@@ -174,8 +206,9 @@ Ctrl-C, process termination, or a request timeout does not invalidate the databa
 An interrupted transaction rolls back both source inserts and the cursor. A response lost after
 commit leaves the advanced cursor in the database. The tool does not blindly retry an
 ambiguous RPC within the current process. **Before resuming, run the
-[read-only status check](#read-only-status-check-completed-environments)**. Use the first
-matching rule:
+[read-only status check](#read-only-status-check-completed-environments)**. The counts alone do
+not authorize a retry: if `phase_2a_compatibility_installed` is false, stop and follow the rollout
+checklist rather than retrying against the old RPCs. Otherwise use the first matching rule:
 
 1. `capture_errors` non-zero, or `live_source_errors` non-zero with no holes: **do not rerun**.
    Investigate privately. `run` checks for these errors only after batching drains, so it may
@@ -200,6 +233,24 @@ transactions exceed it. Source inserts and checkpointing remain atomic regardles
 invocation run forever. Hitting the budget exits 1 with progress preserved. Resume after review.
 
 ## Rollout record / contract gate
+
+### Phase 2a compatibility rollout
+
+1. Rehearse on disposable local data: a completed checkpoint, at least one null-hash bootstrap
+   source, and hashed FIT/GPX/TCX sources created through the real writer. Run the updated status
+   query before and after applying the migration locally. Check zero errors and unchanged source
+   rows and completion marker; exercise verification and hole repair separately. Shared preview's
+   clean result alone does not prove this case.
+2. Before publishing a migration branch, confirm the GitHub integration will not auto-apply it
+   to a hosted database. After review, obtain separate approval for the preview migration. Check
+   the target and migration dry run. Capture read-only status, apply only the reviewed migration,
+   and repeat the query. Confirm `phase_2a_compatibility_installed` is now true.
+3. After preview passes, obtain separate production approval and repeat the same read-only
+   before/after checks. Confirm zero holes, live-source errors, capture errors, and rerun conflicts;
+   confirm the previously flagged hash-only rows are accepted and `completed_at` is unchanged.
+   Stop and investigate unexpected differences. Do not run any backfill RPC on completed targets.
+
+### PR C remains separately gated
 
 Record each environment's actual results in [migration history](supabase-migration-history.md):
 
