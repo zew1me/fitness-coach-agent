@@ -689,7 +689,7 @@ async def test_chat_attachments_presign_returns_proxy_intent_without_storage_url
 ) -> None:
     # Issue #98: the response carries only the reserved object key; the browser then
     # posts the bytes to /api/chat/attachments/upload. No R2-signed URL is exposed.
-    from botocore.client import BaseClient
+    from aiobotocore.client import AioBaseClient
 
     from backend.services.r2 import R2Service
 
@@ -698,7 +698,7 @@ async def test_chat_attachments_presign_returns_proxy_intent_without_storage_url
             raise AssertionError(f"presign must not call the R2 client ({name})")
 
     monkeypatch.setattr(
-        "api.index.r2_service", R2Service(client=cast(BaseClient, ForbiddenClient()))
+        "api.index.r2_service", R2Service(client=cast(AioBaseClient, ForbiddenClient()))
     )
     monkeypatch.setattr("backend.services.r2.settings.r2_access_key_id", "access-key")
     monkeypatch.setattr("backend.services.r2.settings.r2_secret_access_key", "secret-key")
@@ -1769,8 +1769,10 @@ async def test_chat_attachments_upload_success(auth_service_fixture, monkeypatch
 
     object_key = "users/athlete-1/chat-attachment/2024/01/01/file.png"
     public_url = "https://cdn.example.com/file.png"
+    upload_calls: list[dict[str, object]] = []
 
     async def mock_upload_file(**kwargs):
+        upload_calls.append(kwargs)
         return PresignUploadResponse(
             upload_url="",
             object_key=object_key,
@@ -1809,6 +1811,15 @@ async def test_chat_attachments_upload_success(auth_service_fixture, monkeypatch
     body = response.json()
     assert body["object_key"] == object_key
     assert body["public_url"] == public_url
+    # The proxy hands R2 the uploaded bytes, not the request's sync file handle (#554).
+    assert upload_calls == [
+        {
+            "user_id": "athlete-1",
+            "object_key": object_key,
+            "body": b"fake image data",
+            "content_type": "image/png",
+        }
+    ]
 
 
 @pytest.mark.parametrize(

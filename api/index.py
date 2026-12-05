@@ -205,6 +205,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     async with AsyncExitStack() as shutdown:
         shutdown.push_async_callback(auth_service.aclose)
         shutdown.push_async_callback(intervals_service.aclose)
+        shutdown.push_async_callback(r2_service.aclose)
         shutdown.push_async_callback(repo.aclose)
         yield
 
@@ -1071,7 +1072,7 @@ async def upload_chat_attachment(
     upload_result = await r2_service.upload_file(
         user_id=user_context.user_id,
         object_key=object_key,
-        file_stream=file.file,
+        body=await file.read(),
         content_type=file.content_type or "application/octet-stream",
     )
     logger.info(
@@ -2146,7 +2147,7 @@ async def _zip_image_entry(
         uploaded = await r2_service.upload_file(
             user_id=user_id,
             object_key=object_key,
-            file_stream=io.BytesIO(member_bytes),
+            body=member_bytes,
             content_type=content_type,
         )
     except Exception:  # best-effort per member; a failed upload must not abort the whole zip

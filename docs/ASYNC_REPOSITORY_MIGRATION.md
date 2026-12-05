@@ -55,10 +55,15 @@ check that a pending read or write lets another coroutine run, `test_load_inputs
 the real async query serializer over a mocked HTTP transport, and the opt-in DB suites
 (`bun run test:db`) exercise the real client against local Supabase.
 
+## Migrated outside the repository layer
+
+- `backend/services/r2.py` uses `aiobotocore` (#554): uploads, downloads and deletes are
+  awaited natively instead of holding a worker thread through `run_in_threadpool`. The
+  service builds one client per process (rebuilt only if a different event loop asks for
+  it) and the FastAPI lifespan closes it through `R2Service.aclose()`.
+
 ## Not async-migration targets
 
-- `backend/services/r2.py` already offloads boto3 operations and response-body reads
-  through `run_in_threadpool`; boto3 itself remains synchronous.
 - Screenshot vision uses `AsyncOpenAI`, and activity-text extraction uses async HTTP and
   async retries. Their CPU parsing is a separate performance concern, not repository I/O.
 - One-shot scripts and local synchronous CLI workflows need not become async for consistency.
