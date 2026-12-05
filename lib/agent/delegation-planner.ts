@@ -26,6 +26,9 @@ export async function planSpecialistDelegation(options: {
   athleteContext: AthleteContextBundle;
   tier: ModelTier;
   logger?: Logger;
+  // The turn's abort signal: a client disconnect, a lost lease or an eval
+  // deadline must cancel this model call rather than let it run to completion.
+  signal?: AbortSignal;
 }): Promise<DelegationPlan> {
   const planner = new Agent({
     name: "Lead coach delegation planner",
@@ -44,7 +47,10 @@ export async function planSpecialistDelegation(options: {
       formatDataBlock("athleteContext", options.athleteContext),
     ].join("\n"),
   });
-  const result = await run(planner, options.latestUserTurn, { maxTurns: 1 });
+  const result = await run(planner, options.latestUserTurn, {
+    maxTurns: 1,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
   recordStageUsage("delegation", result.state.usage, options.logger);
   if (!result.finalOutput)
     throw new Error("Delegation planner produced no output");

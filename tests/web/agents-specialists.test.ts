@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildContextSlices } from "../../lib/agent/context-slices";
 import { specialistReportWireSchema } from "../../lib/agent/orchestration-types";
 import { runSpecialists } from "../../lib/agent/specialists";
+import type { Logger } from "../../lib/logger";
 
 import { athleteContextFixture } from "./agent-fixtures";
 
@@ -558,5 +559,131 @@ describe("runSpecialists reporting and concurrency", () => {
       "recovery",
       "workout",
     ]);
+  });
+});
+
+describe("runSpecialists turn aborts", () => {
+  const tier = {
+    model: "gpt-5.6-luna",
+    effort: "medium" as const,
+    verbosity: "low" as const,
+  };
+
+  // Mirrors the SDK: a run given a signal settles only when that signal
+  // aborts, rejecting with whatever error the transport produced.
+  function hangUntilAborted(
+    seenSignals: Array<AbortSignal | undefined>,
+    makeError: () => Error,
+  ): (...args: unknown[]) => Promise<never> {
+    return (...args: unknown[]) => {
+      const options = args[2] as { signal?: AbortSignal } | undefined;
+      seenSignals.push(options?.signal);
+      return new Promise<never>((_resolve, reject) => {
+        options?.signal?.addEventListener("abort", () => reject(makeError()));
+      });
+    };
+  }
+
+  function runAbortableSpecialists(
+    signal: AbortSignal,
+    onRateLimit: ReturnType<typeof vi.fn>,
+    logger: Logger,
+  ): ReturnType<typeof runSpecialists> {
+    return runSpecialists({
+      messages: [
+        {
+          id: "message-1",
+          parts: [{ type: "text", text: "I am sore after today's workout." }],
+          role: "user",
+        },
+      ],
+      tier,
+      onRateLimit,
+      roles: ["recovery", "workout"],
+      slices: buildContextSlices(athleteContextFixture),
+      logger,
+      signal,
+    });
+  }
+
+  function fakeLogger(): Logger & { warn: ReturnType<typeof vi.fn> } {
+    return { debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() };
+  }
+
+  it("omits the signal from run options when the turn has none", async () => {
+    const seenOptions: unknown[] = [];
+    agentsMocks.run.mockImplementation((...args: unknown[]) => {
+      seenOptions.push(args[2]);
+      const agent = args[0] as { name: string };
+      return Promise.resolve({
+        state: { usage: undefined },
+        finalOutput: {
+          confidence: "high",
+          proposedUpdates: [],
+          risks: [],
+          role: agentsMocks.roleName(agent),
+          summary: `${agent.name} report`,
+        },
+      });
+    });
+
+    await runSpecialists({
+      messages: [],
+      tier,
+      roles: ["workout"],
+      slices: buildContextSlices(athleteContextFixture),
+    });
+
+    expect(seenOptions).toEqual([{ maxTurns: 1 }]);
+  });
+
+  it("cancels every specialist run and rejects instead of skipping them", async () => {
+    const Sentry = await import("@sentry/nextjs");
+    const controller = new AbortController();
+    const seenSignals: Array<AbortSignal | undefined> = [];
+    const abortError = new Error("The operation was aborted.");
+    agentsMocks.run.mockImplementation(
+      hangUntilAborted(seenSignals, () => abortError),
+    );
+    const onRateLimit = vi.fn();
+    const logger = fakeLogger();
+
+    const pending = runAbortableSpecialists(
+      controller.signal,
+      onRateLimit,
+      logger,
+    );
+    controller.abort();
+
+    await expect(pending).rejects.toBe(abortError);
+    expect(seenSignals).toEqual([controller.signal, controller.signal]);
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(Sentry.captureMessage).not.toHaveBeenCalled();
+    expect(onRateLimit).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it("treats a rate-limit-shaped failure on an aborted turn as the abort", async () => {
+    // The abort check runs before rate-limit classification, so a torn-down
+    // turn never feeds the circuit breaker's ledger or Sentry's 429 telemetry.
+    const Sentry = await import("@sentry/nextjs");
+    const controller = new AbortController();
+    const rateLimit = Object.assign(new Error("rate limit"), { status: 429 });
+    agentsMocks.run.mockImplementation(hangUntilAborted([], () => rateLimit));
+    const onRateLimit = vi.fn();
+    const logger = fakeLogger();
+
+    const pending = runAbortableSpecialists(
+      controller.signal,
+      onRateLimit,
+      logger,
+    );
+    controller.abort();
+
+    await expect(pending).rejects.toBe(rateLimit);
+    expect(onRateLimit).not.toHaveBeenCalled();
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(Sentry.captureMessage).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });

@@ -42,6 +42,10 @@ type RunSpecialistsOptions = {
   onRateLimit?: (tier: ModelTier, error: unknown) => void;
   timeZone?: string | undefined;
   logger?: Logger;
+  // The turn's abort signal. Passed to every specialist run so a torn-down
+  // turn stops spending model budget, and an abort rejects runSpecialists
+  // instead of being reported as a per-specialist failure.
+  signal?: AbortSignal | undefined;
 };
 
 function orderRoles(roles: InternalSpecialistRole[]): InternalSpecialistRole[] {
@@ -59,6 +63,7 @@ type RunSingleSpecialistOptions = {
   slices: ContextSlices;
   timeZone: string | undefined;
   logger: Logger;
+  signal: AbortSignal | undefined;
 };
 
 // One specialist's execution failure (timeout, no output, malformed report)
@@ -69,7 +74,10 @@ type RunSingleSpecialistOptions = {
 // per-specialist runtime failure, and should propagate rather than be
 // silently reclassified as "specialist skipped." Validation repair and the
 // dedicated rate-limit telemetry branch make these distinct failure paths
-// intentionally explicit in this one per-specialist boundary.
+// intentionally explicit in this one per-specialist boundary. An abort is not
+// a specialist failure: the whole turn is being torn down, so it propagates
+// (rejecting runSpecialists) without telemetry, rate-limit accounting or a
+// "skipping" log.
 // eslint-disable-next-line complexity
 async function runSingleSpecialist({
   delegation,
@@ -81,6 +89,7 @@ async function runSingleSpecialist({
   slices,
   timeZone,
   logger,
+  signal,
 }: RunSingleSpecialistOptions): Promise<SpecialistReport | null> {
   const agent = new Agent({
     name: `${role[0]?.toUpperCase()}${role.slice(1)} specialist`,
@@ -103,6 +112,7 @@ async function runSingleSpecialist({
   try {
     const result = await run(agent, toAgentInputItems(selectedMessages), {
       maxTurns: 1,
+      ...(signal ? { signal } : {}),
     });
     recordStageUsage("specialist", result.state.usage, logger);
 
@@ -139,6 +149,7 @@ async function runSingleSpecialist({
     }
     return report;
   } catch (error) {
+    if (signal?.aborted) throw error;
     if (isRateLimitError(error)) {
       captureRateLimit({ tier, outcome: "exhausted", error });
       onRateLimit?.(tier, error);
@@ -163,6 +174,7 @@ export async function runSpecialists({
   onRateLimit,
   timeZone,
   logger = defaultLogger,
+  signal,
 }: RunSpecialistsOptions): Promise<SpecialistReport[]> {
   const selectedMessages = messagesAreModelSelected
     ? messages
@@ -175,7 +187,8 @@ export async function runSpecialists({
   // order to match orderedRoles regardless of resolution timing, and
   // runSingleSpecialist already isolates per-role failures (returns null
   // instead of throwing), so one slow/failing specialist can't block or drop
-  // the others.
+  // the others. The exception is an abort: every run shares the signal, so
+  // all of them reject together and Promise.all propagates it.
   const results = await Promise.all(
     orderedRoles.map((role) => {
       const delegation = delegations?.find(
@@ -197,6 +210,7 @@ export async function runSpecialists({
         slices,
         timeZone,
         logger,
+        signal,
       });
     }),
   );

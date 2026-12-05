@@ -333,6 +333,13 @@ merely degraded:
 - **An aborted signal** — the caller cancelled, or renewal lost the lease
   mid-turn (`onLeaseLost`), so this turn no longer owns what it is writing.
 
+The same abort rule holds after setup. The delegation planner and every
+specialist run receive the turn's effective signal (`effectiveSignal`, the
+caller's signal combined with the lease abort), so an abort cancels their model
+calls. It also propagates out of `planDelegation` and `consultSpecialists` instead
+of degrading to a lead-only turn, which would replay durable history through the
+lead on a turn that no longer owns its session.
+
 Degrading costs this turn's items: they never reach `chat_model_states`, and in
 the `session` context strategy the model sees only the latest user turn plus
 athlete context. That is deliberate and **recoverable** — stored state is left

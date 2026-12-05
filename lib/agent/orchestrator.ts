@@ -719,8 +719,12 @@ async function planDelegation(
       athleteContext: turn.request.context,
       tier: specialistTier,
       logger: turn.request.logger,
+      signal: turn.lifecycle.effectiveSignal,
     });
   } catch (error) {
+    // An abort tears the turn down (client disconnect, lost lease, caller
+    // deadline); it is not a planner failure to degrade around.
+    if (turn.lifecycle.isTurnAborted()) throw error;
     if (isRateLimitError(error)) {
       turn.lifecycle.rateLimits.note(specialistTier, error);
       captureRateLimit({ tier: specialistTier, outcome: "exhausted", error });
@@ -756,8 +760,12 @@ async function consultSpecialists(
       slices: buildContextSlices(turn.request.context),
       timeZone: turn.request.timeZone,
       logger: turn.request.logger,
+      signal: turn.lifecycle.effectiveSignal,
     });
   } catch (error) {
+    // runSpecialists rejects on abort by design; propagate it rather than
+    // starting the lead on a turn that is being torn down.
+    if (turn.lifecycle.isTurnAborted()) throw error;
     Sentry.captureException(error, {
       tags: { subsystem: "specialists" },
     });
@@ -780,26 +788,28 @@ async function runCoachTurn(
   const { lifecycle, request, session } = turn;
   const { underlyingSession } = session;
   const specialistTier = resolveSpecialistTier(startingAdmission.tier);
-  const coachingMemory = underlyingSession
-    ? await underlyingSession.getCoachingMemory()
-    : [];
-  const delegationPlan = await planDelegation(
-    turn,
-    specialistTier,
-    coachingMemory,
-  );
-  const reports = await consultSpecialists(
-    turn,
-    specialistTier,
-    coachingMemory,
-    delegationPlan,
-  );
-  const durableFallbackBaseline = underlyingSession
-    ? await underlyingSession.getItems()
-    : undefined;
+  // Declared before the try so the finally flushes every 429 the planner or
+  // specialists noted, even when an abort rethrows out of them.
   const tavilyServer = createTavilyServer(request.tavilyMcpUrl);
 
   try {
+    const coachingMemory = underlyingSession
+      ? await underlyingSession.getCoachingMemory()
+      : [];
+    const delegationPlan = await planDelegation(
+      turn,
+      specialistTier,
+      coachingMemory,
+    );
+    const reports = await consultSpecialists(
+      turn,
+      specialistTier,
+      coachingMemory,
+      delegationPlan,
+    );
+    const durableFallbackBaseline = underlyingSession
+      ? await underlyingSession.getItems()
+      : undefined;
     const tavilyTools =
       tavilyServer === null
         ? []
