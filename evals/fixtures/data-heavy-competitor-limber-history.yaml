@@ -1,0 +1,23 @@
+# The base athlete plus the earlier exchange in which they described their own Limber 11
+# and the coach listed it back. Scenario replay-v1/limber-11-remember-and-recap then
+# asks the coach to remember "this".
+description: Data-Heavy Competitor with a prior chat about their own Limber 11 version.
+provenance: synthetic
+extends: data-heavy-competitor
+
+chat_history:
+  - role: user
+    at: "@todayT07:41"
+    text: >-
+      My limber 11 is a bit different. I do two foam rolls (IT band then adductors),
+      lacrosse ball on glutes, iron cross, roll-overs to V-sit, rocking frog, fire
+      hydrants, mountain climbers, piriformis stretch, the rear foot elevated hip flexor
+      stretch, and I save the Cossack squats for last.
+  - role: assistant
+    at: "@todayT07:42"
+    text: >-
+      Got it, here's your version in order: 1. Foam roll IT band 2. Foam roll adductors
+      3. Lacrosse-ball glutes 4. Bent-knee iron cross (10/side) 5. Roll-overs into
+      V-sits (10) 6. Rocking frog (10) 7. Fire hydrant circles (10/direction/side)
+      8. Mountain climbers (10/side) 9. Seated piriformis stretch (30s/side)
+      10. Rear-foot-elevated hip flexor stretch (30s/side) 11. Cossack squats (5/side).

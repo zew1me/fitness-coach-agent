@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import pytest
+from fitness_coach_eval_backend import server
+from fitness_coach_eval_backend.cli import app
+from fitness_coach_eval_backend.server import (
+    ServeOptions,
+    UnsafeTargetError,
+    is_loopback_url,
+    parse_instant,
+    require_local_target,
+)
+from typer.testing import CliRunner
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://127.0.0.1:54321", True),
+        ("http://localhost:54321", True),
+        ("http://[::1]:54321", True),
+        ("https://abc.supabase.co", False),
+        ("http://10.0.0.5:54321", False),
+        ("", False),
+        ("not a url", False),
+    ],
+)
+def test_is_loopback_url(url: str, expected: bool) -> None:
+    assert is_loopback_url(url) is expected
+
+
+def test_require_local_target_rejects_hosted_supabase() -> None:
+    with pytest.raises(UnsafeTargetError, match="local Supabase"):
+        require_local_target({"SUPABASE_URL": "https://abc.supabase.co"})
+
+
+def test_require_local_target_rejects_production_env() -> None:
+    with pytest.raises(UnsafeTargetError, match="production"):
+        require_local_target({"SUPABASE_URL": "http://127.0.0.1:54321", "APP_ENV": "production"})
+
+
+def test_require_local_target_accepts_local_stack() -> None:
+    require_local_target({"SUPABASE_URL": "http://127.0.0.1:54321", "APP_ENV": "development"})
+
+
+def test_parse_instant_defaults_naive_values_to_utc() -> None:
+    assert parse_instant("2026-11-20T09:00:00") == datetime(2026, 11, 20, 9, tzinfo=UTC)
+    assert parse_instant("2026-11-20T09:00:00+00:00").tzinfo is not None
+
+
+def test_serve_moves_clock_before_importing_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_run(app_ref: str, **kwargs: object) -> None:
+        seen["app"] = app_ref
+        seen["today"] = date.today()
+        seen.update(kwargs)
+
+    monkeypatch.setattr(server.uvicorn, "run", fake_run)
+    monkeypatch.setenv("SUPABASE_URL", "http://127.0.0.1:54321")
+    monkeypatch.setenv("APP_ENV", "development")
+
+    server.serve(
+        ServeOptions(
+            app_dir=Path("/repo"),
+            host="127.0.0.1",
+            port=8123,
+            now=datetime(2001, 2, 3, 9, tzinfo=UTC),
+        )
+    )
+
+    assert seen["app"] == "api.index:app"
+    assert seen["today"] == date(2001, 2, 3)
+    assert seen["port"] == 8123
+    assert seen["app_dir"] == "/repo"
+    # The clock is restored once the server returns.
+    assert date.today() != date(2001, 2, 3)
+
+
+def test_cli_refuses_hosted_supabase(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SUPABASE_URL", "https://abc.supabase.co")
+    result = CliRunner().invoke(app, ["serve", "--port", "8123"])
+    assert result.exit_code == 2
+    assert "local Supabase" in result.output
