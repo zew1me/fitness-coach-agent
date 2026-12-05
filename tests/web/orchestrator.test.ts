@@ -2363,4 +2363,19 @@ describe("streamCoachTurn aborts during delegation and specialists", () => {
       "coach: specialist run failed; continuing lead-only",
     );
   });
+
+  it("still flushes a specialist 429 to the breaker when the turn aborts", async () => {
+    const controller = new AbortController();
+    vi.mocked(runSpecialists).mockImplementationOnce((options) => {
+      options.onRateLimit?.(options.tier, rateLimitError());
+      controller.abort();
+      return Promise.reject(new Error("The operation was aborted."));
+    });
+
+    await runAbortableTurn(controller.signal);
+
+    expect(modelCircuitBreaker.snapshot("gpt-6-luna")).toMatchObject({
+      consecutiveFailures: 1,
+    });
+  });
 });

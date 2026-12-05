@@ -788,26 +788,28 @@ async function runCoachTurn(
   const { lifecycle, request, session } = turn;
   const { underlyingSession } = session;
   const specialistTier = resolveSpecialistTier(startingAdmission.tier);
-  const coachingMemory = underlyingSession
-    ? await underlyingSession.getCoachingMemory()
-    : [];
-  const delegationPlan = await planDelegation(
-    turn,
-    specialistTier,
-    coachingMemory,
-  );
-  const reports = await consultSpecialists(
-    turn,
-    specialistTier,
-    coachingMemory,
-    delegationPlan,
-  );
-  const durableFallbackBaseline = underlyingSession
-    ? await underlyingSession.getItems()
-    : undefined;
+  // Declared before the try so the finally flushes every 429 the planner or
+  // specialists noted, even when an abort rethrows out of them.
   const tavilyServer = createTavilyServer(request.tavilyMcpUrl);
 
   try {
+    const coachingMemory = underlyingSession
+      ? await underlyingSession.getCoachingMemory()
+      : [];
+    const delegationPlan = await planDelegation(
+      turn,
+      specialistTier,
+      coachingMemory,
+    );
+    const reports = await consultSpecialists(
+      turn,
+      specialistTier,
+      coachingMemory,
+      delegationPlan,
+    );
+    const durableFallbackBaseline = underlyingSession
+      ? await underlyingSession.getItems()
+      : undefined;
     const tavilyTools =
       tavilyServer === null
         ? []
