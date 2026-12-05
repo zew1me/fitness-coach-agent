@@ -29,6 +29,7 @@ bun run check    # lint + lint:css + lint:actions + typecheck + test + ast-grep:
 bun run cpd      # jscpd copy-paste detection over app/ components/ lib/ api/ backend/
 bun run knip     # unused files, exports and dependencies
 bun run react-doctor  # React Doctor: React correctness, a11y and security diagnostics
+bun run eval     # golden coach scenarios against local Supabase + real models (docs/evals.md)
 
 # Python backend and uv workspace tools
 uv run pytest                         # all Python and workspace-tool tests
@@ -38,6 +39,7 @@ uv run pytest tools/self-data-backup/tests/  # backup workspace tool
 uv run pytest tools/reachability-check/tests/  # reachability workspace tool
 uv run pytest tools/coach-cli/tests/  # coach CLI workspace tool (docs/coach-cli.md)
 uv run pytest tools/activity-sources-backfill/tests/  # backfill operator tool (docs/activity-sources-backfill.md)
+uv run pytest tools/eval-backend/tests/  # clock-shifted backend for evals (docs/evals.md)
 uv run pytest -k "test_name"         # single test
 uv run ruff check .                  # lint
 uv run ruff format .                 # format
@@ -402,6 +404,7 @@ See `.env.example`. Required:
 - Python test config: `conftest.py` for application fixtures; workspace tools should keep tool-specific fixtures local
 - RLS role matrix: `tests/python/test_rls_matrix_db.py` (`db` marker, so not in CI; run `bun run db:reset && bun run test:db`) asserts `anon`, two authenticated athletes and `service_role` against every public table. A new public table fails it until it is classified into one of the file's access classes, and it fails if a browser role gains a write privilege or policy outside `CLIENT_WRITABLE_TABLES`
 - UI tests: `tests/ui/` — Playwright. The auto-started dev server uses port 3000 in the primary checkout and a stable per-worktree port in a linked git worktree, so concurrent runs in different worktrees never share a server (a worktree never reuses an already-running server, so a rare port collision fails loudly); set `PLAYWRIGHT_PORT` to choose the port, or `BASE_URL` to target a deployed preview
+- Coach evals: `evals/` — golden scenarios that replay athlete conversations against the real model ladder, local Supabase only, graded by hard checks plus an LLM-judge rubric (`bun run eval`, nightly in `.github/workflows/evals.yml`). Not a PR gate; harness unit tests run in `bun run test`. A coach-behaviour change should run the affected scenarios. See [docs/evals.md](docs/evals.md)
 - Touch-device UI tests: name a spec `*.touch.spec.ts` to run it only in the `mobile-touch` Playwright project (iPhone-class emulation with `isMobile`/`hasTouch` on Chromium) instead of the desktop `chromium` project. Use `locator.tap()` for taps and CDP `Input.dispatchTouchEvent` for swipes; it covers the touch/viewport contract, not WebKit rendering
 
 ## Local hooks (lefthook)

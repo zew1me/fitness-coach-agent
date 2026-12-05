@@ -90,6 +90,9 @@ tsconfig.tsbuildinfo
 .vercel
 .worktrees/
 test-results/
+# Coach eval run results (bun run eval) and the private eval fixture store (#612).
+.evals/
+.evals-private/
 .dev/garage/data/*
 .dev/garage/meta/*
 preview
