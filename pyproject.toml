@@ -24,6 +24,7 @@ dependencies = [
 [dependency-groups]
 dev = [
   "fitness-coach-cli",
+  "fitness-coach-eval-backend",
   "fitness-coach-garmin-sidecar",
   "fitness-coach-reachability-check",
   "fitness-coach-self-data-backup",
@@ -37,6 +38,7 @@ dev = [
 
 [tool.uv.sources]
 fitness-coach-cli = { workspace = true }
+fitness-coach-eval-backend = { workspace = true }
 fitness-coach-garmin-sidecar = { workspace = true }
 fitness-coach-reachability-check = { workspace = true }
 fitness-coach-self-data-backup = { workspace = true }

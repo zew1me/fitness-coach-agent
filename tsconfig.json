@@ -27,6 +27,7 @@
   "include": [
     "app",
     "components",
+    "evals",
     "lib",
     "next-env.d.ts",
     "doctor.config.ts",

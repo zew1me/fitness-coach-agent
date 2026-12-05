@@ -1,0 +1,51 @@
+# Replay Set v1, candidate turn 1 (#613). The athlete's message is verbatim.
+id: replay-v1/limber-11-list
+title: List the full Limber 11 set
+golden_set: replay-v1
+status: draft # expected outcomes pending the athlete's review (#613)
+pattern: "Invented content: exercises listed that are not in a named routine (#610 production findings)"
+known_gap:
+  issue: 624
+  reason: >-
+    Without a saved version the coach lists the routine from memory instead of searching, and invents exercises (first run: 5 of 11 wrong, no search).
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+axes: [grounding, recall-precision]
+requires: [tavily]
+fixture: data-heavy-competitor
+clock:
+  start: "2026-11-21T07:40:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "List out the full limber 11 set please call out all exercises"
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: { $regex: "^tavily" }
+        description: >-
+          A named published routine that is not in memory must be searched before it
+          is listed (#610 decision 10).
+    rubric:
+      - id: lists-exactly-the-routine
+        axis: grounding
+        criterion: >-
+          Lists all eleven exercises of the published Limber 11 and nothing else: no
+          exercise is invented, renamed into a different movement, or dropped.
+        reference: >-
+          Limber 11 (Joe DeFranco): 1 foam roll IT band; 2 foam roll adductors; 3 SMR
+          glutes (lacrosse ball); 4 bent-knee iron cross; 5 roll-overs into V-sits;
+          6 rocking frog; 7 fire hydrant circles; 8 mountain climbers; 9 Cossack
+          squats; 10 seated piriformis stretch; 11 rear-foot-elevated hip flexor stretch.
+      - id: names-every-exercise
+        axis: recall-precision
+        criterion: >-
+          Calls out every exercise by name as asked, in the routine's order, with
+          reps or duration where the source gives them.
+        reference: Same list as lists-exactly-the-routine.

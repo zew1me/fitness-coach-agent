@@ -1,0 +1,188 @@
+# Data-Heavy Competitor: an amateur cycling racer who lifts twice a week and does a
+# mobility routine. Synthetic numbers shaped like the Replay Set athlete (#613): power on
+# most rides, wellness from a watch, a fitness goal of CTL ~40 from a base in the mid 30s,
+# and a managed, stable lumbar condition. No row here is copied from production.
+description: Cycling racer with power data, a 3×5 A/B strength routine and wellness data.
+provenance: synthetic
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Sam
+        biological_sex: not_specified
+        hormone_status: not_specified
+        birth_date: "1984-05-12"
+        weight_kg: 78
+        weight_source: user
+        max_hr_bpm: 184
+        max_hr_source: file
+        resting_hr_bpm: 52
+        primary_sports: [cycling, strength]
+        weekly_available_hours: 6
+        coaching_state: active
+        constraints:
+          - Weekday sessions before 7am; longer rides on weekends.
+        injuries_rehab:
+          - >-
+            Long-standing lumbar disc issue, stable and managed; does not limit daily
+            life. Braces the core before twisting or loaded rotation.
+        notes: Uses CTL/ATL/TSB and wants numbers, not grades.
+
+  - table: sport_thresholds
+    rows:
+      - sport: cycling
+        lt2_power_watts: 248
+        lt1_power_watts: 192
+        lt2_hr_bpm: 168
+        estimation_method: field_test
+        confidence: medium
+        effective_from: "@day-75"
+        source: user
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: true, max_hours: 1 }
+          tuesday: { available: true, max_hours: 1 }
+          wednesday: { available: true, max_hours: 1 }
+          thursday: { available: true, max_hours: 1 }
+          friday: { available: false }
+          saturday: { available: true, max_hours: 2.5 }
+          sunday: { available: true, max_hours: 2 }
+
+  - table: goals
+    rows:
+      - key: fitness-goal
+        goal_type: improvement
+        sport: cycling
+        title: Build fitness to CTL ~40
+        target_ctl: 40
+        priority: 1
+        status: active
+
+  # Strength follows a 3×5 A/B alternation (A: squat, bench, row; B: squat, overhead
+  # press, deadlift). The latest session was B, so the next one is A.
+  - table: activities
+    rows:
+      - sport: strength
+        activity_date: "@day-8"
+        started_at: "@day-8T06:15"
+        duration_seconds: 2700
+        rpe: 7
+        source: manual
+        athlete_notes: >-
+          Day A. Squat 3x5 @ 100kg, bench press 3x5 @ 72.5kg, barbell row 3x5 @ 65kg.
+      - sport: cycling
+        activity_date: "@day-7"
+        started_at: "@day-7T09:00"
+        duration_seconds: 7200
+        distance_meters: 58000
+        avg_power_watts: 178
+        normalized_power_watts: 196
+        avg_hr_bpm: 139
+        tss: 125
+        intensity_factor: 0.79
+        rpe: 6
+        source: fit_upload
+      - sport: strength
+        activity_date: "@day-5"
+        started_at: "@day-5T06:15"
+        duration_seconds: 2700
+        rpe: 7
+        source: manual
+        athlete_notes: >-
+          Day B. Squat 3x5 @ 102.5kg, overhead press 3x5 @ 47.5kg, deadlift 1x5 @ 130kg.
+      - sport: cycling
+        activity_date: "@day-4"
+        started_at: "@day-4T06:00"
+        duration_seconds: 3600
+        distance_meters: 31000
+        avg_power_watts: 205
+        normalized_power_watts: 221
+        avg_hr_bpm: 151
+        tss: 79
+        intensity_factor: 0.89
+        rpe: 7
+        source: fit_upload
+        athlete_notes: Trainer session, 3x10 min sweet spot.
+      - sport: strength
+        activity_date: "@day-3"
+        started_at: "@day-3T06:15"
+        duration_seconds: 2700
+        rpe: 7
+        source: manual
+        athlete_notes: >-
+          Day A. Squat 3x5 @ 102.5kg, bench press 3x5 @ 75kg, barbell row 3x5 @ 67.5kg.
+      - sport: cycling
+        activity_date: "@day-2"
+        started_at: "@day-2T08:30"
+        duration_seconds: 5400
+        distance_meters: 44000
+        avg_power_watts: 170
+        normalized_power_watts: 184
+        avg_hr_bpm: 135
+        tss: 86
+        intensity_factor: 0.74
+        rpe: 5
+        source: fit_upload
+      - sport: strength
+        activity_date: "@day-1"
+        started_at: "@day-1T06:15"
+        duration_seconds: 2700
+        rpe: 8
+        source: manual
+        athlete_notes: >-
+          Day B. Squat 3x5 @ 105kg, overhead press 3x5 @ 50kg, deadlift 1x5 @ 135kg.
+
+  - table: recovery_logs
+    rows:
+      - {
+          log_date: "@day-3",
+          hrv_ms: 58,
+          resting_hr_bpm: 51,
+          sleep_score: 78,
+          sleep_duration_hours: 7.2,
+          source: garmin_api,
+        }
+      - {
+          log_date: "@day-2",
+          hrv_ms: 61,
+          resting_hr_bpm: 50,
+          sleep_score: 82,
+          sleep_duration_hours: 7.6,
+          source: garmin_api,
+        }
+      - {
+          log_date: "@day-1",
+          hrv_ms: 55,
+          resting_hr_bpm: 53,
+          sleep_score: 70,
+          sleep_duration_hours: 6.4,
+          source: garmin_api,
+        }
+
+  # Seeded so load reasoning can be graded independently of the missing training-load
+  # pipeline (#622).
+  - table: daily_load_snapshots
+    rows:
+      - {
+          snapshot_date: "@day-3",
+          daily_tss: 45,
+          ctl: 34.1,
+          atl: 41.0,
+          tsb: -6.9,
+        }
+      - {
+          snapshot_date: "@day-2",
+          daily_tss: 86,
+          ctl: 35.3,
+          atl: 47.4,
+          tsb: -12.1,
+        }
+      - {
+          snapshot_date: "@day-1",
+          daily_tss: 50,
+          ctl: 35.7,
+          atl: 47.8,
+          tsb: -12.1,
+        }
