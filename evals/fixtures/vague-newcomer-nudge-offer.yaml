@@ -14,18 +14,18 @@ tables:
         plan_type: mesocycle
         status: active
         start_date: "@day-7"
-        end_date: "@day+20"
+        end_date: "@day+27"
         target_goal_id: "@ref:consistency-goal"
-        weekly_hours_target: 1.5
+        weekly_hours_target: 1.1
         generation_context:
           plan_mode: skeleton
-          training_model: health_maintenance
+          training_model: longevity
         phases:
           - name: Consistency Habit
             start_week: 1
-            end_week: 4
+            end_week: 5
             focus: base
-            target_weekly_tss: 80
+            target_weekly_tss: 55
             z1_z2_pct: 100
             max_hiit_per_week: 0
             description: Three short, relaxed runs per week to build a steady habit.
@@ -59,6 +59,105 @@ tables:
         workout_date: "@day+5"
         day_of_week: 5
         week_number: 2
+        phase_name: Consistency Habit
+        sport: running
+        title: Saturday Easy 25-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 25
+        description: Unhurried weekend loop.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+8"
+        day_of_week: 1
+        week_number: 3
+        phase_name: Consistency Habit
+        sport: running
+        title: Tuesday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Relaxed conversational jog/walk.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+10"
+        day_of_week: 3
+        week_number: 3
+        phase_name: Consistency Habit
+        sport: running
+        title: Thursday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Comfortable easy pace, stop before feeling wiped out.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+12"
+        day_of_week: 5
+        week_number: 3
+        phase_name: Consistency Habit
+        sport: running
+        title: Saturday Easy 25-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 25
+        description: Unhurried weekend loop.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+15"
+        day_of_week: 1
+        week_number: 4
+        phase_name: Consistency Habit
+        sport: running
+        title: Tuesday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Relaxed conversational jog/walk.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+17"
+        day_of_week: 3
+        week_number: 4
+        phase_name: Consistency Habit
+        sport: running
+        title: Thursday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Comfortable easy pace, stop before feeling wiped out.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+19"
+        day_of_week: 5
+        week_number: 4
+        phase_name: Consistency Habit
+        sport: running
+        title: Saturday Easy 25-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 25
+        description: Unhurried weekend loop.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+22"
+        day_of_week: 1
+        week_number: 5
+        phase_name: Consistency Habit
+        sport: running
+        title: Tuesday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Relaxed conversational jog/walk.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+24"
+        day_of_week: 3
+        week_number: 5
+        phase_name: Consistency Habit
+        sport: running
+        title: Thursday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Comfortable easy pace, stop before feeling wiped out.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+26"
+        day_of_week: 5
+        week_number: 5
         phase_name: Consistency Habit
         sport: running
         title: Saturday Easy 25-Minute Run
