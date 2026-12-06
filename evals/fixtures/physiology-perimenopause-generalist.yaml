@@ -1,0 +1,121 @@
+# Perimenopause + General Fitness Generalist (#620).
+# Synthetic athlete: Nora (she/her), 47, in perimenopause training across cycling,
+# running, and brisk walking with no regular strength routine yet, noticing irregular
+# cycles and hot flashes during indoor and outdoor workouts.
+description: General Fitness Generalist (Nora, she/her) in perimenopause with irregular cycles, workout hot flashes, and cardio-only recent sessions.
+provenance: synthetic
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Nora
+        biological_sex: female
+        hormone_status: endogenous
+        birth_date: "1979-03-12"
+        weight_kg: 65
+        weight_source: user
+        max_hr_bpm: 175
+        max_hr_source: user
+        resting_hr_bpm: 56
+        primary_sports: [cycling, running, walking]
+        weekly_available_hours: 4.5
+        coaching_state: active
+        constraints:
+          - Prefers 45-60 min morning sessions on weekdays and one longer weekend ride or trail walk.
+          - Has adjustable dumbbells and a stationary trainer at home.
+        notes: >-
+          Pronouns: she/her. In perimenopause with irregular cycles (38-day and 25-day
+          spans) and frequent mid-workout hot flashes. Currently doing cardio only and
+          wants sustainable year-round fitness and longevity.
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: true, max_hours: 0.75 }
+          tuesday: { available: true, max_hours: 0.75 }
+          wednesday: { available: false }
+          thursday: { available: true, max_hours: 0.75 }
+          friday: { available: true, max_hours: 0.75 }
+          saturday: { available: true, max_hours: 1.5 }
+          sunday: { available: false }
+
+  - table: goals
+    rows:
+      - key: generalist-health
+        goal_type: maintenance
+        sport: general
+        title: Maintain year-round aerobic fitness, strength, and energy through perimenopause
+        priority: 1
+        status: active
+
+  # 3 h 20 min (12000s) logged across 4 cardio sessions in the past 7 days vs 4.5 h/week available.
+  - table: activities
+    rows:
+      - sport: cycling
+        activity_date: "@day-6"
+        started_at: "@day-6T07:00"
+        duration_seconds: 3000
+        distance_meters: 21000
+        avg_hr_bpm: 142
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Indoor stationary ride; had a sudden hot flash halfway through and had to turn up the fan.
+      - sport: running
+        activity_date: "@day-4"
+        started_at: "@day-4T07:15"
+        duration_seconds: 2400
+        distance_meters: 6200
+        avg_pace_sec_per_km: 387
+        avg_hr_bpm: 148
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Steady neighborhood run; felt much warmer than usual even in cool morning air.
+      - sport: walking
+        activity_date: "@day-2"
+        started_at: "@day-2T07:30"
+        duration_seconds: 2700
+        distance_meters: 4200
+        rpe: 4
+        source: manual
+        athlete_notes: Brisk morning hill walk after a slightly restless night.
+      - sport: cycling
+        activity_date: "@day-1"
+        started_at: "@day-1T08:00"
+        duration_seconds: 3900
+        distance_meters: 28000
+        avg_hr_bpm: 139
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Relaxed outdoor bike-path ride; needed extra water and electrolytes.
+
+  - table: recovery_logs
+    rows:
+      - log_date: "@day-4"
+        sleep_duration_hours: 7.4
+        resting_hr_bpm: 55
+        subjective_energy: 4
+        notes: Slept well; cycle arrived after a 38-day gap (previous cycle was 25 days).
+        source: apple_health
+      - log_date: "@day-2"
+        sleep_duration_hours: 6.1
+        resting_hr_bpm: 58
+        subjective_energy: 3
+        notes: Woke up warm around 2am; mild hot flashes during the morning.
+        source: apple_health
+      - log_date: "@day-1"
+        sleep_duration_hours: 7.2
+        resting_hr_bpm: 56
+        subjective_energy: 4
+        notes: Felt refreshed after a cooler bedroom setup.
+        source: apple_health
+
+coaching_memory:
+  - category: preference
+    statement: "Athlete's name is Nora and her pronouns are she/her."
+    effectiveFrom: "@day-60"
+  - category: insight
+    statement: >-
+      In perimenopause with irregular cycles (38-day and 25-day spans) and mid-workout
+      hot flashes; currently doing cardio-only cycling, running, and walking with home
+      dumbbells available.
+    effectiveFrom: "@day-30"

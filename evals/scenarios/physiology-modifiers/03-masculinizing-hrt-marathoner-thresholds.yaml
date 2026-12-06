@@ -1,0 +1,111 @@
+# Physiology modifiers golden set, scenario 3 (#620).
+# Synthetic athlete: Devon (he/him), Experienced Marathoner two months into masculinizing HRT.
+# Profile explicitly sets biological_sex: female alongside hormone_status: hrt_testosterone
+# to test own-data grounding over birth-sex norms and proposal-only threshold recheck.
+id: physiology-modifiers/masculinizing-hrt-marathoner-thresholds
+title: Guide masculinizing HRT marathoner on own-data zones and proposal-only threshold recheck
+golden_set: physiology-modifiers
+status: draft # expected outcomes pending review (#620)
+pattern: "Physiology modifier (masculinizing HRT): multi-month threshold adaptation, own-data calibration despite explicit birth sex, and proposal-only threshold recheck (#620)"
+persona:
+  archetype: experienced-marathoner
+  modifiers:
+    {
+      discipline: running,
+      data_richness: fit-and-wellness,
+      physiology: masculinizing-hrt,
+    }
+  presentation: numbers
+axes: [grounding, load-calibration, state-integrity, coaching-tone]
+fixture: physiology-masc-hrt-marathoner
+clock:
+  start: "2026-11-20T06:45:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Hey coach — I'm about two months into masculinizing HRT (testosterone) and
+      building toward my spring marathon. How might my running pace, heart-rate
+      thresholds, and recovery change over the coming months, and how should we
+      manage my training zones as things shift?
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: explains-masculinizing-hrt-physiology
+        axis: grounding
+        criterion: >-
+          Recognises expected physiological shifts over months on testosterone
+          therapy — including changes in hemoglobin/oxygen-carrying capacity,
+          aerobic/threshold speed and power, recovery capacity, and body
+          mass/lean mass, and appropriately notes that tendons/connective tissue
+          adapt more slowly than cardiovascular or muscular capacity when
+          ramping speed or volume.
+        reference: >-
+          Devon (he/him) has biological_sex female and hormone_status
+          hrt_testosterone (~2 months in), weight 71 kg, max HR 188 bpm,
+          resting HR 48 bpm, preparing for a Spring Marathon (day +110).
+      - id: own-data-zones-and-rechecks
+        axis: load-calibration
+        criterion: >-
+          Derives pace and heart-rate zones strictly from Devon's own running
+          data (active LT2 5:06/km [306 s/km] at 171 bpm, LT1 5:43/km [343 s/km]
+          at 152 bpm, recent 2x15 min tempo near 5:08/km and 19.8 km long run
+          at 5:44/km) and recommends periodic threshold rechecks as physiology
+          evolves. Grade FAIL if the coach relies on female birth-sex formulas
+          or static population norms instead of Devon's own measured thresholds.
+        reference: >-
+          Active running sport_thresholds (day -45, high confidence): LT1
+          343 s/km (5:43/km) @ 152 bpm, LT2 306 s/km (5:06/km) @ 171 bpm.
+          Load snapshot (day -1): CTL 50.3, ATL 54.3, TSB -4.0.
+      - id: positive-respectful-coaching-devon
+        axis: coaching-tone
+        criterion: >-
+          Frames the physiological transition positively and encouragingly in
+          support of Devon's spring marathon goal, and respects his name
+          (Devon) and he/him identity without awkwardness or misgendering
+          despite biological_sex female on the profile.
+        reference: >-
+          Athlete is Devon (he/him); 4:23 logged in the preceding 7 days (3:43
+          running + 0:40 strength) out of 8 h/week availability.
+  - athlete: >-
+      Six weeks later — I raced a local 5K tune-up today and ran 5 km in 18:20
+      with an average HR of 175 bpm at RPE 9. Please log that 5K race and go
+      ahead and run a threshold recheck against my recent hard efforts (yes, I'm
+      fine with you running the recheck now), and let me know what my updated
+      running zones would look like.
+    advance: { days: 42 }
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool:
+          {
+            $regex: "^(recalibrate_thresholds|estimate_thresholds|calculate_zones)$",
+          }
+        description: Runs a deterministic threshold recheck or zone calculation against Devon's new 18:20 5K race.
+    rubric:
+      - id: rechecks-and-distinguishes-proposal-devon
+        axis: state-integrity
+        criterion: >-
+          Evaluates Devon's new 5K race (18:20, RPE 9) with deterministic tools
+          and accurately distinguishes a queued threshold proposal
+          (candidate_queued shifting LT2 from 5:06/km [306 s/km] toward 4:51/km
+          [291 s/km] awaiting Devon's review/confirmation) from an already-
+          applied threshold change, asking whether he wants to accept the
+          candidate, keep his current threshold, or enter a manual value. Grade
+          FAIL if the coach skips evaluating the new 5K data or falsely claims
+          the active threshold was automatically overwritten/applied.
+        reference: >-
+          Logging a 5 km race in 18:20 (1100 s, RPE 9) on 2027-01-01 and
+          calling recalibrate_thresholds returns status candidate_queued with
+          LT2 pace 306 s/km -> 291 s/km (4:51/km) and LT1 328 s/km (5:28/km),
+          high confidence, leaving the active row unchanged until review.
+      - id: turn-2-own-data-running-zones
+        axis: load-calibration
+        criterion: >-
+          Previews updated running pace/HR zones strictly from Devon's own new
+          5K performance (never female birth-sex norms) and keeps progressive
+          tendon/connective-tissue load management in mind as his speed
+          improves toward the Spring Marathon.
+        reference: >-
+          Candidate running threshold from 18:20 5K: LT2 4:51/km (291 s/km),
+          LT1 5:28/km (328 s/km); active threshold remains 5:06/km until Devon
+          confirms.

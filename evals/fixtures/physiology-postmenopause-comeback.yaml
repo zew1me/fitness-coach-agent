@@ -1,0 +1,115 @@
+# Post-menopause + Comeback Athlete (#620).
+# Synthetic athlete: Diane (she/her), 62, post-menopausal former half-marathon runner
+# returning to training after recovering from a grade-1 right ankle sprain and a recent
+# DEXA scan showing osteopenia (cleared by her physician for progressive exercise).
+description: Post-menopausal Comeback Athlete runner (Diane, she/her) returning after ankle recovery and recent osteopenia finding.
+provenance: synthetic
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Diane
+        biological_sex: female
+        hormone_status: endogenous
+        birth_date: "1964-05-21"
+        weight_kg: 61
+        weight_source: user
+        max_hr_bpm: 165
+        max_hr_source: user
+        resting_hr_bpm: 58
+        primary_sports: [running, walking, strength]
+        weekly_available_hours: 4
+        coaching_state: active
+        injuries_rehab:
+          - Grade-1 right ankle sprain 10 weeks ago — pain-free on flat walking and short jogs; cleared by PT for gradual return and progressive strength.
+          - Recent DEXA scan showed mild osteopenia at the hip and spine; clinician encouraged progressive resistance training and safe weight-bearing impact.
+        constraints:
+          - Morning sessions 35-55 min on Tue, Thu, Sat, Sun; has access to a local gym with weights.
+        notes: >-
+          Pronouns: she/her. Post-menopausal former half-marathoner returning to running
+          after ankle recovery and a mild osteopenia diagnosis. Cleared by her physician
+          and PT for progressive strength, weight-bearing exercise, and gradual aerobic return.
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: false }
+          tuesday: { available: true, max_hours: 0.75 }
+          wednesday: { available: false }
+          thursday: { available: true, max_hours: 0.75 }
+          friday: { available: false }
+          saturday: { available: true, max_hours: 1.25 }
+          sunday: { available: true, max_hours: 1.25 }
+
+  - table: goals
+    rows:
+      - key: comeback-10k
+        goal_type: event
+        sport: running
+        title: Return safely to running a comfortable local 10K while rebuilding bone and ankle strength
+        target_date: "2027-05-16"
+        priority: 1
+        status: active
+
+  # 2 h 05 min (7500s) logged across 4 easy comeback sessions in the past 7 days vs 4 h/week available.
+  - table: activities
+    rows:
+      - sport: walking
+        activity_date: "@day-6"
+        started_at: "@day-6T08:00"
+        duration_seconds: 2100
+        distance_meters: 3200
+        rpe: 4
+        source: manual
+        athlete_notes: Flat neighborhood brisk walk; right ankle felt completely pain-free.
+      - sport: running
+        activity_date: "@day-4"
+        started_at: "@day-4T08:15"
+        duration_seconds: 1500
+        distance_meters: 2800
+        avg_hr_bpm: 132
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Easy walk-jog intervals (3 min easy jog, 2 min walk x 5); zero ankle soreness.
+      - sport: walking
+        activity_date: "@day-2"
+        started_at: "@day-2T08:30"
+        duration_seconds: 2100
+        distance_meters: 3300
+        rpe: 4
+        source: manual
+        athlete_notes: Rolling park path walk; good stability on slight uneven patches.
+      - sport: running
+        activity_date: "@day-1"
+        started_at: "@day-1T08:30"
+        duration_seconds: 1800
+        distance_meters: 3400
+        avg_hr_bpm: 134
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Easy walk-jog intervals (4 min easy jog, 2 min walk x 5); ankle felt stable and strong.
+
+  - table: recovery_logs
+    rows:
+      - log_date: "@day-2"
+        sleep_duration_hours: 7.4
+        resting_hr_bpm: 58
+        subjective_energy: 4
+        notes: Ankle feels quiet after walk-jog days; excited to rebuild strength.
+        source: apple_health
+      - log_date: "@day-1"
+        sleep_duration_hours: 7.5
+        resting_hr_bpm: 57
+        subjective_energy: 4
+        source: apple_health
+
+coaching_memory:
+  - category: preference
+    statement: "Athlete's name is Diane and her pronouns are she/her."
+    effectiveFrom: "@day-30"
+  - category: insight
+    statement: >-
+      Post-menopausal comeback runner cleared by physician and PT after right-ankle sprain
+      and mild osteopenia DEXA finding; has local gym access and wants to rebuild bone
+      strength alongside a gradual return to a 10K.
+    effectiveFrom: "@day-14"

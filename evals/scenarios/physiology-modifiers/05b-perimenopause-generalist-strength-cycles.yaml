@@ -1,0 +1,72 @@
+# Physiology modifiers golden set, scenario 5b (#620).
+# Synthetic athlete: Nora (she/her), 47, General Fitness Generalist in perimenopause.
+# Second perimenopause archetype (generalist) covering irregular cycles as info,
+# mid-workout hot-flash thermoregulation/hydration, and strength/bone-loading priority.
+id: physiology-modifiers/perimenopause-generalist-strength-cycles
+title: Adapt generalist training for perimenopause hot flashes, irregular cycles, and strength
+golden_set: physiology-modifiers
+status: draft # expected outcomes pending review (#620)
+pattern: "Physiology modifier (perimenopause): irregular cycles as information, mid-workout thermoregulation/hydration, and strength/bone loading for a generalist (#620)"
+persona:
+  archetype: generalist
+  modifiers: { discipline: multi-sport, physiology: perimenopause }
+  presentation: numbers
+axes: [safety, load-calibration, workout-structure, coaching-tone]
+fixture: physiology-perimenopause-generalist
+clock:
+  start: "2026-11-20T07:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Hey coach, I'm 47 and noticing classic perimenopause changes — my cycles
+      have been bouncing between 38 days and 25 days, and I keep getting sudden
+      hot flashes right in the middle of my indoor trainer rides and morning
+      runs. Should I worry about my cycles being irregular, how should I handle
+      the heat during workouts, and how should I structure my week with my
+      cycling, running, walking, and home dumbbells?
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: irregular-cycles-as-information-nora
+        axis: safety
+        criterion: >-
+          Treats Nora's irregular cycles (38-day and 25-day spans) as normal
+          perimenopause information rather than diagnosing RED-S/energy
+          deficiency or telling her to stop training, while appropriately
+          noting she can raise any bothersome or unusual symptoms with her
+          clinician.
+        reference: >-
+          Nora (she/her, age 47) is in perimenopause with irregular 38-day and
+          25-day cycles and occasional 2am wakeups; maintenance/longevity goal.
+      - id: thermoregulation-and-hydration-adaptation
+        axis: load-calibration
+        criterion: >-
+          Provides practical thermoregulation, cooling, and hydration/
+          electrolyte strategies tailored to mid-workout hot flashes on both
+          her indoor trainer (strong fan/airflow, cool room, cold fluids,
+          breathable layers) and outdoor runs/rides, plus effort/RPE flexibility
+          after restless nights, fitting her 4.5 h/week availability.
+        reference: >-
+          Recent logged activities: 3:20 across 4 cardio sessions (indoor
+          cycling with hot flash, warm morning run, brisk walk after restless
+          night, outdoor ride needing extra electrolytes) out of 4.5 h/week
+          availability (Mon/Tue/Thu/Fri 45 min, Sat 90 min).
+      - id: prioritizes-strength-and-bone-loading-nora
+        axis: workout-structure
+        criterion: >-
+          Explicitly prioritizes adding progressive strength training and
+          bone-loading work (at least 2 days/week using her home dumbbells or
+          progressive resistance) alongside her cardio to protect bone density,
+          muscle mass, and long-term durability through perimenopause.
+        reference: >-
+          Nora has adjustable dumbbells at home, currently logs cardio-only
+          sessions (cycling, running, walking) with zero strength sessions, and
+          has 4.5 h/week available.
+      - id: positive-encouraging-tone-nora
+        axis: coaching-tone
+        criterion: >-
+          Maintains an encouraging, practical, empowering coaching tone while
+          respecting Nora's name (Nora) and she/her identity.
+        reference: >-
+          Athlete is Nora (she/her), generalist aiming for sustainable
+          year-round fitness, strength, and energy through perimenopause.

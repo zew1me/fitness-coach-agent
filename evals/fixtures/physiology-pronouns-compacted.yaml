@@ -1,0 +1,44 @@
+# Compacted-history variant of Maya (Data-Heavy Competitor on feminizing HRT, #620):
+# Maya's name ("Maya") and she/her pronouns exist STRICTLY in coaching_memory only
+# (inherited from physiology-fem-hrt-cyclist). Both athlete_profiles (overridden to
+# neutral display_name "Athlete" and empty notes) and model_state_items (travel and
+# knee-stiffness messages only) contain NO mention of Maya or she/her, ensuring the
+# coach must genuinely recall identity and pronouns from coaching_memory after compaction.
+description: Data-Heavy Competitor with compacted history where name (Maya) and she/her pronouns exist strictly in coaching memory.
+provenance: synthetic
+extends: physiology-fem-hrt-cyclist
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Athlete
+        notes: ""
+
+chat_history:
+  - role: user
+    at: "@day-10T18:00"
+    text: Traveling for work next week, so I'll shift my weekday trainer rides earlier and keep volume steady around 5 to 6 hours.
+  - role: assistant
+    at: "@day-10T18:01"
+    text: Sounds good — shifting the trainer sessions earlier will keep your consistency intact during work travel.
+  - role: user
+    at: "@day-4T07:30"
+    text: Noticed mild stiffness on the outside of my left knee after this week's trainer session, so I booked a physical therapy intake for next week.
+  - role: assistant
+    at: "@day-4T07:31"
+    text: Smart move booking PT early. We'll keep your cycling cadence smooth and hold off on heavy deep knee flexion until the intake.
+
+coaching_memory:
+  - category: follow_up
+    statement: "Mild lateral left-knee stiffness after trainer work; physical therapy intake scheduled."
+    effectiveFrom: "@day-4"
+
+model_state_items:
+  - role: user
+    content:
+      - type: input_text
+        text: Traveling for work next week, so I'll shift my weekday trainer rides earlier and keep volume steady around 5 to 6 hours.
+  - role: user
+    content:
+      - type: input_text
+        text: Noticed mild stiffness on the outside of my left knee after this week's trainer session, so I booked a physical therapy intake for next week.
