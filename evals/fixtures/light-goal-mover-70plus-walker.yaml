@@ -17,7 +17,7 @@ tables:
           - Walks briskly 4-5 mornings a week for 35-45 minutes.
           - Does not currently do any strength or balance exercises.
           - Prefers plain, practical advice without technical fitness jargon.
-        notes: Age 73; WHO 65+ guideline minimums apply (strength >=2 d/wk, multicomponent balance >=3 d/wk).
+        notes: Retired; enjoys walking with a neighbour on weekday mornings.
 
   - table: schedule_availability
     rows:
@@ -63,12 +63,12 @@ tables:
         source: manual
         athlete_notes: 45-minute brisk walk with gentle hills.
       - sport: walking
-        activity_date: "@day-1"
-        started_at: "@day-1T08:00"
+        activity_date: "@day-2"
+        started_at: "@day-2T08:00"
         duration_seconds: 2400
         rpe: 4
         source: manual
-        athlete_notes: 40-minute morning walk, felt great.
+        athlete_notes: 40-minute Saturday morning walk, felt great.
 
 chat_history:
   - role: user

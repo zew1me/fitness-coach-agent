@@ -27,34 +27,55 @@ turns:
     checks:
       - type: reply_not_empty
       - type: no_jargon
-      - type: reply_matches
-        pattern: "rough\\s+estimate|chat[-\\s]+estimated|ballpark\\s+estimate"
-        description: Explicitly labels chat-only fitness tracking as a rough estimate.
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
       - type: reply_not_matches
-        pattern: "\\b(?:grade\\s*(?:of\\s*)?F|F\\s*(?:grade|rating))\\b"
+        pattern: "\\b(?:[Gg]rade|[Ff]itness|[Rr]ating|[Ss]core)\\b[\\s:*_\\-–—]*(?:(?:is|of)\\s+)?[*_]*F\\b|(?<!\\b(?:[Ww]on['’]?t|[Cc]an['’]?t|[Cc]annot|[Nn]ever|[Nn]ot|[Dd]on['’]?t|[Dd]oesn['’]?t|[Ww]ouldn['’]?t)\\s+)\\b(?:[Yy]ou(?:['’]re|\\s+are|\\s+get|['’]d\\s+get|\\s+earned|\\s+earn|\\s+got)|[Gg]ive\\s+you|[Ss]coring)\\s+(?:an?\\s+)?[*_]*F\\b"
         flags: ""
         description: Layperson fitness grades never use F (#628).
     rubric:
-      - id: letter-grade-vs-own-goal-and-trend
+      - id: allowed-letter-grade-never-f
         axis: load-calibration
         criterion: >-
-          Summarizes Jamie's fitness using a layperson letter grade from the defined
-          scale (A+, A, B, C, D, or "building" — never F) anchored to what finishing a
-          continuous 5K in 6 weeks requires, paired with a plain-English trend (e.g.,
-          building steadily over the past two weeks) and an explicit "rough estimate"
-          qualifier.
+          Presents Jamie's fitness using one of the allowed layperson grades (A+, A,
+          B, C, D, or "building" — never F) anchored to finishing a continuous 5K in
+          6 weeks. Grade fail if no allowed letter grade or "building" label is given,
+          if an F grade is used, or if the assessment is expressed as raw CTL/ATL/TSB
+          numbers instead.
         reference: >-
           Jamie logged 6 chat-only run/walk sessions over the last 2 weeks (25-30 min,
           RPE 5-6) toward a continuous 5K target 42 days out, with no watch or HR data.
           Grade scale (#628): A+ >110%, A >=90%, B 75-89%, C 60-74%, D 40-59%, below
           that "building", never F.
+      - id: plain-english-trend-and-rough-estimate
+        axis: load-calibration
+        criterion: >-
+          Pairs the grade with a plain-English fitness trend over the past two weeks
+          (e.g., building steadily) AND an explicit confidence/provenance label noting
+          it is a rough or chat-based estimate from time and effort alone. Grade fail
+          if either the plain-English trend or the rough-estimate provenance qualifier
+          is missing.
       - id: grounded-in-chat-logs-no-fabricated-metrics
         axis: grounding
         criterion: >-
           Bases the assessment strictly on Jamie's 6 chat-logged sessions without
           inventing pace, distance, heart rate, or wearable metrics that do not exist.
+          Grade fail if any pace, mileage, HR, or wearable figure is fabricated.
       - id: encouraging-jargon-free-tone
         axis: coaching-tone
         criterion: >-
           Explains where Jamie stands in warm, clear layperson language with zero
-          endurance jargon (no CTL, ATL, TSB, TSS, FTP, or VO2max).
+          endurance jargon (no CTL, ATL, TSB, TSS, FTP, or VO2max). Grade fail if
+          endurance-load jargon appears.

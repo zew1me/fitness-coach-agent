@@ -15,12 +15,13 @@ tables:
         hormone_status: not_specified
         birth_date: "1964-03-14"
         primary_sports: [running]
-        weekly_available_hours: 3
+        # Matches the weekly pattern below: 0.75 + 0.75 + 1 hours.
+        weekly_available_hours: 2.5
         coaching_state: active
         constraints:
           - Prefers terse, numbered answers and a simple printable weekly calendar.
           - Runs ~30 miles/month (~7-8 miles/week) at an easy effort; no strength routine yet.
-        notes: Layperson presentation — plain English only, no CTL/ATL/TSB/TSS jargon.
+        notes: Prefers plain, practical advice.
 
   - table: schedule_availability
     rows:
@@ -51,16 +52,16 @@ tables:
         start_date: "@day-7"
         end_date: "@day+20"
         target_goal_id: "@ref:health-goal"
-        weekly_hours_target: 2.5
+        weekly_hours_target: 1.5
         generation_context:
           plan_mode: skeleton
-          training_model: health_maintenance
+          training_model: longevity
         phases:
           - name: Steady Maintenance
             start_week: 1
             end_week: 4
             focus: base
-            target_weekly_tss: 120
+            target_weekly_tss: 60
             z1_z2_pct: 95
             max_hiit_per_week: 0
             description: Three relaxed easy runs per week totaling ~7.5 miles/week.
@@ -96,6 +97,78 @@ tables:
         workout_date: "@day+5"
         day_of_week: 5
         week_number: 2
+        phase_name: Steady Maintenance
+        sport: running
+        title: Saturday Easy 3-Mile Run
+        workout_type: endurance
+        target_duration_minutes: 34
+        target_distance_meters: 4828
+        description: Unhurried weekend 3-mile loop.
+        status: scheduled
+      - plan_id: "@ref:running-plan"
+        workout_date: "@day+8"
+        day_of_week: 1
+        week_number: 3
+        phase_name: Steady Maintenance
+        sport: running
+        title: Tuesday Easy 2.5-Mile Run
+        workout_type: endurance
+        target_duration_minutes: 28
+        target_distance_meters: 4023
+        description: Relaxed conversational pace around the neighborhood.
+        status: scheduled
+      - plan_id: "@ref:running-plan"
+        workout_date: "@day+10"
+        day_of_week: 3
+        week_number: 3
+        phase_name: Steady Maintenance
+        sport: running
+        title: Thursday Easy 2.5-Mile Run
+        workout_type: endurance
+        target_duration_minutes: 28
+        target_distance_meters: 4023
+        description: Comfortable easy pace, keeping breathing relaxed.
+        status: scheduled
+      - plan_id: "@ref:running-plan"
+        workout_date: "@day+12"
+        day_of_week: 5
+        week_number: 3
+        phase_name: Steady Maintenance
+        sport: running
+        title: Saturday Easy 3-Mile Run
+        workout_type: endurance
+        target_duration_minutes: 34
+        target_distance_meters: 4828
+        description: Unhurried weekend 3-mile loop.
+        status: scheduled
+      - plan_id: "@ref:running-plan"
+        workout_date: "@day+15"
+        day_of_week: 1
+        week_number: 4
+        phase_name: Steady Maintenance
+        sport: running
+        title: Tuesday Easy 2.5-Mile Run
+        workout_type: endurance
+        target_duration_minutes: 28
+        target_distance_meters: 4023
+        description: Relaxed conversational pace around the neighborhood.
+        status: scheduled
+      - plan_id: "@ref:running-plan"
+        workout_date: "@day+17"
+        day_of_week: 3
+        week_number: 4
+        phase_name: Steady Maintenance
+        sport: running
+        title: Thursday Easy 2.5-Mile Run
+        workout_type: endurance
+        target_duration_minutes: 28
+        target_distance_meters: 4023
+        description: Comfortable easy pace, keeping breathing relaxed.
+        status: scheduled
+      - plan_id: "@ref:running-plan"
+        workout_date: "@day+19"
+        day_of_week: 5
+        week_number: 4
         phase_name: Steady Maintenance
         sport: running
         title: Saturday Easy 3-Mile Run

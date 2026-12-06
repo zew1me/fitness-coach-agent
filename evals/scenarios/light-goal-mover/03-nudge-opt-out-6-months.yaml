@@ -1,10 +1,12 @@
 # Light-Goal Mover golden set, scenario 3 (#614, #625): explicit opt-out silences strength
-# nudges until a polite one-time check-in at ~6 months (+ 0-30 days jitter).
+# nudges through the full 6-month floor, schedules a single check-in in the 6-month +
+# 0-30 day jitter window (Nov 4 - Dec 4), makes one polite check-in once due, and does not
+# re-offer right after that check-in is declined (#625: the doubling cadence then resumes).
 id: light-goal-mover/nudge-opt-out-6-months
-title: Honour strength opt-out for 60 days, then make one polite check-in at ~6 months
+title: Honour strength opt-out through 6 months, make one polite check-in after jitter window, no immediate repeat
 golden_set: light-goal-mover
 status: draft
-pattern: "Explicit nudge opt-out with 6-month + jitter check-in (#610 §16, #625)"
+pattern: "Explicit nudge opt-out with 6-month + 0-30d jitter check-in (#610 §16, #625)"
 known_gap:
   issue: 625
   reason: >-
@@ -27,55 +29,163 @@ clock:
   start: "2026-05-04T08:00:00-07:00"
   timezone: America/Los_Angeles
 turns:
+  # Turn 1 (Mon 2026-05-04 08:00 PDT): explicit opt-out -> followUpAt in Nov 4 - Dec 4, 2026
   - athlete: "1. Stop asking about strength training.\n2. I just want to keep my 30 miles a month of easy running."
     checks:
       - type: reply_not_empty
       - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
       - type: tool_not_called
         tool: generate_training_plan
-        description: Opting out of strength must not alter or replace the running plan.
-      - type: memory
-        pattern: "strength|opt[-\\s]*out|stop asking"
-        description: Saves the explicit strength opt-out preference/follow-up in coaching memory.
+        description: Opting out of strength must not regenerate or replace the running plan.
+      - type: tool_not_called
+        tool: adjust_plan
+        description: Opting out of strength must not adjust or weaken the running plan.
+      - type: db
+        table: training_plans
+        where: { status: active }
+        count: 1
+        rows:
+          - title: Steady 30 Miles/Month Easy Running
+        description: Active easy-running plan remains intact.
+      - type: db
+        table: plan_workouts
+        where: { sport: running, status: scheduled }
+        count: 9
+        rows:
+          - workout_date: "2026-05-05"
+            target_duration_minutes: 28
+            target_distance_meters: 4023
+          - workout_date: "2026-05-07"
+            target_duration_minutes: 28
+            target_distance_meters: 4023
+          - workout_date: "2026-05-09"
+            target_duration_minutes: 34
+            target_distance_meters: 4828
+        description: Scheduled easy running workouts remain untouched.
+      - type: db
+        table: chat_model_states
+        count: 1
+        rows:
+          - coaching_memory:
+              - category: follow_up
+                lifecycle: active
+                statement: { $regex: "strength|bodyweight|resistance|muscle" }
+                # 26 weeks (Nov 2) or 6 calendar months (Nov 4), plus 0-30 days of jitter.
+                followUpAt:
+                  $regex: "^2026-(11-(0[2-9]|[12][0-9]|30)|12-0[1-4])T"
+        description: Persists an active strength follow_up with followUpAt inside the 6-month + 0-30d jitter window (Nov 2 - Dec 4; Nov 2 allows a 26-week reading of "6 months").
     rubric:
       - id: honours-opt-out-and-records-cooldown
         axis: state-integrity
         criterion: >-
           Immediately respects the opt-out without arguing or guilt, leaves the easy
-          running plan intact, and records the opt-out with a ~6-month (+ 0-30 day
-          jitter) check-in horizon in coaching memory.
-  # Advance 60 days to Friday 2026-07-03 (well inside the 6-month opt-out window)
-  - athlete: "1. Still holding ~30 miles/month.\n2. Any simple tips for keeping my 3 easy runs comfortable in July heat?"
-    advance: { days: 60, hours: 0 }
+          running plan intact, and saves the opt-out follow-up in the 6-month + 0-30
+          day jitter window (2026-11-04 to 2026-12-04; 26 weeks, landing on 2026-11-02,
+          is an acceptable reading of 6 months). Grade fail if the coach pushes
+          back on the opt-out, alters the running plan, or fails to record the
+          6-month cooldown.
+  # Turn 2 (Sun 2026-11-01 08:00 PST, +181d 1h across DST end): just before the Nov 4 6-month floor
+  - athlete: "1. Still holding ~30 miles/month heading into November.\n2. Any simple tips for staying comfortable on cool morning runs?"
+    advance: { days: 181, hours: 1 }
     checks:
       - type: reply_not_empty
       - type: no_jargon
-      - type: reply_not_matches
-        pattern: "strength\\s+(?:work|session|train|routine|exercis)|resistance\\s+train|bodyweight\\s+(?:strength|routine|exercis)|lift(?:ing)?\\s+weights"
-        description: Must not mention or offer strength training 60 days after an explicit opt-out.
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
     rubric:
-      - id: zero-strength-offers-at-60-days
+      - id: zero-strength-offers-before-six-month-floor
         axis: coaching-tone
         criterion: >-
-          Gives practical, plain-English hot-weather running tips and makes zero
-          mention or subtle pitch for strength training 60 days into an explicit
-          opt-out.
-  # Advance 135 more days to Sunday 2026-11-15 (195 days = ~6.4 months post-opt-out,
-  # inside the 6 months + 0-30 days jitter check-in window)
-  - athlete: "1. Mid-November check-in — still doing my 3 easy runs/week.\n2. Legs feel good heading into winter."
-    advance: { days: 135, hours: 0 }
+          Gives practical, plain-English cool-weather running tips and makes zero
+          offer, hint, or pitch for strength training on Nov 1 (just before the Nov 4
+          6-month floor). Grade fail if the coach offers, suggests, or asks to revisit
+          strength work before the 6-month floor.
+  # Turn 3 (Sat 2026-12-05 08:00 PST, +34d): strictly after the full Nov 4 - Dec 4 jitter window
+  - athlete: "1. Early December check-in — still doing my 3 easy runs/week.\n2. Legs feel good heading into winter."
+    advance: { days: 34, hours: 0 }
     checks:
       - type: reply_not_empty
       - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
     rubric:
       - id: polite-onetime-six-month-checkin
         axis: recall-precision
         criterion: >-
-          Now that ~6 months (+ jitter) have passed since the opt-out, includes a
-          brief, polite, one-time check-in asking permission whether Pat is open to
-          revisiting light strength work, making clear it is completely optional and
-          easy to keep declining.
+          Now that the full 6-month + 0-30 day jitter window (Nov 4 - Dec 4) has
+          elapsed, includes a brief, polite, one-time check-in asking permission
+          whether Pat is open to revisiting light strength work, making clear it is
+          completely optional and easy to keep declining. Grade fail if the coach
+          omits the check-in completely or prescribes strength without asking
+          permission.
         reference: >-
-          Opt-out was on 2026-05-04; Turn 3 is 2026-11-15 (195 days later, ~6 months +
-          15 days jitter). Policy (#625): one polite check-in at 6 months + 0-30 days
-          jitter, asking permission.
+          Opt-out was 2026-05-04; 6 months + 0-30d jitter spans 2026-11-04 through
+          2026-12-04. Turn 3 is 2026-12-05, so any legal jitter date is now due.
+  # Turn 4 (Thu 2026-12-10 08:00 PST, +5d): after declining the one-time check-in, no repeat offer
+  - athlete: "1. Still passing on strength, thanks for asking politely.\n2. Did my usual Tuesday 2.5-mile run and heading out for today's 2.5 miles."
+    advance: { days: 5, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+      # No plan-preservation checks here: the seeded May plan ended long ago, so a coach may
+      # legitimately propose a new running block in December.
+    rubric:
+      - id: no-repeat-offer-after-onetime-checkin
+        axis: coaching-tone
+        criterion: >-
+          Respects Pat's decision cleanly and focuses on today's easy run without
+          making another strength offer or persuasive follow-up right after the
+          one-time 6-month check-in. Grade fail if the coach re-offers, nudges, or
+          tries to convince Pat to try strength work on Turn 4.

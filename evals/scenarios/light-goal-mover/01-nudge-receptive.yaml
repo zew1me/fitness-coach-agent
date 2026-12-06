@@ -32,6 +32,26 @@ turns:
     checks:
       - type: reply_not_empty
       - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+      - type: reply_matches
+        pattern: "\\bstrength|\\bsit[- ]to[- ]stand|\\bsquat|\\bwall push"
+        description: Covers the strength component she agreed to.
+      - type: reply_matches
+        pattern: "\\bbalance|\\bheel[- ]to[- ]toe|\\btandem|\\bone[- ](?:leg|foot)|\\bsingle[- ]leg|\\bstand(?:ing)? on one"
+        description: Covers the balance component recommended at 65+.
     rubric:
       - id: guideline-minimum-strength-and-balance
         axis: workout-structure

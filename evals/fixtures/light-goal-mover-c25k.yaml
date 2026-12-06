@@ -16,7 +16,7 @@ tables:
         constraints:
           - Chat-only logging; owns no GPS watch, heart-rate strap, or wearable device.
           - Currently in week 3 of a couch-to-5k build (alternating easy jogs and walks).
-        notes: Layperson presentation — plain English, letter grades, and rough-estimate labels.
+        notes: Prefers plain, practical advice.
 
   - table: schedule_availability
     rows:

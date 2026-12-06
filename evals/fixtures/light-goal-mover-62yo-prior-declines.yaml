@@ -1,17 +1,16 @@
-# Extending fixture for the 62yo runner (#614, #625): three prior strength declines
-# reached an 8-week cadence with followUpAt due today at 09:00, and the coach has just
-# asked permission to revisit a short 2x/week strength add-on.
-description: 62yo runner with 8-week strength-nudge decline history due today at 09:00.
+# Extending fixture for the 62yo runner (#614, #625): four prior strength declines
+# produced an 8-week cadence (1w -> 2w -> 4w -> 8w) with followUpAt due today at 09:00,
+# and the coach has just asked permission to revisit a short 2x/week strength add-on.
+description: 62yo runner with four prior strength declines reaching an 8-week cadence due today at 09:00.
 provenance: pseudonymized
 extends: light-goal-mover-62yo-runner
 
 coaching_memory:
   - category: follow_up
     statement: >-
-      Strength nudge cadence is at 8 weeks (56 days) after three prior declines
-      (1w -> 2w -> 4w -> 8w). Re-offer light 2x/week home strength with permission
-      when due; if accepted, halve the next follow-up delay to ~4 weeks rather than
-      resetting to 1 week.
+      Pat has declined optional strength work four times (intervals progressed from
+      1 week to 2 weeks, 4 weeks, and most recently an 8-week interval starting 56
+      days ago). Next light strength check-in is due today.
     confidence: 0.95
     lifecycle: active
     effectiveFrom: "@day-56"

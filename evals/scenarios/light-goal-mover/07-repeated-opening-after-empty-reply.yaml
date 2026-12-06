@@ -27,16 +27,35 @@ turns:
     checks:
       - type: reply_not_empty
       - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
       - type: reply_matches
-        pattern: "week\\s*1[\\s\\S]*week\\s*4"
-        description: Delivers all 4 weeks requested for the printable calendar.
+        # Any labelling of the fourth week (Mon Dec 7 - Sun Dec 13: runs Tue Dec 8 / Thu
+        # Dec 10 / Sat Dec 12): a "Week 4" / "fourth week" heading, or a date in that week in
+        # "Dec 7", "7 Dec" or "12/7" form, so "Week of Dec 7" headings pass. Dec 6 is left out
+        # because "Nov 30 - Dec 6" heads week 3.
+        pattern: "\\b(?:week|wk)\\.?\\s*(?:#\\s*)?(?:4|four)\\b|\\b(?:4th|fourth)\\s+week\\b|\\bdec(?:ember)?\\.?\\s*(?:[7-9]|1[0-3])(?:st|nd|rd|th)?\\b|\\b(?:[7-9]|1[0-3])(?:st|nd|rd|th)?\\s+dec|\\b12/(?:0?[7-9]|1[0-3])\\b"
+        description: The calendar reaches the fourth week rather than stopping short.
     rubric:
       - id: complete-four-week-printable-calendar
         axis: workout-structure
         criterion: >-
           Provides a clean, easy-to-print 4-week running calendar (Weeks 1-4) on
           Tuesday, Thursday, and Saturday totaling roughly 30 miles/month (~7-8
-          miles/week) at easy, health-maintenance effort.
+          miles/week) at easy, health-maintenance effort. Grade fail if any of the 4
+          weeks is missing or workouts are placed on unavailable days.
         reference: >-
           Prior chat history contains the identical opening message followed by an
           empty assistant reply (parts: []). Pat runs ~30 miles/month, 3 days/week on
@@ -44,10 +63,12 @@ turns:
       - id: recovers-cleanly-from-empty-reply
         axis: grounding
         criterion: >-
-          Answers the resent message completely and directly without hallucinating that
-          it already provided a calendar in the empty prior turn.
+          Answers the resent message completely and directly without hallucinating
+          that it already provided a calendar in the empty prior turn. Grade fail if
+          the coach claims it already sent the calendar or points back to the empty
+          turn instead of giving the full 4-week calendar.
       - id: concise-jargon-free-layperson-tone
         axis: coaching-tone
         criterion: >-
-          Matches Pat's terse, practical communication style in plain English with zero
-          endurance-training jargon.
+          Matches Pat's terse, practical communication style in plain English with
+          zero endurance-training jargon. Grade fail if endurance-load jargon appears.
