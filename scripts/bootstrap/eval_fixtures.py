@@ -70,17 +70,30 @@ def env_updates(account_id: str, track: str, state: dict) -> dict[str, str]:
     return updates
 
 
+def _assigned_key(line: str) -> str | None:
+    """The variable a dotenv line assigns, or None for comments, blanks and other lines."""
+    stripped = line.strip()
+    if stripped.startswith("#") or "=" not in stripped:
+        return None
+    key = stripped.split("=", 1)[0].strip()
+    return key.removeprefix("export ").strip()
+
+
 def write_env_file(path: Path, updates: dict[str, str]) -> None:
-    """Merge `updates` into a dotenv file, keeping unrelated lines, with mode 0600."""
+    """Merge `updates` into a dotenv file, keeping unrelated lines, with mode 0600.
+
+    Every existing assignment of an updated key is replaced by one line at the position of
+    the first, because the reader takes the last assignment of a repeated key.
+    """
     lines = path.read_text().splitlines() if path.exists() else []
     remaining = dict(updates)
     merged = []
     for line in lines:
-        key = line.split("=", 1)[0].strip() if "=" in line and not line.startswith("#") else None
-        if key in remaining:
-            merged.append(f"{key}={remaining.pop(key)}")
-        else:
+        key = _assigned_key(line)
+        if key not in updates:
             merged.append(line)
+        elif key in remaining:
+            merged.append(f"{key}={remaining.pop(key)}")
     merged.extend(f"{key}={value}" for key, value in remaining.items())
     path.write_text("\n".join(merged) + "\n")
     path.chmod(0o600)

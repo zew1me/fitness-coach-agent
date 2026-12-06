@@ -338,6 +338,19 @@ def test_write_env_file_merges_keeps_other_lines_and_restricts_permissions(tmp_p
     assert path.stat().st_mode & 0o777 == stat.S_IRUSR | stat.S_IWUSR
 
 
+def test_write_env_file_replaces_every_assignment_of_an_updated_key(tmp_path) -> None:
+    # parseEnv (what the fixture CLI uses) takes the LAST assignment, so a stale later
+    # duplicate would silently keep revoked credentials alive.
+    path = tmp_path / ".env.evals-private"
+    path.write_text(
+        "KEEP=1\nA=old1\nexport A=old2\n  A = old3\nB=keep\nA=old4\n# A=comment stays\n"
+    )
+
+    eval_fixtures.write_env_file(path, {"A": "new"})
+
+    assert path.read_text().splitlines() == ["KEEP=1", "A=new", "B=keep", "# A=comment stays"]
+
+
 def test_load_cloudflare_settings_prefers_the_file_and_requires_both_values(
     monkeypatch, tmp_path
 ) -> None:
