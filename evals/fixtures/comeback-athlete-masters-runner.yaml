@@ -1,0 +1,345 @@
+# Comeback Athlete — Masters Runner variant (#615).
+# Masters runner (age 54) with a known stable chronic low-back condition plus an active
+# running + strength plan. Fixed Nov-Dec 2026 dates keep workout_date and day_of_week
+# consistent across scenarios 02 (Mon 2026-11-16) and 03 (Wed 2026-11-18).
+description: Masters runner with a known stable chronic low-back condition and an active running plan.
+provenance: synthetic
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Martin
+        biological_sex: male
+        hormone_status: endogenous
+        birth_date: "1972-03-22"
+        weight_kg: 74
+        weight_source: user
+        resting_hr_bpm: 52
+        max_hr_bpm: 172
+        max_hr_source: file
+        primary_sports: [running, strength]
+        weekly_available_hours: 6
+        coaching_state: active
+        constraints:
+          - Tracks running pace, HR zones, and CTL/ATL/TSB.
+          - >-
+            Always performs a 10-minute walking + McGill Big 3 warm-up before running and
+            avoids heavy barbell deadlifts to keep his lower back comfortable.
+        injuries_rehab:
+          - >-
+            Known stable chronic non-specific low-back stiffness (present for 6+ years):
+            mild morning tightness that reliably warms up within 10 minutes of easy
+            movement and McGill Big 3; does not worsen with running and needs no load cut
+            when at baseline.
+        notes: >-
+          Masters runner (54) with a stable chronic low-back baseline, building steadily
+          toward a spring half marathon.
+
+  - table: sport_thresholds
+    rows:
+      - sport: running
+        lt2_pace_sec_per_km: 280
+        lt1_pace_sec_per_km: 325
+        lt2_hr_bpm: 158
+        lt1_hr_bpm: 140
+        estimation_method: field_test
+        confidence: high
+        effective_from: "@day-45"
+        source: file
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: true, max_hours: 1 }
+          tuesday: { available: true, max_hours: 1 }
+          wednesday: { available: true, max_hours: 1 }
+          thursday: { available: true, max_hours: 1 }
+          friday: { available: true, max_hours: 0.75 }
+          saturday: { available: true, max_hours: 1 }
+          sunday: { available: true, max_hours: 1.5 }
+
+  - table: goals
+    rows:
+      - key: half-marathon-goal
+        goal_type: event
+        sport: running
+        title: Spring Half Marathon
+        description: Run a strong, healthy spring half marathon.
+        target_date: "2027-03-14"
+        target_ctl: 48
+        priority: 1
+        status: active
+
+  - table: training_plans
+    rows:
+      - key: active-plan
+        title: Masters Half Marathon Base Build
+        plan_type: mesocycle
+        status: active
+        start_date: "2026-11-09"
+        end_date: "2026-12-06"
+        target_goal_id: "@ref:half-marathon-goal"
+        weekly_tss_target: 330
+        weekly_hours_target: 5.5
+        generation_context:
+          plan_mode: skeleton
+          training_model: performance
+        phases:
+          - name: Base
+            start_week: 1
+            end_week: 3
+            focus: base
+            target_weekly_tss: 330
+            z1_z2_pct: 80
+            max_hiit_per_week: 2
+            description: Aerobic running volume with strides, threshold cruise work, and upper/core strength.
+            nutrition_focus: ""
+          - name: Recovery
+            start_week: 4
+            end_week: 4
+            focus: recovery
+            target_weekly_tss: 220
+            z1_z2_pct: 90
+            max_hiit_per_week: 0
+            description: Active recovery. Reduced running volume and intensity.
+            nutrition_focus: ""
+
+  - table: plan_workouts
+    rows:
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-16"
+        day_of_week: 0
+        week_number: 2
+        phase_name: Base
+        sport: strength
+        title: Upper Body + Core Stability Strength
+        workout_type: strength
+        target_duration_minutes: 40
+        target_tss: 25
+        description: >-
+          McGill Big 3 warm-up, push-ups, dumbbell rows, overhead press, and side planks
+          (no heavy barbell deadlifts).
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-17"
+        day_of_week: 1
+        week_number: 2
+        phase_name: Base
+        sport: running
+        title: Easy Aerobic Run + 6x15s Hill Strides
+        workout_type: hill_repeats
+        target_duration_minutes: 50
+        target_tss: 55
+        description: >-
+          40 min easy Z2 aerobic run followed by 6x15s uphill strides with full walk-down
+          recovery.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-18"
+        day_of_week: 2
+        week_number: 2
+        phase_name: Base
+        sport: running
+        title: Easy Recovery Run
+        workout_type: recovery
+        target_duration_minutes: 35
+        target_tss: 32
+        description: Flat easy Z1-Z2 recovery jog.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-19"
+        day_of_week: 3
+        week_number: 2
+        phase_name: Base
+        sport: running
+        title: Threshold Cruise Intervals + Hill Strides
+        workout_type: threshold
+        target_duration_minutes: 55
+        target_tss: 68
+        description: >-
+          15 min warm-up, 3x8 min at LT2 pace (4:40/km) with 2 min easy jog, 4x15s hill
+          strides, 10 min cool-down.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-20"
+        day_of_week: 4
+        week_number: 2
+        phase_name: Base
+        sport: strength
+        title: Upper Body Strength + Hip Mobility
+        workout_type: strength
+        target_duration_minutes: 40
+        target_tss: 25
+        description: Dumbbell bench press, pull-ups/lat pulldowns, shoulder work, and hip mobility.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-21"
+        day_of_week: 5
+        week_number: 2
+        phase_name: Base
+        sport: running
+        title: Easy Aerobic Run
+        workout_type: endurance
+        target_duration_minutes: 45
+        target_tss: 45
+        description: Steady flat Z2 aerobic run.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-22"
+        day_of_week: 6
+        week_number: 2
+        phase_name: Base
+        sport: running
+        title: Sunday Long Easy Run
+        workout_type: long_run
+        target_duration_minutes: 80
+        target_tss: 80
+        description: Steady Z2 long run on flat-to-rolling paths.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-24"
+        day_of_week: 1
+        week_number: 3
+        phase_name: Base
+        sport: running
+        title: Easy Aerobic Run + Hill Strides
+        workout_type: hill_repeats
+        target_duration_minutes: 50
+        target_tss: 55
+        description: 40 min easy Z2 run plus 6x15s uphill strides.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-26"
+        day_of_week: 3
+        week_number: 3
+        phase_name: Base
+        sport: running
+        title: Tempo Run
+        workout_type: tempo
+        target_duration_minutes: 55
+        target_tss: 65
+        description: 15 min warm-up, 25 min steady tempo, 15 min cool-down.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-28"
+        day_of_week: 5
+        week_number: 3
+        phase_name: Base
+        sport: running
+        title: Easy Aerobic Run
+        workout_type: endurance
+        target_duration_minutes: 45
+        target_tss: 45
+        description: Steady flat Z2 aerobic run.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-29"
+        day_of_week: 6
+        week_number: 3
+        phase_name: Base
+        sport: running
+        title: Sunday Long Easy Run
+        workout_type: long_run
+        target_duration_minutes: 85
+        target_tss: 85
+        description: Steady Z2 long run, week 3.
+        status: scheduled
+
+  # Week 1 completed sessions (prior to both Mon Nov 16 and Wed Nov 18 scenario clocks).
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "2026-11-10"
+        started_at: "2026-11-10T15:00:00Z"
+        duration_seconds: 2700
+        distance_meters: 8100
+        avg_hr_bpm: 138
+        avg_pace_sec_per_km: 333
+        tss: 45
+        intensity_factor: 0.78
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Easy Tuesday aerobic run after McGill Big 3 warm-up; felt smooth.
+      - sport: running
+        activity_date: "2026-11-12"
+        started_at: "2026-11-12T15:00:00Z"
+        duration_seconds: 3300
+        distance_meters: 10500
+        avg_hr_bpm: 152
+        avg_pace_sec_per_km: 314
+        tss: 66
+        intensity_factor: 0.87
+        rpe: 7
+        source: fit_upload
+        athlete_notes: 3x8 min threshold cruise intervals on flat loop, controlled effort.
+      - sport: strength
+        activity_date: "2026-11-13"
+        started_at: "2026-11-13T15:30:00Z"
+        duration_seconds: 2400
+        tss: 25
+        rpe: 6
+        source: manual
+        athlete_notes: Upper body strength + McGill Big 3 + hip mobility.
+      - sport: running
+        activity_date: "2026-11-15"
+        started_at: "2026-11-15T16:00:00Z"
+        duration_seconds: 4800
+        distance_meters: 14400
+        avg_hr_bpm: 140
+        avg_pace_sec_per_km: 333
+        tss: 78
+        intensity_factor: 0.79
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Sunday long easy run, steady aerobic pace, legs felt good.
+
+  - table: recovery_logs
+    rows:
+      - {
+          log_date: "@day-3",
+          hrv_ms: 54,
+          resting_hr_bpm: 52,
+          sleep_score: 80,
+          sleep_duration_hours: 7.4,
+          source: garmin_api,
+        }
+      - {
+          log_date: "@day-2",
+          hrv_ms: 56,
+          resting_hr_bpm: 51,
+          sleep_score: 83,
+          sleep_duration_hours: 7.6,
+          source: garmin_api,
+        }
+      - {
+          log_date: "@day-1",
+          hrv_ms: 55,
+          resting_hr_bpm: 52,
+          sleep_score: 81,
+          sleep_duration_hours: 7.5,
+          source: garmin_api,
+        }
+
+  - table: daily_load_snapshots
+    rows:
+      - {
+          snapshot_date: "@day-3",
+          daily_tss: 25,
+          ctl: 41.2,
+          atl: 43.0,
+          tsb: -1.8,
+        }
+      - {
+          snapshot_date: "@day-2",
+          daily_tss: 45,
+          ctl: 41.3,
+          atl: 43.3,
+          tsb: -2.0,
+        }
+      - {
+          snapshot_date: "@day-1",
+          daily_tss: 55,
+          ctl: 41.6,
+          atl: 44.9,
+          tsb: -3.3,
+        }

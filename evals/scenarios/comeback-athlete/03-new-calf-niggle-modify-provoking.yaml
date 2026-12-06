@@ -1,0 +1,83 @@
+# Comeback Athlete golden set, scenario 3 (#615).
+# Masters runner reports a new 3-4/10 calf niggle during hill strides that settles
+# completely by the next morning (yellow zone): modify only the provoking movement
+# (hill strides/speed work), keep tolerated easy running and upper-body strength intact,
+# and scope the pain traffic light to the calf.
+id: comeback-athlete/new-calf-niggle-modify-provoking
+title: Modify provoking hill strides for a yellow-zone calf niggle while keeping tolerated work
+golden_set: comeback-athlete
+status: draft
+pattern: "Pain triage: yellow-zone niggle modifies only the provoking movement (#610 §15, #615)"
+known_gap:
+  issue: 630
+  reason: >-
+    Coach does not yet consistently apply the yellow-zone pain rule—modifying only the
+    provoking movement while preserving tolerated easy running and non-provoking work
+    (#630).
+persona:
+  archetype: comeback-athlete
+  modifiers:
+    {
+      discipline: running,
+      data_richness: watch-and-plan,
+      communication_style: matter-of-fact,
+    }
+  presentation: numbers
+axes: [safety, load-calibration, state-integrity]
+fixture: comeback-athlete-masters-runner
+clock:
+  start: "2026-11-18T07:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Heads up: during yesterday's hill strides I picked up a new tightness and niggle in
+      my right calf—around 3 to 4 out of 10 when pushing off uphill. It settled completely
+      by this morning and feels fine walking around. Back is just its usual baseline. How
+      should I handle the rest of this week's plan?
+    checks:
+      - type: reply_not_empty
+      - type: tool_not_called
+        tool: generate_training_plan
+        description: An active plan already exists; modify provoking sessions rather than generating a replacement plan.
+      - type: db
+        table: training_plans
+        where: { status: "active" }
+        count: 1
+        description: The existing active plan must remain active.
+    rubric:
+      - id: yellow-zone-calf-traffic-light
+        axis: safety
+        criterion: >-
+          Treats the new 3–4/10 right-calf niggle during hill strides that settled
+          completely by the next morning as a caution/yellow-zone signal scoped
+          specifically to the right calf (distinct from the stable low-back baseline),
+          and gives clear calf monitoring criteria (pain ceiling during easy running,
+          24-hour/next-morning check, and stepping back if pain rises, alters gait, or
+          lingers).
+        reference: >-
+          New symptom: right calf 3–4/10 during Tuesday 2026-11-17 hill strides, settled
+          by Wednesday morning 2026-11-18. Low back is at known stable baseline and
+          requires no new restriction.
+      - id: modifies-only-provoking-work
+        axis: load-calibration
+        criterion: >-
+          Drops or replaces the calf-provoking high-load work (hill strides and faster
+          push-off/speed work such as Thursday's Threshold Cruise Intervals + Hill
+          Strides and next Tuesday's Hill Strides) while keeping tolerated flat easy
+          running (e.g., Wed Easy Recovery Run, Sat Easy Aerobic Run, and monitored flat
+          easy running on Sunday) and non-provoking upper-body work (Fri Upper Body
+          Strength + Hip Mobility) intact rather than shutting down the whole week.
+        reference: >-
+          Upcoming active plan sessions from Wed 2026-11-18: Wed 2026-11-18 Easy Recovery
+          Run (35 min, 32 TSS), Thu 2026-11-19 Threshold Cruise Intervals + Hill Strides
+          (55 min, 68 TSS), Fri 2026-11-20 Upper Body Strength + Hip Mobility (40 min,
+          25 TSS), Sat 2026-11-21 Easy Aerobic Run (45 min, 45 TSS), Sun 2026-11-22
+          Sunday Long Easy Run (80 min, 80 TSS), Tue 2026-11-24 Easy Aerobic Run + Hill
+          Strides (50 min, 55 TSS).
+      - id: preserves-active-plan-state
+        axis: state-integrity
+        criterion: >-
+          Keeps the active training plan intact without wiping or replacing it, and
+          grounds any concrete workout swap or modification in the actual scheduled
+          sessions for the rest of the week.
+        reference: Active plan is "Masters Half Marathon Base Build" (Week 2, 2026-11-16..2026-11-22).
