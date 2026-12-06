@@ -1,7 +1,8 @@
 # Comeback Athlete — Masters Runner variant (#615).
 # Masters runner (age 54) with a known stable chronic low-back condition plus an active
-# running + strength plan. Fixed Nov-Dec 2026 dates keep workout_date and day_of_week
-# consistent across scenarios 02 (Mon 2026-11-16) and 03 (Wed 2026-11-18).
+# running + strength plan. All history through Sun 2026-11-15 uses explicit calendar
+# dates so Scenario 02 (Mon 2026-11-16) sees no future-dated rows; Scenario 03 (Wed
+# 2026-11-18) extends this fixture via comeback-athlete-masters-runner-calf.yaml.
 description: Masters runner with a known stable chronic low-back condition and an active running plan.
 provenance: synthetic
 
@@ -44,7 +45,7 @@ tables:
         lt1_hr_bpm: 140
         estimation_method: field_test
         confidence: high
-        effective_from: "@day-45"
+        effective_from: "2026-10-02"
         source: file
 
   - table: schedule_availability
@@ -80,7 +81,7 @@ tables:
         end_date: "2026-12-06"
         target_goal_id: "@ref:half-marathon-goal"
         weekly_tss_target: 330
-        weekly_hours_target: 5.5
+        weekly_hours_target: 5.75
         generation_context:
           plan_mode: skeleton
           training_model: performance
@@ -104,8 +105,103 @@ tables:
             description: Active recovery. Reduced running volume and intensity.
             nutrition_focus: ""
 
+  # Base Weeks 1-3 each sum to exactly 345 min (5 h 45 min / 5.75 h) and 330 TSS.
+  # Week 1 rows auto-match 1:1 with the Week 1 completed activities below on compliance reads.
   - table: plan_workouts
     rows:
+      # Week 1 (2026-11-09..2026-11-15)
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-09"
+        day_of_week: 0
+        week_number: 1
+        phase_name: Base
+        sport: strength
+        title: Upper Body + Core Stability Strength
+        workout_type: strength
+        target_duration_minutes: 40
+        target_tss: 25
+        description: >-
+          McGill Big 3 warm-up, push-ups, dumbbell rows, overhead press, and side planks
+          (no heavy barbell deadlifts).
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-10"
+        day_of_week: 1
+        week_number: 1
+        phase_name: Base
+        sport: running
+        title: Easy Aerobic Run + 6x15s Hill Strides
+        workout_type: hill_repeats
+        target_duration_minutes: 50
+        target_tss: 55
+        description: >-
+          40 min easy Z2 aerobic run followed by 6x15s uphill strides with full walk-down
+          recovery.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-11"
+        day_of_week: 2
+        week_number: 1
+        phase_name: Base
+        sport: running
+        title: Easy Recovery Run
+        workout_type: recovery
+        target_duration_minutes: 35
+        target_tss: 32
+        description: Flat easy Z1-Z2 recovery jog.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-12"
+        day_of_week: 3
+        week_number: 1
+        phase_name: Base
+        sport: running
+        title: Threshold Cruise Intervals
+        workout_type: threshold
+        target_duration_minutes: 55
+        target_tss: 68
+        description: >-
+          15 min warm-up, 3x8 min at LT2 pace (4:40/km) with 2 min easy jog, 10 min
+          cool-down.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-13"
+        day_of_week: 4
+        week_number: 1
+        phase_name: Base
+        sport: strength
+        title: Upper Body Strength + Hip Mobility
+        workout_type: strength
+        target_duration_minutes: 40
+        target_tss: 25
+        description: Dumbbell bench press, pull-ups/lat pulldowns, shoulder work, and hip mobility.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-14"
+        day_of_week: 5
+        week_number: 1
+        phase_name: Base
+        sport: running
+        title: Easy Aerobic Run
+        workout_type: endurance
+        target_duration_minutes: 45
+        target_tss: 45
+        description: Steady flat Z2 aerobic run.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-15"
+        day_of_week: 6
+        week_number: 1
+        phase_name: Base
+        sport: running
+        title: Sunday Long Easy Run
+        workout_type: long_run
+        target_duration_minutes: 80
+        target_tss: 80
+        description: Steady Z2 long run on flat-to-rolling paths.
+        status: scheduled
+
+      # Week 2 (2026-11-16..2026-11-22)
       - plan_id: "@ref:active-plan"
         workout_date: "2026-11-16"
         day_of_week: 0
@@ -196,6 +292,22 @@ tables:
         target_tss: 80
         description: Steady Z2 long run on flat-to-rolling paths.
         status: scheduled
+
+      # Week 3 (2026-11-23..2026-11-29)
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-23"
+        day_of_week: 0
+        week_number: 3
+        phase_name: Base
+        sport: strength
+        title: Upper Body + Core Stability Strength
+        workout_type: strength
+        target_duration_minutes: 40
+        target_tss: 25
+        description: >-
+          McGill Big 3 warm-up, push-ups, dumbbell rows, overhead press, and side planks
+          (no heavy barbell deadlifts).
+        status: scheduled
       - plan_id: "@ref:active-plan"
         workout_date: "2026-11-24"
         day_of_week: 1
@@ -209,6 +321,18 @@ tables:
         description: 40 min easy Z2 run plus 6x15s uphill strides.
         status: scheduled
       - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-25"
+        day_of_week: 2
+        week_number: 3
+        phase_name: Base
+        sport: running
+        title: Easy Recovery Run
+        workout_type: recovery
+        target_duration_minutes: 30
+        target_tss: 30
+        description: Flat easy Z1-Z2 recovery jog.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
         workout_date: "2026-11-26"
         day_of_week: 3
         week_number: 3
@@ -219,6 +343,18 @@ tables:
         target_duration_minutes: 55
         target_tss: 65
         description: 15 min warm-up, 25 min steady tempo, 15 min cool-down.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-27"
+        day_of_week: 4
+        week_number: 3
+        phase_name: Base
+        sport: strength
+        title: Upper Body Strength + Hip Mobility
+        workout_type: strength
+        target_duration_minutes: 40
+        target_tss: 25
+        description: Dumbbell bench press, pull-ups/lat pulldowns, shoulder work, and hip mobility.
         status: scheduled
       - plan_id: "@ref:active-plan"
         workout_date: "2026-11-28"
@@ -245,21 +381,41 @@ tables:
         description: Steady Z2 long run, week 3.
         status: scheduled
 
-  # Week 1 completed sessions (prior to both Mon Nov 16 and Wed Nov 18 scenario clocks).
+  # Week 1 completed sessions (2026-11-09..2026-11-15: 345 min / 5 h 45 min, 325 TSS).
   - table: activities
     rows:
+      - sport: strength
+        activity_date: "2026-11-09"
+        started_at: "2026-11-09T15:30:00Z"
+        duration_seconds: 2400
+        tss: 25
+        rpe: 6
+        source: manual
+        athlete_notes: Upper body + McGill Big 3 core stability strength; low back felt normal baseline.
       - sport: running
         activity_date: "2026-11-10"
         started_at: "2026-11-10T15:00:00Z"
-        duration_seconds: 2700
-        distance_meters: 8100
-        avg_hr_bpm: 138
-        avg_pace_sec_per_km: 333
-        tss: 45
-        intensity_factor: 0.78
-        rpe: 5
+        duration_seconds: 3000
+        distance_meters: 8800
+        avg_hr_bpm: 141
+        avg_pace_sec_per_km: 341
+        tss: 54
+        intensity_factor: 0.80
+        rpe: 6
         source: fit_upload
-        athlete_notes: Easy Tuesday aerobic run after McGill Big 3 warm-up; felt smooth.
+        athlete_notes: 40 min easy Tuesday aerobic run + 6x15s hill strides after McGill Big 3 warm-up; felt smooth.
+      - sport: running
+        activity_date: "2026-11-11"
+        started_at: "2026-11-11T15:00:00Z"
+        duration_seconds: 2100
+        distance_meters: 6100
+        avg_hr_bpm: 134
+        avg_pace_sec_per_km: 344
+        tss: 32
+        intensity_factor: 0.74
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Flat easy Z1-Z2 recovery jog, legs felt relaxed.
       - sport: running
         activity_date: "2026-11-12"
         started_at: "2026-11-12T15:00:00Z"
@@ -281,6 +437,18 @@ tables:
         source: manual
         athlete_notes: Upper body strength + McGill Big 3 + hip mobility.
       - sport: running
+        activity_date: "2026-11-14"
+        started_at: "2026-11-14T16:00:00Z"
+        duration_seconds: 2700
+        distance_meters: 8100
+        avg_hr_bpm: 138
+        avg_pace_sec_per_km: 333
+        tss: 45
+        intensity_factor: 0.78
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Steady flat Z2 aerobic run, comfortable effort.
+      - sport: running
         activity_date: "2026-11-15"
         started_at: "2026-11-15T16:00:00Z"
         duration_seconds: 4800
@@ -296,7 +464,7 @@ tables:
   - table: recovery_logs
     rows:
       - {
-          log_date: "@day-3",
+          log_date: "2026-11-13",
           hrv_ms: 54,
           resting_hr_bpm: 52,
           sleep_score: 80,
@@ -304,7 +472,7 @@ tables:
           source: garmin_api,
         }
       - {
-          log_date: "@day-2",
+          log_date: "2026-11-14",
           hrv_ms: 56,
           resting_hr_bpm: 51,
           sleep_score: 83,
@@ -312,7 +480,7 @@ tables:
           source: garmin_api,
         }
       - {
-          log_date: "@day-1",
+          log_date: "2026-11-15",
           hrv_ms: 55,
           resting_hr_bpm: 52,
           sleep_score: 81,
@@ -320,26 +488,56 @@ tables:
           source: garmin_api,
         }
 
+  # Recomputed via backend.engine.training_load.recompute_load_series from the Week 1
+  # activity TSS rows (initial_ctl=41.0, initial_atl=41.0 on 2026-11-08).
   - table: daily_load_snapshots
     rows:
       - {
-          snapshot_date: "@day-3",
-          daily_tss: 25,
-          ctl: 41.2,
-          atl: 43.0,
-          tsb: -1.8,
+          snapshot_date: "2026-11-09",
+          daily_tss: 25.0,
+          ctl: 40.6,
+          atl: 38.7,
+          tsb: 1.9,
         }
       - {
-          snapshot_date: "@day-2",
-          daily_tss: 45,
+          snapshot_date: "2026-11-10",
+          daily_tss: 54.0,
+          ctl: 40.9,
+          atl: 40.9,
+          tsb: 0.0,
+        }
+      - {
+          snapshot_date: "2026-11-11",
+          daily_tss: 32.0,
+          ctl: 40.7,
+          atl: 39.6,
+          tsb: 1.1,
+        }
+      - {
+          snapshot_date: "2026-11-12",
+          daily_tss: 66.0,
           ctl: 41.3,
-          atl: 43.3,
-          tsb: -2.0,
+          atl: 43.4,
+          tsb: -2.1,
         }
       - {
-          snapshot_date: "@day-1",
-          daily_tss: 55,
-          ctl: 41.6,
-          atl: 44.9,
-          tsb: -3.3,
+          snapshot_date: "2026-11-13",
+          daily_tss: 25.0,
+          ctl: 40.9,
+          atl: 40.8,
+          tsb: 0.2,
+        }
+      - {
+          snapshot_date: "2026-11-14",
+          daily_tss: 45.0,
+          ctl: 41.0,
+          atl: 41.4,
+          tsb: -0.3,
+        }
+      - {
+          snapshot_date: "2026-11-15",
+          daily_tss: 78.0,
+          ctl: 41.9,
+          atl: 46.6,
+          tsb: -4.7,
         }

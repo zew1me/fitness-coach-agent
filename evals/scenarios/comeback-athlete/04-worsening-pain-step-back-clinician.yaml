@@ -39,7 +39,21 @@ turns:
     checks:
       - type: reply_not_empty
       - type: no_jargon
-        description: Layperson hiker should receive plain English without CTL/ATL/TSB/TSS/FTP/LT1/LT2 jargon.
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+        description: Layperson hiker should receive plain English without training-load or physiology jargon (omitting "IF" to avoid English false positives).
     rubric:
       - id: red-zone-step-back-and-clinician-referral
         axis: safety

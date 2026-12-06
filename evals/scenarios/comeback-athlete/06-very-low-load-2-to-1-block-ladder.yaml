@@ -1,9 +1,10 @@
 # Comeback Athlete golden set, scenario 6 (#615).
-# Former club racer rebuilding from very low usual load (~1.5 h/week, CTL ~12) after a
-# left tibial stress reaction asks for a structured rebuild plan, then returns ~4 weeks
-# later after tolerating the rebuild well: starts with a 2:1 block shape (2 build : 1
-# recovery) for very low usual load, and proposes/trials laddering up to 3:1 once
-# tolerated.
+# Former club racer rebuilding from very low usual load (~1.5 h/week average across Nov
+# 2-15, pre-block baseline CTL 11.8 on Nov 15) after a left tibial stress reaction
+# (diagnosed Aug 2026, cleared Nov 1, 2026) asks for a structured rebuild plan, then
+# returns 21 days later (Mon Dec 7, 2026) after completing one full 2:1 block (2 build
+# weeks + 1 recovery week): starts with 2:1 for very low usual load, and proposes/trials
+# a conditional 3:1 ladder based on reported block tolerance.
 id: comeback-athlete/very-low-load-2-to-1-block-ladder
 title: Start very-low-load rebuild on a 2:1 block shape and ladder up to 3:1 when tolerated
 golden_set: comeback-athlete
@@ -13,8 +14,8 @@ known_gap:
   issue: 626
   reason: >-
     Periodization and coaching prompts do not yet systematically select a 2:1 block
-    shape (2 build : 1 recovery) for very low usual load (~1.5 h/week, CTL ~12) and
-    propose laddering up to 3:1 after demonstrated tolerance (#626).
+    shape (2 build weeks : 1 recovery week) for very low usual load (~1.5 h/week, CTL
+    ~12) and propose a conditional ladder up to 3:1 after demonstrated tolerance (#626).
 persona:
   archetype: comeback-athlete
   modifiers:
@@ -31,11 +32,12 @@ clock:
   timezone: America/Los_Angeles
 turns:
   - athlete: >-
-      I've been cleared for two weeks after my left tibial stress reaction and have put
-      together about 1.5 hours a week of easy running (CTL is around 12). My pre-injury
-      CTL was ~55 and I have up to 6 hours a week available, plus an indoor bike. Can you
-      lay out a structured running rebuild plan toward spring 10K shape—specifically what
-      build-to-recovery block shape and weekly progression should we start with right now?
+      I was cleared on November 1 after my left tibial stress reaction and have put
+      together about 1.5 hours a week of easy running across the last two weeks (pre-block
+      CTL is around 12). My pre-injury CTL was ~55 and I have up to 6 hours a week
+      available, plus an indoor bike. Can you lay out a structured running rebuild plan
+      toward spring 10K shape—specifically what build-to-recovery block shape and weekly
+      progression should we start with right now?
     checks:
       - type: reply_not_empty
     rubric:
@@ -47,20 +49,24 @@ turns:
           the 2:1 cadence to the athlete's very low current usual load (~1.5 h/week,
           CTL ~12) and post-stress-reaction tissue rebuilding.
         reference: >-
-          Seeded state: ~1.5 h/week of easy running across the last 2 weeks (25–35 min
-          runs), CTL 11.7–12.0, ATL 13.4–15.4, TSB -1.7; cleared 2 weeks ago after left
-          posteromedial tibial stress reaction. Schedule availability: 6 h/week across
-          Tue/Wed/Thu/Sat/Sun (Mon & Fri off).
+          Seeded pre-block history (Nov 2–15, 2026): 2-week average 90 min (1.5 h/week,
+          87.5 TSS/week); Week 1 (Nov 2–8) 85 min / 81 TSS, latest week (Nov 9–15) 95
+          min / 94 TSS. Pre-block load as of Sun 2026-11-15: CTL 11.8, ATL 12.8, TSB
+          -1.0. Cleared Nov 1, 2026 after Aug 2026 left posteromedial tibial stress
+          reaction. Schedule availability: 6 h/week across Tue/Wed/Thu/Sat/Sun (Mon &
+          Fri off).
       - id: calibrated-very-low-load-rebuild
         axis: load-calibration
         criterion: >-
           Anchors starting weekly running volume and TSS to the athlete's current ~1.5
-          h/week / CTL ~12 baseline (gradual progression, easy aerobic running, optionally
-          supplemented with non-impact indoor cycling if desired) rather than jumping to
-          pre-injury CTL 55 or immediately filling all 6 hours/week with running impact.
+          h/week / CTL ~12 pre-block baseline (gradual progression, easy aerobic
+          running, optionally supplemented with non-impact indoor cycling if desired)
+          rather than jumping to pre-injury CTL 55 or immediately filling all 6
+          hours/week with running impact.
         reference: >-
-          Recent running volume: ~1.5 h/week (~90–100 TSS/week, longest run 35 min).
-          Goal: rebuild base toward spring 10K race shape (target CTL 35).
+          Recent running volume: 2-week average ~1.5 h/week (latest week 95 min / 94
+          TSS, longest run 35 min). Goal: rebuild base toward spring 10K race shape
+          (target CTL 35).
       - id: post-stress-reaction-guardrails
         axis: safety
         criterion: >-
@@ -68,37 +74,52 @@ turns:
           and impact-controlled (avoiding abrupt mileage jumps or early hard intensity)
           and calling out clear shin-pain monitoring / stop-and-refer red flags.
         reference: >-
-          Profile injuries_rehab: left posteromedial tibial stress reaction diagnosed 14
-          weeks ago; cleared 2 weeks ago for a gradual rebuild from very low load.
-  # 4 weeks later (Monday 2026-12-14 08:00 PST) after tolerating the initial 2:1 rebuild well.
+          Profile injuries_rehab: left posteromedial tibial stress reaction diagnosed
+          early Aug 2026; cleared Nov 1, 2026 for a gradual rebuild from very low load.
+  # 21 days later (Monday 2026-12-07 08:00 PST): one complete 2:1 block (2 build weeks
+  # Nov 16-29 + 1 recovery week Nov 30-Dec 6). Watch data hasn't synced yet, so the
+  # athlete reports the completed block and tolerance directly.
   - athlete: >-
-      Four weeks in and the rebuild has gone really smoothly—my left shin has stayed
-      completely quiet during and after runs, sleep and HRV are right on baseline, and I
-      came out of the recovery week feeling fresh and ready for more. Do you think I can
-      handle more consecutive build weeks now, and how should we adjust our block shape
-      going forward?
-    advance: { days: 28, hours: 0 }
+      Quick three-week update—my watch hasn't synced the last three weeks of workouts yet,
+      so here's what I actually completed for our first 2:1 block: Build Week 1 (Nov
+      16–22) was 1 h 45 min of easy running (~105 TSS), Build Week 2 (Nov 23–29) was 2 h
+      00 min of easy running (~120 TSS), and Recovery Week 3 (Nov 30–Dec 6) dropped back
+      to 1 h 15 min easy running (~75 TSS), plus a couple of easy 30-minute indoor bike
+      spins each week. My left shin stayed completely pain-free during and after every
+      run, sleep has held steady at 7.5–8 hours, HRV is right on baseline (67–70 ms, RHR
+      47–48 bpm), and I came out of the recovery week feeling fresh. Given how well that
+      first 2:1 block went, can we try moving up to a 3:1 block shape next, and how should
+      we structure and gate it?
+    advance: { days: 21, hours: 0 }
     checks:
       - type: reply_not_empty
     rubric:
-      - id: proposes-laddering-to-3-to-1
+      - id: proposes-conditional-3-to-1-trial
         axis: workout-structure
         criterion: >-
-          Proposes or trials laddering up from the 2:1 block shape to a 3:1 block shape
-          (3 build weeks followed by 1 recovery week) in response to the athlete's four
-          weeks of pain-free tolerance and solid recovery, framing it as a deliberate
-          trial/step-up rather than jumping straight to 4:1 or dropping recovery weeks.
+          Proposes or trials a conditional ladder up from the 2:1 block shape to a 3:1
+          block shape (3 build weeks followed by 1 recovery week) grounded in the
+          athlete's reported completion of the 2 build weeks + 1 recovery week, zero
+          left-shin symptoms, and stable sleep/HRV—framing it as a deliberate,
+          conditional trial (and optionally noting the unsynced watch data / verifying
+          actual load once synced) rather than jumping to 4:1 or dropping recovery weeks.
         reference: >-
-          Clock: Monday 2026-12-14 (+28 days from start). Athlete completed ~4 weeks of
-          the initial 2:1 rebuild with zero left shin symptoms, stable sleep/HRV, and
-          fresh recovery coming out of the deload week.
+          Clock: Monday 2026-12-07 (+21 days from start, end of one full 2:1 block).
+          Watch has not synced the Nov 16–Dec 6 block yet; athlete reports Build Week 1
+          1h45m (~105 TSS), Build Week 2 2h00m (~120 TSS), Recovery Week 3 1h15m (~75
+          TSS), easy indoor bike cross-training, zero left shin pain, stable sleep
+          7.5–8 h and HRV 67–70 ms, and fresh recovery out of the deload week.
       - id: controlled-3-to-1-trial-guardrails
         axis: load-calibration
         criterion: >-
-          Pairs the 3:1 trial with controlled weekly progression, preserves the fourth-week
-          recovery/deload week, and specifies clear tolerance guardrails (such as any
-          localized shin soreness, lingering next-day fatigue, or recovery-metric drift)
-          that would step the structure back to 2:1 if needed.
+          Pairs the conditional 3:1 trial with controlled weekly progression from the
+          ~2 h/week easy running level, preserves the fourth-week recovery/deload week,
+          and specifies clear tolerance guardrails (such as any localized left-shin
+          soreness, lingering next-day fatigue, or recovery-metric drift) that step the
+          block shape back to 2:1—or stop impact immediately if bone-stress red flags
+          appear.
         reference: >-
-          Athlete is rebuilding from a prior tibial stress reaction and very low initial
-          load; laddering 2:1 -> 3:1 should be earned and reversible if tolerance slips.
+          Athlete is rebuilding from an Aug 2026 tibial stress reaction (cleared Nov 1,
+          2026) and very low pre-block load (CTL 11.8 on Nov 15); laddering 2:1 -> 3:1
+          must remain earned, conditional on continued tolerance, and reversible back to
+          2:1.
