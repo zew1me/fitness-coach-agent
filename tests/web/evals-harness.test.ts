@@ -848,6 +848,22 @@ describe("eval scenario outcome", () => {
       expect(getRes.status).toBe(200);
       expect(await getRes.text()).toBe("fit-payload");
 
+      expect(store.publicBaseUrl).toBe(store.endpointUrl);
+      const publicUrl = `${store.publicBaseUrl}/users/u1/test.fit`;
+      const publicGet = await fetch(publicUrl);
+      expect(publicGet.status).toBe(200);
+      expect(await publicGet.text()).toBe("fit-payload");
+      expect(
+        (
+          await fetch(`${store.publicBaseUrl}/users/u1/test.fit`, {
+            method: "DELETE",
+          })
+        ).status,
+      ).toBe(404);
+      expect(
+        (await fetch(`${store.endpointUrl}/test-bucket/%E0%A4%A`)).status,
+      ).toBe(404);
+
       const delRes = await fetch(url, { method: "DELETE" });
       expect(delRes.status).toBe(204);
       expect((await fetch(url)).status).toBe(404);
@@ -877,8 +893,7 @@ describe("eval scenario outcome", () => {
             new Response(
               JSON.stringify({
                 object_key: "users/u1/chat-attachment/ride.fit",
-                public_url:
-                  "http://127.0.0.1:9000/eval-uploads/users/u1/ride.fit",
+                public_url: "http://127.0.0.1:9000/users/u1/ride.fit",
               }),
               { status: 200 },
             ),
@@ -889,8 +904,7 @@ describe("eval scenario outcome", () => {
             new Response(
               JSON.stringify({
                 object_key: "users/u1/chat-attachment/ride.fit",
-                public_url:
-                  "http://127.0.0.1:9000/eval-uploads/users/u1/ride.fit",
+                public_url: "http://127.0.0.1:9000/users/u1/ride.fit",
               }),
               { status: 200 },
             ),
@@ -979,6 +993,82 @@ describe("eval scenario outcome", () => {
     } finally {
       recorder.uninstall();
       vi.unstubAllGlobals();
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects in runCoachTurn when attachment upload fails", async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), "eval-turn-fail-repo-"));
+    try {
+      const assetDir = path.join(repo, "evals", "assets", "turn");
+      await mkdir(assetDir, { recursive: true });
+      await writeFile(
+        path.join(assetDir, "ride.fit"),
+        Buffer.from("fit-bytes"),
+      );
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: Parameters<typeof fetch>[0]) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof URL
+                ? input.toString()
+                : input.url;
+          if (url.endsWith("/api/chat/attachments/presign")) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  object_key: "users/u1/chat-attachment/ride.fit",
+                  public_url: "http://127.0.0.1:9000/users/u1/ride.fit",
+                }),
+                { status: 200 },
+              ),
+            );
+          }
+          if (url.endsWith("/api/chat/attachments/upload")) {
+            return Promise.resolve(
+              new Response("upload failed", { status: 500 }),
+            );
+          }
+          return Promise.resolve(new Response("not found", { status: 404 }));
+        }),
+      );
+      const recorder = installFetchRecorder(() => "http://127.0.0.1:8123");
+      try {
+        await expect(
+          runCoachTurn(
+            {
+              accessToken: "tok",
+              attachments: [
+                {
+                  path: "evals/assets/turn/ride.fit",
+                  filename: "ride.fit",
+                  media_type: "application/vnd.garmin.fit",
+                },
+              ],
+              baseUrl: "http://127.0.0.1:8123",
+              repoRoot: repo,
+              text: "Check ride",
+              timeZone: LA,
+            },
+            {
+              recorder,
+              streamCoachTurn: (() => {
+                throw new Error("should not stream when upload fails");
+              }) as unknown as Parameters<
+                typeof runCoachTurn
+              >[1]["streamCoachTurn"],
+              verbose: false,
+            },
+          ),
+        ).rejects.toThrow(/upload.*500/i);
+      } finally {
+        recorder.uninstall();
+        vi.unstubAllGlobals();
+      }
+    } finally {
       await rm(repo, { recursive: true, force: true });
     }
   });

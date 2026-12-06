@@ -43,12 +43,28 @@ async function readBody(req: IncomingMessage): Promise<Buffer> {
 function objectKeyFromPath(
   rawUrl: string | undefined,
   bucket: string,
+  allowDirectUsersPath: boolean,
 ): string | null {
-  const pathname = new URL(rawUrl ?? "/", "http://127.0.0.1").pathname;
-  const prefix = `/${bucket}/`;
-  if (!pathname.startsWith(prefix)) return null;
-  const key = decodeURIComponent(pathname.slice(prefix.length));
-  return key.length > 0 ? key : null;
+  let pathname: string;
+  try {
+    pathname = new URL(rawUrl ?? "/", "http://127.0.0.1").pathname;
+  } catch {
+    return null;
+  }
+  const bucketPrefix = `/${bucket}/`;
+  let encodedKey: string | null = null;
+  if (pathname.startsWith(bucketPrefix)) {
+    encodedKey = pathname.slice(bucketPrefix.length);
+  } else if (allowDirectUsersPath && pathname.startsWith("/users/")) {
+    encodedKey = pathname.slice(1);
+  }
+  if (encodedKey === null) return null;
+  try {
+    const key = decodeURIComponent(encodedKey);
+    return key.length > 0 ? key : null;
+  } catch {
+    return null;
+  }
 }
 
 function sendNotFound(res: ServerResponse, key: string | null): void {
@@ -104,12 +120,16 @@ function createStoreHandler(
   put: (objectKey: string, body: Buffer, contentType: string) => StoredObject,
 ) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    const key = objectKeyFromPath(req.url, bucket);
+    const method = (req.method ?? "GET").toUpperCase();
+    const key = objectKeyFromPath(
+      req.url,
+      bucket,
+      method === "GET" || method === "HEAD",
+    );
     if (key === null) {
       sendNotFound(res, key);
       return;
     }
-    const method = (req.method ?? "GET").toUpperCase();
     if (method === "PUT") {
       await handlePut(req, res, key, put);
       return;
@@ -148,8 +168,12 @@ export async function startLoopbackObjectStore(
   const handler = createStoreHandler(bucket, objects, storeObject);
   const server: Server = createServer((req, res) => {
     void handler(req, res).catch((error: unknown) => {
-      res.writeHead(500, { "Content-Type": "text/plain" });
-      res.end(error instanceof Error ? error.message : String(error));
+      if (!res.headersSent) {
+        res.writeHead(500, { "Content-Type": "text/plain" });
+        res.end(error instanceof Error ? error.message : String(error));
+      } else {
+        res.destroy();
+      }
     });
   });
 
@@ -169,7 +193,7 @@ export async function startLoopbackObjectStore(
     accessKeyId: "eval-local-key",
     bucket,
     endpointUrl,
-    publicBaseUrl: `${endpointUrl}/${bucket}`,
+    publicBaseUrl: endpointUrl,
     secretAccessKey: "eval-local-secret",
     keys: (): string[] => [...objects.keys()].sort(),
     put(objectKey: string, body: Buffer, contentType: string): void {
@@ -181,6 +205,7 @@ export async function startLoopbackObjectStore(
           if (error) reject(error);
           else resolve();
         });
+        server.closeAllConnections();
       });
     },
   };
