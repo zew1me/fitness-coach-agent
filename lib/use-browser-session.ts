@@ -19,7 +19,7 @@ const SESSION_REFRESH_RETRY_DELAYS_MS = [
 // renewing — alt-tabbing repeatedly would otherwise mint a browser token and
 // re-sign the session cookie per switch. Throttled on elapsed time only: the
 // token's distance from expiry is deliberately not consulted, because each
-// renewal is what slides the 12-hour inactivity window forward, and because
+// renewal is what slides the 7-day inactivity window forward, and because
 // lifecycle events are the only recovery path once the bounded retry series
 // above is exhausted.
 const LIFECYCLE_REFRESH_THROTTLE_MS = 30_000;

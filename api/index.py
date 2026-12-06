@@ -506,7 +506,7 @@ async def oauth_browser_token(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     else:
         # Sliding renewal keeps an actively used browser signed in while the
-        # 12-hour cookie still provides an inactivity timeout.
+        # 7-day cookie still provides an inactivity timeout.
         _set_browser_session_cookie(response, browser_session)
         logger.debug("browser token issued user_id=%s", browser_session.user_id)
         return token
