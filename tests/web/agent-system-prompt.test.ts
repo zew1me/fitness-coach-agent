@@ -411,6 +411,14 @@ describe("buildCoachSystemPrompt", () => {
       "put urgent stop-exercise and clinical-care advice FIRST",
     );
     expect(prompt).toContain("stop immediately and refer to urgent");
+    // Coaches are not clinicians: urge prompt medical care without leading
+    // with a diagnosis or clinical detail.
+    expect(prompt).toContain(
+      "say clearly that these need prompt assessment by a medical professional and may be an emergency, and do not diagnose, lead with specific condition names, add unnecessary clinical detail, or clear them to train.",
+    );
+    expect(prompt).toContain(
+      "never present its condition name as the athlete's diagnosis",
+    );
     // Vetted clinician guideline references work even when web search is disabled.
     expect(prompt).toContain(
       "https://www.heart.org/en/health-topics/heart-attack/warning-signs-of-a-heart-attack",
@@ -612,6 +620,9 @@ describe("buildCoachSystemPrompt", () => {
     expect(recoveryPrompt).toContain("https://www.nice.org.uk/guidance/ng59");
     expect(recoveryPrompt).toContain(
       "Cached clinical references (offline cache, not live guidance",
+    );
+    expect(recoveryPrompt).toContain(
+      "Red-flag wording for the athlete: you are a coach, not a medical professional.",
     );
     expect(recoveryPrompt).toContain(
       "Never delay urgent stop-exercise and seek-care advice to run a search.",
