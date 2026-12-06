@@ -6,8 +6,16 @@
  * network. The Bun/R2 adapter is in `s3.ts`.
  *
  * The remote layout is `<prefix><path>` for each file plus `<prefix>manifest.json`, which
- * is uploaded last. A reader trusts the manifest, and never lists the bucket, so an
- * interrupted push is invisible until it completes.
+ * is uploaded after them. A reader trusts the manifest and never lists the bucket, so a
+ * push that dies before the manifest is written does not change what a pull installs.
+ *
+ * Known limit, kept on purpose: objects are keyed by path and overwritten in place, so a
+ * push that fails after overwriting some files leaves the old manifest describing the old
+ * bytes. A pull then fails its checksum check (loudly, installing nothing) until `push`
+ * is run again. Immutable per-generation keys would remove that window at the price of a
+ * new layout, garbage collection and changes to pull, promote and the tests; for a
+ * single-maintainer store whose failure is loud and fixed by re-running push, that is not
+ * worth it yet.
  */
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -50,6 +58,8 @@ const manifestSchema = z.object({
       sha256: z.string().regex(/^[0-9a-f]{64}$/),
     }),
   ),
+  /** Objects a push dropped but could not delete yet; the next push retries them. */
+  pending_delete: z.array(z.string().min(1)).optional(),
 });
 export type Manifest = z.infer<typeof manifestSchema>;
 type ManifestEntry = Manifest["files"][number];
@@ -119,6 +129,9 @@ export function parseManifest(raw: Uint8Array): Manifest {
     }
     seen.add(entry.path);
   }
+  // These are deleted as `prefix + path`, so they must not be able to leave the prefix.
+  for (const pending of parsed.data.pending_delete ?? [])
+    assertSafePath(pending);
   return parsed.data;
 }
 
@@ -281,8 +294,9 @@ export type PublishResult = {
 };
 
 /**
- * Uploads `files`, then the manifest, then deletes objects the previous manifest listed
- * that are gone now. The manifest goes last so readers never see a half-written set.
+ * Uploads `files`, then commits the manifest, then deletes objects that the previous
+ * manifest listed and this one drops. Deletions that fail stay recorded in the manifest
+ * (`pending_delete`) so the next push retries them instead of forgetting them.
  */
 async function publish(options: {
   files: SourceFile[];
@@ -296,19 +310,71 @@ async function publish(options: {
     throw new PrivateStoreError("refusing to publish zero files");
   }
   const files = [...options.files].sort((a, b) => a.path.localeCompare(b.path));
-  let previous: Manifest | null = null;
-  try {
-    previous = await readManifest(store, prefix);
-  } catch (error) {
-    // A corrupt old manifest only means stale objects cannot be cleaned up.
-    if (!(error instanceof PrivateStoreError)) throw error;
-  }
+  const previous = await readPreviousManifest(store, prefix);
 
   await mapPool(files, CONCURRENCY, async (file) => {
     const data = await file.read();
     verifyEntry(file, data);
     await store.put(prefix + file.path, data);
   });
+  const pending = pathsToDelete(previous, files);
+
+  // Committing the manifest first records the pending deletions durably: a crash or a
+  // failed delete below leaves them listed for the next push to retry.
+  let manifestBytes = encodeManifest(files, now, pending);
+  await store.put(prefix + MANIFEST_NAME, manifestBytes);
+
+  const { failed, firstError } = await deleteAll(store, prefix, pending);
+  if (pending.length > 0 && failed.length < pending.length) {
+    manifestBytes = encodeManifest(files, now, failed);
+    await store.put(prefix + MANIFEST_NAME, manifestBytes);
+  }
+  if (failed.length > 0) {
+    throw new PrivateStoreError(
+      `the new files and manifest are published, but could not delete ${failed.length} stale object${failed.length === 1 ? "" : "s"}: ${firstError}. They stay listed under pending_delete in the manifest, and the next push retries them.`,
+    );
+  }
+  return {
+    deleted: pending.length,
+    manifest: manifestBytes,
+    uploaded: files.length,
+  };
+}
+
+/** A corrupt old manifest only means stale objects cannot be cleaned up. */
+async function readPreviousManifest(
+  store: ObjectStore,
+  prefix: string,
+): Promise<Manifest | null> {
+  try {
+    return await readManifest(store, prefix);
+  } catch (error) {
+    if (!(error instanceof PrivateStoreError)) throw error;
+    return null;
+  }
+}
+
+/**
+ * Objects to remove: those the old manifest listed and this one drops, plus any an
+ * earlier push could not delete. A path that is being published again is kept.
+ */
+function pathsToDelete(
+  previous: Manifest | null,
+  files: SourceFile[],
+): string[] {
+  const keep = new Set(files.map((file) => file.path));
+  const candidates = new Set([
+    ...(previous?.files ?? []).map((entry) => entry.path),
+    ...(previous?.pending_delete ?? []),
+  ]);
+  return [...candidates].filter((entry) => !keep.has(entry));
+}
+
+function encodeManifest(
+  files: SourceFile[],
+  now: Date,
+  pendingDelete: string[],
+): Uint8Array {
   const manifest: Manifest = {
     version: 1,
     generated_at: now.toISOString(),
@@ -317,24 +383,28 @@ async function publish(options: {
       sha256,
       size,
     })),
+    ...(pendingDelete.length > 0 ? { pending_delete: pendingDelete } : {}),
   };
-  const manifestBytes = new TextEncoder().encode(
-    `${JSON.stringify(manifest, null, 2)}\n`,
-  );
-  await store.put(prefix + MANIFEST_NAME, manifestBytes);
+  return new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`);
+}
 
-  const keep = new Set(files.map((file) => file.path));
-  const stale = (previous?.files ?? []).filter(
-    (entry) => !keep.has(entry.path),
-  );
-  await mapPool(stale, CONCURRENCY, (entry) =>
-    store.delete(prefix + entry.path),
-  );
-  return {
-    deleted: stale.length,
-    manifest: manifestBytes,
-    uploaded: files.length,
-  };
+/** Deletes every path, never stopping early; returns the ones that could not be deleted. */
+async function deleteAll(
+  store: ObjectStore,
+  prefix: string,
+  paths: string[],
+): Promise<{ failed: string[]; firstError: string }> {
+  const failed: string[] = [];
+  let firstError = "";
+  await mapPool(paths, CONCURRENCY, async (entry) => {
+    try {
+      await store.delete(prefix + entry);
+    } catch (error) {
+      failed.push(entry);
+      firstError ||= error instanceof Error ? error.message : String(error);
+    }
+  });
+  return { failed: failed.sort(), firstError };
 }
 
 async function collectLocalFiles(root: string): Promise<SourceFile[]> {

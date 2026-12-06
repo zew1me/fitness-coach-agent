@@ -200,8 +200,19 @@ bun run eval:private -- list --track stable   # what the manifest says is there
 ```
 
 Objects live under `EVAL_PRIVATE_PREFIX` (for example `v1/`), plus a `manifest.json` that
-records every file's size and SHA-256 and is uploaded **last**. A reader never lists the
-bucket: it trusts the manifest, so an interrupted push is invisible until it finishes.
+records every file's size and SHA-256 and is uploaded after them. A reader never lists the
+bucket: it trusts the manifest and verifies every file against it, so a push that dies before
+the manifest is written does not change what a pull installs.
+
+Two limits, accepted on purpose for a store with one maintainer:
+
+- **Files are overwritten in place.** If a push fails after overwriting some files, the old
+  manifest no longer matches their bytes, and `pull` fails its checksum check (loudly, installing
+  nothing) until you run `push` again. Immutable per-generation keys would remove that window but
+  need a new layout, garbage collection and changes to `pull` and `promote`.
+- **Files you drop are deleted after the manifest is committed.** If a delete fails, `push` exits
+  non-zero, the new files are already live, and the leftovers stay listed under `pending_delete` in
+  the manifest. The next `push` retries them, and a file you add back is not deleted.
 
 ### When the data is missing
 

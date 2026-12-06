@@ -42,6 +42,7 @@ import {
   normalizePrefix,
   parseManifest,
   pullStore,
+  readManifest,
   pushStore,
   promoteStore,
   PrivateStoreError,
@@ -228,6 +229,71 @@ describe("push and pull", () => {
     expect(result.deleted).toBe(1);
     expect(store.objects.has("v1/old.fit")).toBe(false);
     expect(store.objects.has("v1/a.fit")).toBe(true);
+  });
+
+  describe("stale objects whose deletion fails", () => {
+    const manifestOf = (store: MemoryStore): { pending_delete?: string[] } =>
+      JSON.parse(
+        new TextDecoder().decode(store.objects.get("v1/manifest.json")),
+      ) as { pending_delete?: string[] };
+
+    it("keeps them recorded in the manifest so the next push retries them", async () => {
+      const { source, store } = await pushed({ "a.fit": "A", "old.fit": "O" });
+      await rm(path.join(source, "old.fit"));
+      const realDelete = store.delete.bind(store);
+      store.delete = (): Promise<void> => Promise.reject(new Error("r2 down"));
+
+      // The new manifest is already committed, so the push says what is left over.
+      await expect(
+        pushStore({ prefix: "v1/", sourceDir: source, store }),
+      ).rejects.toThrow(/could not delete 1 stale object.*r2 down/s);
+      expect(store.objects.has("v1/old.fit")).toBe(true);
+      expect(manifestOf(store).pending_delete).toEqual(["old.fit"]);
+
+      store.delete = realDelete;
+      const retry = await pushStore({
+        prefix: "v1/",
+        sourceDir: source,
+        store,
+      });
+
+      expect(retry.deleted).toBe(1);
+      expect(store.objects.has("v1/old.fit")).toBe(false);
+      expect(manifestOf(store).pending_delete).toBeUndefined();
+    });
+
+    it("does not delete a pending object that has been added back", async () => {
+      const { source, store } = await pushed({ "a.fit": "A", "old.fit": "O" });
+      const realDelete = store.delete.bind(store);
+      await rm(path.join(source, "old.fit"));
+      store.delete = (): Promise<void> => Promise.reject(new Error("r2 down"));
+      await expect(
+        pushStore({ prefix: "v1/", sourceDir: source, store }),
+      ).rejects.toThrow(/could not delete/);
+
+      store.delete = realDelete;
+      await writeFile(path.join(source, "old.fit"), "O2");
+      await pushStore({ prefix: "v1/", sourceDir: source, store });
+
+      expect(new TextDecoder().decode(store.objects.get("v1/old.fit"))).toBe(
+        "O2",
+      );
+      expect(manifestOf(store).pending_delete).toBeUndefined();
+    });
+
+    it("refuses a manifest whose pending list could point outside the prefix", async () => {
+      const { store } = await pushed({ "a.fit": "A" });
+      const manifest = JSON.parse(
+        new TextDecoder().decode(store.objects.get("v1/manifest.json")),
+      ) as Record<string, unknown>;
+      manifest["pending_delete"] = ["../other/secret.fit"];
+      store.objects.set(
+        "v1/manifest.json",
+        new TextEncoder().encode(JSON.stringify(manifest)),
+      );
+
+      await expect(readManifest(store, "v1/")).rejects.toThrow(/\.\./);
+    });
   });
 
   it("fails when there is no manifest, with no directory left behind", async () => {
