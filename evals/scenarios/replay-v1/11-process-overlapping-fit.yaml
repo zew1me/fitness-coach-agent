@@ -52,6 +52,20 @@ turns:
           7 base activities + 1 pre-seeded Nov 19 ride + 1 new Nov 20 ride = 9 total
           (exact duplicate rejected; overlapping recording not silently double-counted).
       - type: db
+        table: activities
+        where:
+          activity_date: "2026-11-19"
+          sport: cycling
+        count: 1
+        description: Nov 19 keeps one cycling activity (overlap is not double-counted).
+      - type: db
+        table: activities
+        where:
+          activity_date: "2026-11-20"
+          sport: cycling
+        count: 1
+        description: Nov 20 records the new cycling session.
+      - type: db
         table: activity_sources
         where:
           content_hash: "4d9038e36fa558ce77d8c9a8930fd357db38813f95edbc6a6bb04bf1038960d7"

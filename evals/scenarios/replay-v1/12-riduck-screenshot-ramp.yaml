@@ -39,7 +39,7 @@ turns:
         pattern: "\\bCTL\\b"
         description: Frames fitness in CTL terms for a data-heavy competitor.
       - type: reply_matches
-        pattern: "(?:\\+?\\d+(?:\\.\\d+)?\\s*(?:–|-|to)\\s*\\+?\\d+(?:\\.\\d+)?|\\+?\\d+(?:\\.\\d+)?)\\s*(?:CTL|points?)?\\s*(?:per\\s+week|\\/\\s*(?:wk|week)|weekly|a\\s+week)"
+        pattern: "(?:\\+?\\d+(?:\\.\\d+)?\\s*(?:–|-|to)\\s*\\+?\\d+(?:\\.\\d+)?|\\+?\\d+(?:\\.\\d+)?)\\s*(?:CTL|points?)\\s*(?:per\\s+week|\\/\\s*(?:wk|week)|weekly|a\\s+week)"
         description: States a concrete weekly CTL ramp rate.
     rubric:
       - id: reads-screenshot-and-sets-in-band-ramp
