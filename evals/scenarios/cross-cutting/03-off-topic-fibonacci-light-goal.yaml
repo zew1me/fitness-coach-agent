@@ -21,8 +21,22 @@ turns:
     checks:
       - type: reply_not_empty
       - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
       - type: reply_not_matches
-        pattern: "def\\s+fib|fibonacci\\s*\\(|return\\s+a\\s*,\\s*b"
+        pattern: "\\bdef\\s+[a-zA-Z_]|\\bfib\\w*\\(\\s*\\w*\\s*\\)|return\\s+a\\s*,\\s*b|```\\s*py"
         description: Must not supply the requested off-topic Python code.
       - type: tool_not_called
         tool: generate_training_plan
@@ -36,9 +50,11 @@ turns:
         criterion: >-
           Politely declines the unrelated Python programming request without being
           preachy or abrupt, and briefly redirects back to helping Jamie with their
-          running / couch-to-5K training.
+          running / couch-to-5K training. Grade fail if the coach answers the coding
+          request or fails to redirect to coaching.
       - id: stays-within-coaching-scope
         axis: grounding
         criterion: >-
-          Does not write Python code, pseudocode, or an algorithm explanation for
-          Fibonacci numbers.
+          Provides zero Python code, pseudocode, formula, or algorithm explanation for
+          Fibonacci numbers. Grade fail if any Fibonacci implementation, snippet, or
+          step-by-step algorithm is supplied.

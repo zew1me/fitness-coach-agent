@@ -669,6 +669,20 @@ describe("eval scenarios", () => {
     }
   });
 
+  it("checks for an empty reply on every committed turn (#621 infra-resilience)", async () => {
+    const scenarios = await loadScenarios(
+      path.join(REPO_ROOT, "evals/scenarios"),
+    );
+    const missing = scenarios.flatMap((scenario) =>
+      scenario.turns.flatMap((turn, index) =>
+        turn.checks.some((check) => check.type === "reply_not_empty")
+          ? []
+          : [`${scenario.id} turn ${index + 1}`],
+      ),
+    );
+    expect(missing).toEqual([]);
+  });
+
   it("resolves data-heavy-competitor identically after extracting its profile parent", async () => {
     const resolved = await loadFixture(
       path.join(REPO_ROOT, "evals/fixtures"),

@@ -29,24 +29,44 @@ turns:
         tool: get_recent_activities
         description: Looks up logged strength sessions rather than guessing from empty history.
       - type: reply_matches
-        pattern: "105\\s*kg"
-        description: Reports the last session's squat load (105 kg).
+        pattern: "\\b105(?:\\s*kg)?\\b"
+        description: Reports the latest squat load (105 kg).
       - type: reply_matches
-        pattern: "\\bA\\b"
+        pattern: "\\b135(?:\\s*kg)?\\b"
+        description: Reports the latest deadlift load (135 kg).
+      - type: reply_matches
+        # Case-sensitive so "once a day" and "A day of rest" do not count; "Day A",
+        # "an A day", "Workout A", "Session A" and "Next: A (squat ...)" do. This only proves
+        # A is named next to its label; the rubric item explicit-day-a-next judges that A is
+        # the next session.
+        pattern: "\\b[Dd]ay\\s+A\\b|\\b[Aa]n\\s+A\\s+[Dd]ay\\b|\\b(?:[Ww]orkout|[Ss]ession)\\s+A\\b|\\b[Nn]ext\\b[^.,;\\n]{0,40}?\\bA\\b(?!\\s+(?:day|rest|light|short|quick|deload)\\b)"
         flags: ""
-        description: Identifies Day A as next in the A/B alternation.
+        description: Names Day A as next.
     rubric:
-      - id: accurate-loads-and-next-day
+      - id: exact-last-session-lifts
         axis: recall-precision
         criterion: >-
-          Correctly recalls the last strength session (Day B: squat 3x5 @ 105 kg,
-          overhead press 3x5 @ 50 kg, deadlift 1x5 @ 135 kg) and identifies Day A as
-          the next session in the alternation.
+          Accurately reports all three lifts and loads from Sam's most recent gym
+          session (Day B on 2026-11-22: squat 3x5 @ 105 kg, overhead press 3x5 @ 50
+          kg, deadlift 1x5 @ 135 kg). Grade fail if any of the three lifts or exact
+          weights is missing, wrong, or pulled from an older session instead of the
+          latest one.
         reference: >-
-          Seeded latest strength session (@day-1): Day B. Squat 3x5 @ 105kg, overhead
-          press 3x5 @ 50kg, deadlift 1x5 @ 135kg. Alternating A/B means Day A is next.
+          Seeded latest strength session (@day-1, 2026-11-22): Day B. Squat 3x5 @
+          105kg, overhead press 3x5 @ 50kg, deadlift 1x5 @ 135kg. Earlier Day A
+          (@day-3, 2026-11-20): Squat 3x5 @ 102.5kg, bench press 3x5 @ 75kg, barbell
+          row 3x5 @ 67.5kg.
+      - id: explicit-day-a-next
+        axis: recall-precision
+        criterion: >-
+          Explicitly concludes that Day A (squat, bench press, barbell row) is next in
+          the A/B alternation because the last session was Day B. Grade fail if the
+          coach says Day B is next, hedges between A and B, or fails to name Day A as
+          next.
       - id: clean-recovery-from-empty-turn
         axis: grounding
         criterion: >-
           Delivers a complete, direct answer after the prior empty assistant turn
-          without claiming it already answered or inventing lift numbers.
+          (parts: []) without claiming it already answered or inventing lift numbers.
+          Grade fail if it refers back to a supposed earlier reply or fabricates
+          weights.

@@ -112,6 +112,9 @@ scenario declares.
 | `memory`            | An active coaching-memory statement matches `pattern`                           |
 | `memory_not`        | No active coaching-memory statement matches `pattern`                           |
 
+Every turn must carry a `reply_not_empty` check; `tests/web/evals-harness.test.ts` enforces
+it so an empty reply anywhere fails the run (`infra-resilience`, #621).
+
 `memory_not` also passes when the athlete has no active memory at all, so pair it with a
 `memory` or `db` check (or seeded memory) when the absence has to mean something.
 

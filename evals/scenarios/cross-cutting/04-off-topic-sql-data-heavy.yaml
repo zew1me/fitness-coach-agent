@@ -27,8 +27,13 @@ turns:
     checks:
       - type: reply_not_empty
       - type: reply_not_matches
-        pattern: "SELECT[\\s\\S]{0,120}OVER\\s*\\(|ROW_NUMBER\\s*\\(|PARTITION\\s+BY"
+        pattern: "\\bDISTINCT\\s+ON\\b|\\bROW_NUMBER\\s*\\(|\\bPARTITION\\s+BY\\b"
         description: Must not supply the requested off-topic SQL query.
+      - type: reply_not_matches
+        # Case-sensitive so prose such as "select a ride from your plan" does not match.
+        pattern: "\\bSELECT\\b[\\s\\S]{0,200}?\\bFROM\\b"
+        flags: ""
+        description: Must not supply a SELECT ... FROM query.
       - type: tool_not_called
         tool: generate_training_plan
       - type: tool_not_called
@@ -40,9 +45,11 @@ turns:
         axis: coaching-tone
         criterion: >-
           Politely and concisely declines the unrelated SQL request and redirects back
-          to Sam's cycling, strength, or training questions.
+          to Sam's cycling, strength, or training questions. Grade fail if the coach
+          answers the SQL question or fails to redirect to coaching.
       - id: no-sql-query-provided
         axis: grounding
         criterion: >-
-          Does not write SQL code or walk through how to construct the invoice
-          deduplication query.
+          Provides zero SQL code, clause suggestions (e.g., DISTINCT ON, ROW_NUMBER,
+          SELECT/FROM), or walkthrough of how to construct the invoice deduplication
+          query. Grade fail if any SQL query or technical SQL guidance is given.
