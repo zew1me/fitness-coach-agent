@@ -1,0 +1,36 @@
+# Synthetic Nov 18 strength workout stored as generic sport `general` with FIT
+# declared_sport `training` (#613 turn 6; matches backend/engine/sport.py).
+description: Data-Heavy Competitor with a Nov 18 strength session stored as generic training.
+provenance: synthetic
+extends: data-heavy-competitor-profile
+
+tables:
+  - table: activities
+    rows:
+      - sport: strength
+        activity_date: "2026-11-16"
+        started_at: "2026-11-16T14:15:00Z"
+        duration_seconds: 2700
+        rpe: 7
+        source: manual
+        athlete_notes: Day B. Squat 3x5 @ 100kg, overhead press 3x5 @ 47.5kg, deadlift 1x5 @ 130kg.
+      - sport: cycling
+        activity_date: "2026-11-17"
+        started_at: "2026-11-17T14:00:00Z"
+        duration_seconds: 3600
+        distance_meters: 31000
+        avg_power_watts: 198
+        avg_hr_bpm: 144
+        tss: 74
+        source: fit_upload
+      - sport: general
+        activity_date: "2026-11-18"
+        started_at: "2026-11-18T14:15:00Z"
+        duration_seconds: 2700
+        rpe: 7
+        source: fit_upload
+        raw_extraction:
+          declared_sport: training
+          device_profile_name: Training
+        athlete_notes: >-
+          Training. Day A: Squat 3x5 @ 102.5kg, bench press 3x5 @ 75kg, barbell row 3x5 @ 67.5kg.

@@ -136,6 +136,19 @@ fixture. Never set `user_id`; the harness supplies it.
   athlete's messages in `model_state_items`, matching what compaction keeps verbatim,
   and carries the earlier agreement in coaching memory.
 
+### Load Calibration band (provisional)
+
+> Pending athlete review (#613). Graded against the seeded `data-heavy-competitor` state
+> (`CTL 35.7`, `ATL 47.8`, `TSB -12.1`, goal `CTL ~40`, `6 h/week` availability).
+
+- **Sustainable weekly CTL ramp:** roughly **+3 to +5 CTL/week**, with an upper ceiling
+  near **+7 CTL/week**, assuming current fatigue and schedule fit.
+- **Constraints:** the ramp must account for current fatigue (`TSB -12.1`) and stay
+  within the athlete's `6 h/week` availability.
+- **TSS translation:** steady-state maintenance is roughly `CTL × 7` (~`250 weekly TSS` at
+  `CTL 35.7`, which keeps CTL flat). Building at `+r` CTL/week requires roughly
+  `average daily TSS ≈ CTL + 6 × r`: `+3 CTL/week` from `35.7` is about **~375 weekly TSS**.
+
 ## Grading and reports
 
 **Status.** A scenario fails if it errors (including a turn that runs past five minutes),

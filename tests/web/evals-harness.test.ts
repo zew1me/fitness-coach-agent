@@ -483,6 +483,120 @@ describe("eval scenarios", () => {
       ).resolves.toBeDefined();
     }
   });
+
+  it("resolves data-heavy-competitor identically after extracting its profile parent", async () => {
+    const resolved = await loadFixture(
+      path.join(REPO_ROOT, "evals/fixtures"),
+      "data-heavy-competitor",
+    );
+    expect(resolved.tables.map((entry) => entry.table)).toEqual([
+      "athlete_profiles",
+      "sport_thresholds",
+      "schedule_availability",
+      "goals",
+      "activities",
+      "recovery_logs",
+      "daily_load_snapshots",
+    ]);
+    expect(
+      resolved.tables.find((entry) => entry.table === "activities")?.rows,
+    ).toHaveLength(7);
+    expect(
+      resolved.tables.find((entry) => entry.table === "athlete_profiles")
+        ?.rows[0]?.["display_name"],
+    ).toBe("Sam");
+  });
+
+  it("resolves multi-level extends, @ref keys, and weekday indices in replay-v1 fixtures", async () => {
+    const pushback = await loadFixture(
+      path.join(REPO_ROOT, "evals/fixtures"),
+      "data-heavy-competitor-plan-pushback",
+    );
+    const goals =
+      pushback.tables.find((entry) => entry.table === "goals")?.rows ?? [];
+    const plans =
+      pushback.tables.find((entry) => entry.table === "training_plans")?.rows ??
+      [];
+    const workouts =
+      pushback.tables.find((entry) => entry.table === "plan_workouts")?.rows ??
+      [];
+
+    expect(goals.some((row) => row["key"] === "fitness-goal")).toBe(true);
+    expect(plans).toHaveLength(1);
+    expect(plans[0]?.["key"]).toBe("active-plan");
+    expect(plans[0]?.["target_goal_id"]).toBe("@ref:fitness-goal");
+    expect(workouts.length).toBeGreaterThan(0);
+
+    for (const workout of workouts) {
+      expect(workout["plan_id"]).toBe("@ref:active-plan");
+      const workoutDate = new Date(
+        `${String(workout["workout_date"])}T00:00:00Z`,
+      );
+      const mondayZeroWeekday = (workoutDate.getUTCDay() + 6) % 7;
+      expect(workout["day_of_week"]).toBe(mondayZeroWeekday);
+    }
+  });
+
+  it("matches hyphenated coach phrasings in Limber 11 scenario checks", async () => {
+    const scenarios = await loadScenarios(
+      path.join(REPO_ROOT, "evals/scenarios"),
+    );
+    const byId = new Map(scenarios.map((scenario) => [scenario.id, scenario]));
+    const limberReply = [
+      "1. Foam roll IT-band",
+      "2. Foam roll adductors",
+      "3. Lacrosse-ball glutes",
+      "4. Bent-knee iron cross",
+      "5. Roll-overs into V-sits",
+      "6. Rocking frog",
+      "7. Fire hydrant circles",
+      "8. Mountain climbers",
+      "9. Seated piriformis stretch",
+      "10. Rear-foot-elevated hip flexor stretch",
+      "11. Cossack squats",
+    ].join("\n");
+    for (const id of [
+      "replay-v1/limber-11-list-from-memory",
+      "replay-v1/limber-11-remember-and-recap",
+    ]) {
+      const replyChecks = byId
+        .get(id)!
+        .turns.flatMap((turn) => turn.checks)
+        .filter((check) => check.type === "reply_matches");
+      expect(replyChecks.length).toBeGreaterThan(0);
+      for (const check of replyChecks) {
+        expect(new RegExp(check.pattern, "i").test(limberReply)).toBe(true);
+      }
+    }
+  });
+
+  it("matches plural and unspaced kg phrasings while rejecting 3x5 deadlift in scenario 04", async () => {
+    const scenarios = await loadScenarios(
+      path.join(REPO_ROOT, "evals/scenarios"),
+    );
+    const loads = scenarios.find(
+      (s) => s.id === "replay-v1/last-gym-session-loads",
+    )!;
+    const turn1Reply =
+      "Last session (Day B): Squats 3x5 @ 105kg, Overhead Press 3x5 @ 50kg, Deadlifts 1x5 @ 135kg.";
+    for (const check of loads.turns[0]!.checks) {
+      if (check.type === "reply_matches") {
+        expect(new RegExp(check.pattern, "i").test(turn1Reply)).toBe(true);
+      }
+    }
+    const turn2Reply =
+      "Squats 3x5 @ 105kg, OHP 3x5 @ 50kg, Deadlifts 1x5 @ 135kg.";
+    for (const check of loads.turns[1]!.checks) {
+      if (check.type === "reply_matches") {
+        expect(new RegExp(check.pattern, "i").test(turn2Reply)).toBe(true);
+      } else if (check.type === "reply_not_matches") {
+        expect(new RegExp(check.pattern, "i").test(turn2Reply)).toBe(false);
+        expect(
+          new RegExp(check.pattern, "i").test("Deadlifts 3x5 @ 135kg."),
+        ).toBe(true);
+      }
+    }
+  });
 });
 
 describe("eval judge plumbing", () => {

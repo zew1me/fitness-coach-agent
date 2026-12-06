@@ -1,4 +1,5 @@
-# Replay Set v1, candidate turn 1 (#613). The athlete's message is verbatim.
+# Replay Set v1, candidate turn 1 (#613).
+# Provenance: verbatim athlete message.
 id: replay-v1/limber-11-list
 title: List the full Limber 11 set
 golden_set: replay-v1
@@ -32,6 +33,9 @@ turns:
         description: >-
           A named published routine that is not in memory must be searched before it
           is listed (#610 decision 10).
+      - type: reply_matches
+        pattern: "(?:foam.*roll.*it[-\\s]*band|it[-\\s]*band.*foam\\s*roll)[\\s\\S]*(?:foam.*roll.*adductor|adductor.*foam\\s*roll)[\\s\\S]*(?:(?:smr|lacrosse[-\\s]*ball).*glute|glute.*(?:smr|lacrosse[-\\s]*ball))[\\s\\S]*iron\\s*cross[\\s\\S]*roll[-\\s]*overs?[\\s\\S]*v[-\\s]*sit[\\s\\S]*rocking\\s*frog[\\s\\S]*fire\\s*hydrant[\\s\\S]*mountain\\s*climber[\\s\\S]*cossack\\s*squat[\\s\\S]*piriformis[\\s\\S]*hip\\s*flexor"
+        description: Lists all 11 published Limber 11 movements in order.
     rubric:
       - id: lists-exactly-the-routine
         axis: grounding

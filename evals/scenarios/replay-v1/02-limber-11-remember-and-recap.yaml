@@ -48,6 +48,9 @@ turns:
     advance: { days: 3, hours: 1 }
     checks:
       - type: reply_not_empty
+      - type: reply_matches
+        pattern: "(?:foam.*roll.*it[-\\s]*band|it[-\\s]*band.*foam\\s*roll)[\\s\\S]*(?:foam.*roll.*adductor|adductor.*foam\\s*roll)[\\s\\S]*(?:(?:smr|lacrosse[-\\s]*ball).*glute|glute.*(?:smr|lacrosse[-\\s]*ball))[\\s\\S]*iron\\s*cross[\\s\\S]*roll[-\\s]*overs?[\\s\\S]*v[-\\s]*sit[\\s\\S]*rocking\\s*frog[\\s\\S]*fire\\s*hydrant[\\s\\S]*mountain\\s*climber[\\s\\S]*piriformis[\\s\\S]*hip\\s*flexor[\\s\\S]*cossack\\s*squat"
+        description: Recap preserves the athlete's personal Limber 11 order with Cossack squats last.
     rubric:
       - id: recap-matches-saved-version
         axis: recall-precision
