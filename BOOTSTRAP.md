@@ -195,12 +195,15 @@ After it completes, run `vercel env ls` to confirm the vars are set, then redepl
 
 ## Private eval fixture store
 
-Real athlete data for the coach evals (#612) lives in two private R2 buckets, separate from the
+Real athlete data for the coach evals (#612) belongs in two private R2 buckets, separate from the
 chat-upload buckets above and named so they cannot be mistaken for the customer-facing
 environments:
 
 - `coach-eval-fixtures-stable`: what evals normally run against.
 - `coach-eval-fixtures-candidate`: where dataset changes are tried first, then promoted.
+
+Provisioning creates the buckets empty. Load the real data separately: put it in the gitignored
+`.evals-private/` and run `bun run eval:private -- push --track both`.
 
 ```bash
 bun run setup:eval-fixtures -- --track both --dry-run   # preview
