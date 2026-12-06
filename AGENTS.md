@@ -361,6 +361,22 @@ an activity silently fail to match its planned workout — and potentially match
 else's. `"general"` is the honest answer when the file does not say, and the coach is
 instructed to ask.
 
+### FIT laps, strength sets and interval structure (#623)
+
+FIT recordings store per-lap splits (`laps`), strength sets (`sets`, each with slot-aligned
+`exercises` category/subtype pairs) and a scalar `interval_summary` in `raw_extraction`. Laps
+and sets are capped at `MAX_SERIALIZED_FIT_LAPS`/`MAX_SERIALIZED_FIT_SETS` (with
+`*_total_count`/`*_truncated` when hit) and exercises at `MAX_SERIALIZED_FIT_SET_EXERCISES`.
+`activity_summary.session` carries `lap_count`, `set_count` (working sets only; Garmin's
+interleaved rest sets are `rest_set_count`) and `interval_summary`. A lap's phase falls back to
+its `wkt_step_index` → `workout_step` intensity when the lap itself only says `active`.
+
+Responses carrying many activities (`get-recent-activities`, `/api/calendar`, zip uploads)
+keep lap/set arrays only for the first few activities that have them (none for the calendar)
+and mark the rest with a top-level `fit_structure_omitted`, so they stay far below Vercel's
+4.5 MB response limit and the coach's context budget. Keep any new multi-activity response
+behind `_bound_fit_structure`/`_without_fit_structure` in `api/index.py`.
+
 ### Activity ingestion is being redesigned — read the design before changing a write path
 
 Activities are stored today exactly as ingested, so one workout arriving twice (a FIT upload

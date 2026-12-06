@@ -561,7 +561,13 @@ async def test_single_and_zip_uploads_persist_and_expose_fit_laps_and_sets(
     ]
     assert strength_act["raw_extraction"]["sets"][0]["weight_kg"] == 60.5
     assert "weight_kg" not in strength_act["raw_extraction"]["sets"][1]
-    assert strength_act["activity_summary"]["session"]["set_count"] == 4
+    # Three working sets plus Garmin's interleaved rest set, counted apart.
+    assert strength_act["activity_summary"]["session"]["set_count"] == 3
+    assert strength_act["activity_summary"]["session"]["rest_set_count"] == 1
+    assert strength_act["raw_extraction"]["working_set_count"] == 3
+    assert strength_act["raw_extraction"]["rest_set_count"] == 1
+    # fitparse yields naive UTC timestamps; they are serialized with an explicit offset.
+    assert strength_act["raw_extraction"]["sets"][0]["start_time"].endswith("+00:00")
 
     assert len(steady_act["raw_extraction"]["laps"]) == 1
     assert "interval_summary" not in steady_act["raw_extraction"]
@@ -715,27 +721,7 @@ def test_binary_fit_resolves_lap_phase_through_wkt_step_index(tmp_path: Path) ->
 def _bulky_fit_activity(index: int) -> Activity:
     """An activity at the per-activity laps/sets caps with realistic worst-case field sizes."""
     start = datetime(2026, 1, 1, 6, 0, tzinfo=UTC) + timedelta(days=index)
-    laps = [
-        FitLap(
-            lap_index=lap + 1,
-            start_time=(start + timedelta(minutes=lap)).isoformat(),
-            elapsed_duration_seconds=61.25,
-            moving_duration_seconds=60.75,
-            distance_meters=412.3,
-            elevation_gain_meters=3.4,
-            avg_hr_bpm=165,
-            max_hr_bpm=181,
-            avg_power_watts=312,
-            normalized_power_watts=318,
-            avg_cadence_rpm=96,
-            intensity="interval",
-            lap_trigger="fitness_equipment",
-            sport="cycling",
-            sub_sport="indoor_cycling",
-            wkt_step_index=lap,
-        ).to_dict()
-        for lap in range(MAX_SERIALIZED_FIT_LAPS)
-    ]
+    laps = [_bulky_fit_lap(lap).to_dict() for lap in range(MAX_SERIALIZED_FIT_LAPS)]
     sets = [
         FitSet(
             set_index=item + 1,
@@ -840,7 +826,8 @@ async def test_list_reads_stay_far_below_vercel_response_limit(
     for item in recent[3:]:
         assert "laps" not in item["raw_extraction"]
         assert "sets" not in item["raw_extraction"]
-        assert item["raw_extraction"]["fit_structure_omitted"] == ["laps", "sets"]
+        assert item["fit_structure_omitted"] == ["laps", "sets"]
+        assert "fit_structure_omitted" not in item["raw_extraction"]
         # Counts and the scalar interval summary survive on every row.
         assert item["raw_extraction"]["interval_summary"]["total_laps"] == 100
         assert item["activity_summary"]["session"]["lap_count"] == 100
@@ -873,3 +860,115 @@ async def test_recent_activities_without_omission_has_no_structure_note(
     body = resp.json()
     assert "fit_structure_note" not in body
     assert all(len(item["raw_extraction"]["laps"]) == 100 for item in body["activities"])
+
+
+def _bulky_parsed_activity() -> ParsedActivity:
+    """A parsed recording at the lap/set/exercise caps with worst-case field sizes."""
+    start = datetime(2026, 7, 18, 6, 0, tzinfo=UTC)
+    laps = [_bulky_fit_lap(index) for index in range(MAX_SERIALIZED_FIT_LAPS)]
+    exercise = {
+        "category": "shoulder_stability",
+        "category_id": 25,
+        "subtype": "single_arm_kettlebell_overhead_press_with_rotation",
+        "subtype_id": 40000,
+    }
+    sets = [
+        FitSet(
+            set_index=index + 1,
+            set_type="active",
+            repetitions=12,
+            weight_kg=102.5,
+            weight_display_unit="kilogram",
+            duration_seconds=45.25,
+            exercises=[exercise] * 8,
+            start_time=(start + timedelta(minutes=index)).isoformat(),
+            wkt_step_index=index,
+        )
+        for index in range(MAX_SERIALIZED_FIT_SETS)
+    ]
+    return ParsedActivity(
+        sport="cycling",
+        activity_date=start.date(),
+        started_at=start,
+        duration_seconds=6000,
+        laps=laps,
+        sets=sets,
+        interval_summary={"total_laps": len(laps), "work_lap_count": len(laps)},
+    )
+
+
+def _bulky_fit_lap(index: int) -> FitLap:
+    """One lap with every field populated at realistic worst-case widths."""
+    start = datetime(2026, 7, 18, 6, 0, tzinfo=UTC)
+    return FitLap(
+        lap_index=index + 1,
+        start_time=(start + timedelta(minutes=index)).isoformat(),
+        elapsed_duration_seconds=61.25,
+        moving_duration_seconds=60.75,
+        distance_meters=412.3,
+        elevation_gain_meters=3.4,
+        avg_hr_bpm=165,
+        max_hr_bpm=181,
+        avg_power_watts=312,
+        normalized_power_watts=318,
+        avg_cadence_rpm=96,
+        intensity="interval",
+        lap_trigger="fitness_equipment",
+        sport="cycling",
+        sub_sport="indoor_cycling",
+        wkt_step_index=index,
+    )
+
+
+@pytest.mark.asyncio
+async def test_zip_upload_response_bounds_fit_structure(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_repo = _InMemoryActivityRepo()
+    monkeypatch.setattr(api_index, "repo", fake_repo)
+    monkeypatch.setattr(
+        api_index, "_parse_uploaded_activity_file", lambda _fmt, _bytes: _bulky_parsed_activity()
+    )
+    member_count = api_index._ZIP_MAX_PROCESSED_MEMBERS
+    archive = _build_zip_bytes(
+        {f"ride-{index}.fit": f"fit-{index}".encode() for index in range(member_count)}
+    )
+
+    async def fake_download(*, user_id: str, object_key: str) -> bytes:
+        del user_id, object_key
+        return archive
+
+    monkeypatch.setattr(api_index.r2_service, "download_file_bytes", fake_download)
+    restore_user = _override_user()
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            resp = await client.post(
+                "/api/engine/process-uploaded-zip",
+                json={
+                    "content_type": "application/zip",
+                    "filename": "bulk.zip",
+                    "object_key": "users/athlete-fit-623/bulk.zip",
+                    "public_url": None,
+                },
+            )
+    finally:
+        restore_user()
+
+    assert resp.status_code == 200
+    # Every member is persisted in full; only the response is trimmed.
+    assert len(fake_repo.activities) == member_count
+    assert all(
+        len((saved.raw_extraction or {})["laps"]) == MAX_SERIALIZED_FIT_LAPS
+        for saved in fake_repo.activities
+    )
+    assert len(resp.content) < _VERCEL_RESPONSE_LIMIT_BYTES // 4
+    body = resp.json()
+    activities = [entry["activity"] for entry in body["processed"]]
+    assert len(activities) == member_count
+    for activity in activities[:3]:
+        assert len(activity["raw_extraction"]["laps"]) == MAX_SERIALIZED_FIT_LAPS
+        assert "fit_structure_omitted" not in activity
+    for activity in activities[3:]:
+        assert activity["fit_structure_omitted"] == ["laps", "sets"]
+        assert activity["activity_summary"]["session"]["lap_count"] == MAX_SERIALIZED_FIT_LAPS
+        assert activity["activity_summary"]["session"]["set_count"] == MAX_SERIALIZED_FIT_SETS
+    assert "fit_structure_note" in body

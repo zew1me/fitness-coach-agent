@@ -1181,35 +1181,74 @@ async def get_calendar(
         "planned_workouts": planned_payload,
         # The calendar never shows per-lap/per-set detail; keep a 200-day range bounded.
         "activities": [
-            _activity_list_item(activity, include_fit_structure=False) for activity in activities
+            _without_fit_structure(activity.model_dump(mode="json")) for activity in activities
         ],
     }
 
 
 # Per-activity FIT laps/sets are capped (MAX_SERIALIZED_FIT_LAPS/SETS) but can still reach
-# ~100 KB, so a 100-activity list read could exceed Vercel's 4.5 MB response limit. List
-# reads therefore keep that detail only for the newest few activities; counts and the
-# scalar interval summary stay in `activity_summary` for every row (#623).
-_RECENT_ACTIVITIES_WITH_FIT_STRUCTURE = 3
+# ~180 KB, so a response carrying many activities (a 100-row list read, a 20-member zip)
+# could exceed Vercel's 4.5 MB response limit and flood the coach's context. Such responses
+# keep that detail only for the first few activities carrying it; counts and the scalar
+# interval summary stay in `activity_summary` for every row (#623).
+_MAX_ACTIVITIES_WITH_FIT_STRUCTURE = 3
 _FIT_STRUCTURE_DETAIL_KEYS = ("laps", "sets")
+_FIT_STRUCTURE_NOTE = (
+    f"Per-lap and per-set detail is included only for the first "
+    f"{_MAX_ACTIVITIES_WITH_FIT_STRUCTURE} activities that carry it; activities marked "
+    "fit_structure_omitted keep lap/set counts and the interval summary in "
+    "activity_summary.session. Filter get_recent_activities by sport to bring an older "
+    "session's detail into view."
+)
 
 
-def _activity_list_item(activity: Activity, *, include_fit_structure: bool) -> dict[str, object]:
-    """Serialize an activity for a list read, optionally omitting bulky FIT lap/set arrays."""
-    dumped = activity.model_dump(mode="json")
+def _without_fit_structure(dumped: dict[str, object]) -> dict[str, object]:
+    """Drop bulky FIT lap/set arrays from a serialized activity, marking what was omitted.
+
+    The marker sits beside ``raw_extraction`` so the stored evidence shape is not mixed
+    with response-only metadata.
+    """
     raw_extraction = dumped.get("raw_extraction")
-    if include_fit_structure or not isinstance(raw_extraction, dict):
+    if not isinstance(raw_extraction, dict):
         return dumped
     omitted = [key for key in _FIT_STRUCTURE_DETAIL_KEYS if key in raw_extraction]
-    if omitted:
-        trimmed = {
-            key: value
-            for key, value in raw_extraction.items()
-            if key not in _FIT_STRUCTURE_DETAIL_KEYS
-        }
-        trimmed["fit_structure_omitted"] = omitted
-        dumped["raw_extraction"] = trimmed
-    return dumped
+    if not omitted:
+        return dumped
+    trimmed = {
+        key: value for key, value in raw_extraction.items() if key not in _FIT_STRUCTURE_DETAIL_KEYS
+    }
+    return {**dumped, "raw_extraction": trimmed, "fit_structure_omitted": omitted}
+
+
+def _bound_fit_structure(activities: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Keep FIT lap/set detail on the first few activities carrying it; trim the rest."""
+    detailed = 0
+    bounded: list[dict[str, object]] = []
+    for dumped in activities:
+        if detailed < _MAX_ACTIVITIES_WITH_FIT_STRUCTURE:
+            raw_extraction = dumped.get("raw_extraction")
+            if isinstance(raw_extraction, dict) and any(
+                key in raw_extraction for key in _FIT_STRUCTURE_DETAIL_KEYS
+            ):
+                detailed += 1
+            bounded.append(dumped)
+        else:
+            bounded.append(_without_fit_structure(dumped))
+    return bounded
+
+
+def _bound_zip_fit_structure(processed: list[dict[str, object]]) -> bool:
+    """Apply the FIT detail bound to a zip's saved activities in place; True if any trimmed."""
+    positions = [
+        index
+        for index, entry in enumerate(processed)
+        if entry.get("kind") == "activity" and isinstance(entry.get("activity"), dict)
+    ]
+    originals = [cast(dict[str, object], processed[index]["activity"]) for index in positions]
+    bounded = _bound_fit_structure(originals)
+    for index, dumped in zip(positions, bounded, strict=True):
+        processed[index] = {**processed[index], "activity": dumped}
+    return any("fit_structure_omitted" in dumped for dumped in bounded)
 
 
 def _nutrition_focus_by_week(plan: TrainingPlan | None) -> dict[int, str]:
@@ -1814,6 +1853,11 @@ def _attach_fit_structure_to_raw_extraction(
             raw_extraction["laps_total_count"] = len(parsed.laps)
             raw_extraction["laps_truncated"] = True
     if parsed.sets:
+        # Garmin interleaves a `rest` set between working sets; count them apart so the
+        # summary never reports rests as sets the athlete lifted.
+        rest_sets = sum(1 for fit_set in parsed.sets if fit_set.set_type == "rest")
+        raw_extraction["working_set_count"] = len(parsed.sets) - rest_sets
+        raw_extraction["rest_set_count"] = rest_sets
         raw_extraction["sets"] = [
             fit_set.to_dict() for fit_set in parsed.sets[:MAX_SERIALIZED_FIT_SETS]
         ]
@@ -2367,7 +2411,14 @@ async def process_uploaded_zip_endpoint(
         len(processed),
         skipped_count,
     )
-    return {"processed": processed, "skipped_count": skipped_count, "status": "ok"}
+    response: dict[str, object] = {
+        "processed": processed,
+        "skipped_count": skipped_count,
+        "status": "ok",
+    }
+    if _bound_zip_fit_structure(processed):
+        response["fit_structure_note"] = _FIT_STRUCTURE_NOTE
+    return response
 
 
 def _build_fitness_metrics(
@@ -2629,25 +2680,10 @@ async def get_recent_activities(
         payload.sport,
         len(activities),
     )
-    items = [
-        _activity_list_item(
-            activity, include_fit_structure=index < _RECENT_ACTIVITIES_WITH_FIT_STRUCTURE
-        )
-        for index, activity in enumerate(activities)
-    ]
+    items = _bound_fit_structure([activity.model_dump(mode="json") for activity in activities])
     response: dict[str, object] = {"activities": items}
-    structure_omitted = any(
-        key in (activity.raw_extraction or {})
-        for activity in activities[_RECENT_ACTIVITIES_WITH_FIT_STRUCTURE:]
-        for key in _FIT_STRUCTURE_DETAIL_KEYS
-    )
-    if structure_omitted:
-        response["fit_structure_note"] = (
-            f"Per-lap and per-set detail is included only for the newest "
-            f"{_RECENT_ACTIVITIES_WITH_FIT_STRUCTURE} activities; older rows keep lap/set "
-            "counts and the interval summary in activity_summary.session. Narrow by sport "
-            "or lower the limit to see an older session's detail."
-        )
+    if any("fit_structure_omitted" in item for item in items):
+        response["fit_structure_note"] = _FIT_STRUCTURE_NOTE
     return response
 
 

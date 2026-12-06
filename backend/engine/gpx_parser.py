@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime, timedelta
+from functools import cache
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -745,7 +746,8 @@ def _fit_float(value: Any, *, digits: int) -> float | None:
 
 def _fit_iso_timestamp(value: Any) -> str | None:
     if isinstance(value, datetime):
-        return value.isoformat()
+        # fitparse yields naive datetimes that are UTC; say so, as `started_at` does.
+        return (value if value.tzinfo is not None else value.replace(tzinfo=UTC)).isoformat()
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
@@ -814,7 +816,11 @@ def _extract_fit_workout_step_intensities(fit: Any) -> dict[int, str]:
         if intensity is None:
             continue
         step_index = _fit_message_index(fields_by_name.get("message_index"))
-        step_intensities[seq_idx if step_index is None else step_index] = intensity
+        if step_index is None:
+            # Position is only a fallback; never let it displace an explicitly indexed step.
+            step_intensities.setdefault(seq_idx, intensity)
+        else:
+            step_intensities[step_index] = intensity
     return step_intensities
 
 
@@ -962,6 +968,7 @@ def _decode_exercise_entry(value: Any, table: dict[int, str]) -> tuple[str | Non
     return scalar, matched_id
 
 
+@cache
 def _exercise_category_table() -> dict[int, str]:
     from fitparse.profile import FIELD_TYPES
 
@@ -970,6 +977,7 @@ def _exercise_category_table() -> dict[int, str]:
     return table
 
 
+@cache
 def _exercise_subtype_table(category: str | None) -> dict[int, str]:
     """Subtype IDs are namespaced per category (``<category>_exercise_name``)."""
     if category is None:
@@ -1111,14 +1119,17 @@ def _add_work_lap_metrics(summary: dict[str, Any], work_laps: list[FitLap]) -> N
     if work_distances:
         summary["work_total_distance_meters"] = round(sum(work_distances), 1)
 
+    power_laps = [lap for lap in work_laps if lap.avg_power_watts is not None]
     positive_power_pairs = [
         (lap.avg_power_watts, dur)
-        for lap in work_laps
+        for lap in power_laps
         if lap.avg_power_watts is not None and (dur := _lap_duration(lap)) is not None and dur > 0
     ]
     avg_power = _weighted_mean_int(positive_power_pairs)
     if avg_power is not None:
         summary["work_avg_power_watts"] = avg_power
+        if len(positive_power_pairs) < len(power_laps):
+            summary["work_avg_power_partial"] = True
         if len(positive_power_pairs) >= _MIN_WORK_POWER_SPREAD_LAPS:
             powers = [val for val, _ in positive_power_pairs]
             summary["work_min_power_watts"] = min(powers)
@@ -1130,6 +1141,9 @@ def _add_work_lap_metrics(summary: dict[str, Any], work_laps: list[FitLap]) -> N
     avg_hr = _weighted_mean_int(hr_pairs)
     if avg_hr is not None:
         summary["work_avg_hr_bpm"] = avg_hr
+        # Like the duration totals, flag a mean that could not weight every lap.
+        if any(weight is None or weight <= 0 for _, weight in hr_pairs):
+            summary["work_avg_hr_partial"] = True
 
     max_hrs = [lap.max_hr_bpm for lap in work_laps if lap.max_hr_bpm is not None]
     if max_hrs:

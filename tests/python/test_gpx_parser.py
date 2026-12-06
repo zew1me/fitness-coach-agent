@@ -860,6 +860,8 @@ def test_parse_fit_zero_and_unknown_duration_laps_do_not_skew_work_metrics(
     assert summary["work_duration_partial"] is True
     # Duration-weighted over the two timed laps only: (300*300 + 280*100) / 400.
     assert summary["work_avg_power_watts"] == 295
+    assert summary["work_avg_power_partial"] is True
+    assert summary["work_avg_hr_partial"] is True
     assert summary["work_min_power_watts"] == 280
     assert summary["work_max_power_watts"] == 300
     assert summary["work_avg_hr_bpm"] == round((170 * 300 + 176 * 100) / 400)
@@ -1103,3 +1105,26 @@ def test_parse_fit_multisport_with_ambiguous_lap_ownership_has_no_interval_summa
     assert isinstance(activity, ParsedActivity)
     assert activity.laps is not None
     assert activity.interval_summary is None
+
+
+def test_parse_fit_positional_step_fallback_never_displaces_an_indexed_step(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport="running", total_timer_time=600)]
+    _patch_fitparse["workout_step"] = [
+        # Explicit index 1 = interval, written before a step whose index is missing.
+        _FakeMessage([_FakeField("message_index", 1, 1), _FakeField("intensity", "interval")]),
+        # No message_index: falls back to its position (1), which is already taken.
+        _FakeMessage([_FakeField("intensity", "rest")]),
+    ]
+    _patch_fitparse["lap"] = [
+        _fit_message(total_timer_time=300.0, intensity="active", wkt_step_index=1),
+        _fit_message(total_timer_time=300.0, intensity="recovery"),
+    ]
+
+    activity = parse_fit(tmp_path / "collide.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.laps is not None
+    assert activity.laps[0].intensity == "interval"

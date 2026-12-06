@@ -237,9 +237,11 @@ def _add_fit_structure_summary(summary: dict[str, Any], raw_extraction: dict[str
     if raw_extraction.get("interval_summary") is not None:
         summary["session"]["interval_summary"] = raw_extraction["interval_summary"]
     if raw_extraction.get("sets"):
-        summary["session"]["set_count"] = raw_extraction.get(
-            "sets_total_count", len(raw_extraction["sets"])
-        )
+        # `set_count` is working sets only; Garmin's interleaved rest sets are separate.
+        if raw_extraction.get("working_set_count") is not None:
+            summary["session"]["set_count"] = raw_extraction["working_set_count"]
+        if raw_extraction.get("rest_set_count"):
+            summary["session"]["rest_set_count"] = raw_extraction["rest_set_count"]
 
 
 def _add_activity_session_summary(summary: dict[str, Any], activity: Activity) -> None:
