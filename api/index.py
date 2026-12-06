@@ -38,6 +38,8 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from backend.config import settings
 from backend.engine.gpx_parser import (
+    MAX_SERIALIZED_FIT_LAPS,
+    MAX_SERIALIZED_FIT_SETS,
     ParsedActivity,
     ParsedCourse,
     parse_fit,
@@ -1768,6 +1770,31 @@ def _parse_uploaded_activity_file(
         return parser(tmp.name)
 
 
+def _attach_fit_structure_to_raw_extraction(
+    raw_extraction: dict[str, object], parsed: ParsedActivity
+) -> None:
+    """Attach bounded FIT lap, strength set, and interval structure payloads when present.
+
+    Laps and sets are capped at ``MAX_SERIALIZED_FIT_LAPS`` / ``MAX_SERIALIZED_FIT_SETS``
+    entries to keep JSONB storage and coach tool responses bounded; total counts and a
+    truncation flag are recorded whenever a cap is hit.
+    """
+    if parsed.laps:
+        raw_extraction["laps"] = [lap.to_dict() for lap in parsed.laps[:MAX_SERIALIZED_FIT_LAPS]]
+        if len(parsed.laps) > MAX_SERIALIZED_FIT_LAPS:
+            raw_extraction["laps_total_count"] = len(parsed.laps)
+            raw_extraction["laps_truncated"] = True
+    if parsed.sets:
+        raw_extraction["sets"] = [
+            fit_set.to_dict() for fit_set in parsed.sets[:MAX_SERIALIZED_FIT_SETS]
+        ]
+        if len(parsed.sets) > MAX_SERIALIZED_FIT_SETS:
+            raw_extraction["sets_total_count"] = len(parsed.sets)
+            raw_extraction["sets_truncated"] = True
+    if parsed.interval_summary is not None:
+        raw_extraction["interval_summary"] = parsed.interval_summary
+
+
 # The keyword-only arguments keep the two upload call sites explicit.
 def _build_uploaded_activity_or_course(  # noqa: PLR0913
     *,
@@ -1791,6 +1818,24 @@ def _build_uploaded_activity_or_course(  # noqa: PLR0913
         )
         return parsed
 
+    raw_extraction: dict[str, object] = {
+        "activity_date_source": (
+            "fit_local_timestamp"
+            if parsed.utc_offset_seconds is not None and parsed.started_at is not None
+            else "utc_fallback"
+        ),
+        "content_type": content_type,
+        "declared_sport": parsed.declared_sport,
+        "device_profile_name": parsed.device_profile_name,
+        "filename": filename,
+        "hrv": parsed.hrv_summary,
+        "public_url": public_url,
+        "rr_interval_count": len(parsed.rr_intervals_ms or []),
+        "sub_sport": parsed.sub_sport,
+        "utc_offset_seconds": parsed.utc_offset_seconds,
+    }
+    _attach_fit_structure_to_raw_extraction(raw_extraction, parsed)
+
     activity = Activity(
         user_id=user_id,
         sport=parsed.sport,
@@ -1805,22 +1850,7 @@ def _build_uploaded_activity_or_course(  # noqa: PLR0913
         avg_cadence_rpm=parsed.avg_cadence_rpm,
         source=_activity_source_for_format(file_format),
         source_file_key=object_key,
-        raw_extraction={
-            "activity_date_source": (
-                "fit_local_timestamp"
-                if parsed.utc_offset_seconds is not None and parsed.started_at is not None
-                else "utc_fallback"
-            ),
-            "content_type": content_type,
-            "declared_sport": parsed.declared_sport,
-            "device_profile_name": parsed.device_profile_name,
-            "filename": filename,
-            "hrv": parsed.hrv_summary,
-            "public_url": public_url,
-            "rr_interval_count": len(parsed.rr_intervals_ms or []),
-            "sub_sport": parsed.sub_sport,
-            "utc_offset_seconds": parsed.utc_offset_seconds,
-        },
+        raw_extraction=raw_extraction,
     )
     activity = activity.model_copy(
         update={"activity_summary": build_activity_summary_from_fields(activity)}

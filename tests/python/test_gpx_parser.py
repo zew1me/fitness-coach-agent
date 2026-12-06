@@ -3,13 +3,21 @@ from pathlib import Path
 
 import pytest
 
-from backend.engine.gpx_parser import ParsedActivity, ParsedCourse, parse_fit, parse_tcx
+from backend.engine.gpx_parser import (
+    FitLap,
+    FitSet,
+    ParsedActivity,
+    ParsedCourse,
+    parse_fit,
+    parse_tcx,
+)
 
 
 class _FakeField:
-    def __init__(self, name: str, value: object) -> None:
+    def __init__(self, name: str, value: object, raw_value: object = None) -> None:
         self.name = name
         self.value = value
+        self.raw_value = raw_value
 
 
 class _FakeMessage:
@@ -517,3 +525,290 @@ def test_parse_fit_course_record_stream_starting_part_way_does_not_invent_distan
     # 1000 m of travel, not 6000.
     assert course.profile.distance_meters == 1000.0
     assert course.profile.avg_grade_pct == 8.0
+
+
+# --- FIT laps, strength sets, and interval structure (#623) -------------------
+
+
+def test_parse_fit_extracts_multi_lap_interval_structure(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    start = datetime(2026, 7, 10, 7, 0, tzinfo=UTC)
+    _patch_fitparse["session"] = [
+        _fit_message(sport="cycling", start_time=start, total_timer_time=2700),
+    ]
+    _patch_fitparse["lap"] = [
+        _fit_message(
+            start_time=start,
+            total_elapsed_time=600.0,
+            total_timer_time=600.0,
+            total_distance=5000.0,
+            total_ascent=30.0,
+            avg_heart_rate=132,
+            max_heart_rate=142,
+            avg_power=160,
+            normalized_power=165,
+            avg_cadence=88,
+            intensity="warmup",
+            lap_trigger="time",
+            sport="cycling",
+            sub_sport="road",
+        ),
+        _fit_message(
+            start_time=start + timedelta(minutes=10),
+            total_elapsed_time=300.0,
+            total_timer_time=300.0,
+            total_distance=3200.0,
+            avg_heart_rate=170,
+            max_heart_rate=178,
+            avg_power=290,
+            normalized_power=294,
+            avg_cadence=95,
+            intensity=5,  # FIT SDK 21.x `interval`
+            lap_trigger="time",
+            sport="cycling",
+        ),
+        _fit_message(
+            start_time=start + timedelta(minutes=15),
+            total_elapsed_time=120.0,
+            total_timer_time=120.0,
+            avg_heart_rate=142,
+            avg_power=130,
+            intensity=4,  # FIT SDK 21.x `recovery`
+            lap_trigger="time",
+        ),
+        _fit_message(
+            start_time=start + timedelta(minutes=17),
+            total_elapsed_time=300.0,
+            total_timer_time=300.0,
+            total_distance=3100.0,
+            avg_heart_rate=174,
+            max_heart_rate=182,
+            avg_power=280,
+            normalized_power=285,
+            avg_cadence=93,
+            intensity=5,
+            lap_trigger="time",
+            sport="cycling",
+        ),
+        _fit_message(
+            start_time=start + timedelta(minutes=22),
+            total_elapsed_time=600.0,
+            total_timer_time=600.0,
+            avg_heart_rate=135,
+            avg_power=145,
+            intensity="cooldown",
+            lap_trigger="session_end",
+        ),
+    ]
+
+    activity = parse_fit(tmp_path / "intervals.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.laps is not None
+    assert len(activity.laps) == 5
+    assert activity.sets is None
+    assert isinstance(activity.laps[0], FitLap)
+    assert activity.laps[0].to_dict() == {
+        "lap_index": 1,
+        "start_time": start.isoformat(),
+        "elapsed_duration_seconds": 600.0,
+        "moving_duration_seconds": 600.0,
+        "distance_meters": 5000.0,
+        "elevation_gain_meters": 30.0,
+        "avg_hr_bpm": 132,
+        "max_hr_bpm": 142,
+        "avg_power_watts": 160,
+        "normalized_power_watts": 165,
+        "avg_cadence_rpm": 88,
+        "intensity": "warmup",
+        "lap_trigger": "time",
+        "sport": "cycling",
+        "sub_sport": "road",
+    }
+    assert activity.laps[1].intensity == "interval"
+    assert activity.laps[2].intensity == "recovery"
+    assert "avg_cadence_rpm" not in activity.laps[2].to_dict()
+    assert activity.interval_summary == {
+        "total_laps": 5,
+        "work_lap_count": 2,
+        "recovery_lap_count": 1,
+        "warmup_lap_count": 1,
+        "cooldown_lap_count": 1,
+        "work_total_duration_seconds": 600.0,
+        "work_durations_seconds": [300.0, 300.0],
+        "work_total_distance_meters": 6300.0,
+        "work_avg_power_watts": 285,
+        "work_min_power_watts": 280,
+        "work_max_power_watts": 290,
+        "work_avg_hr_bpm": 172,
+        "work_max_hr_bpm": 182,
+        "recovery_durations_seconds": [120.0],
+    }
+
+
+def test_parse_fit_summarizes_active_and_rest_laps_when_interval_tag_is_absent(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport="running", total_timer_time=1200)]
+    _patch_fitparse["lap"] = [
+        _fit_message(total_timer_time=240.0, avg_heart_rate=168, max_heart_rate=175, intensity=0),
+        _fit_message(total_timer_time=90.0, avg_heart_rate=138, intensity=1),
+        _fit_message(total_timer_time=240.0, avg_heart_rate=172, max_heart_rate=179, intensity=0),
+    ]
+
+    activity = parse_fit(tmp_path / "track.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.interval_summary is not None
+    assert activity.interval_summary["work_lap_count"] == 2
+    assert activity.interval_summary["recovery_lap_count"] == 1
+    assert activity.interval_summary["work_durations_seconds"] == [240.0, 240.0]
+    assert activity.interval_summary["recovery_durations_seconds"] == [90.0]
+    assert activity.interval_summary["work_avg_hr_bpm"] == 170
+    assert activity.interval_summary["work_max_hr_bpm"] == 179
+
+
+def test_parse_fit_single_lap_steady_ride_has_no_interval_noise(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport="cycling", total_timer_time=3600)]
+    _patch_fitparse["lap"] = [
+        _fit_message(
+            total_elapsed_time=3650.0,
+            total_timer_time=3600.0,
+            total_distance=30000.0,
+            avg_power=200,
+            intensity="active",
+            lap_trigger="session_end",
+        )
+    ]
+
+    activity = parse_fit(tmp_path / "steady.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.laps is not None
+    assert len(activity.laps) == 1
+    assert activity.laps[0].lap_index == 1
+    assert activity.sets is None
+    assert activity.interval_summary is None
+
+
+def test_parse_fit_uniform_distance_autolaps_produce_no_interval_summary(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport="running", total_timer_time=1500)]
+    _patch_fitparse["lap"] = [
+        _fit_message(
+            total_timer_time=300.0,
+            total_distance=1000.0,
+            intensity="active",
+            lap_trigger="distance",
+        )
+        for _ in range(5)
+    ]
+
+    activity = parse_fit(tmp_path / "easy_run.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.laps is not None
+    assert len(activity.laps) == 5
+    assert activity.interval_summary is None
+
+
+def test_parse_fit_extracts_strength_sets_and_filters_sentinels(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    start = datetime(2026, 7, 10, 18, 0, tzinfo=UTC)
+    _patch_fitparse["session"] = [
+        _fit_message(
+            sport="training",
+            sub_sport="strength_training",
+            start_time=start,
+            total_timer_time=1800,
+        )
+    ]
+    _patch_fitparse["set"] = [
+        _fit_message(
+            set_type="active",
+            repetitions=10,
+            weight=60.5,
+            weight_display_unit="kilogram",
+            duration=42.5,
+            category=(0, 65534),  # bench_press, unknown
+            category_subtype=(1, None),  # barbell_bench_press
+            start_time=start,
+        ),
+        _FakeMessage(
+            [
+                _FakeField("set_type", "rest"),
+                _FakeField("duration", 90.0),
+                _FakeField("weight", 4095.875, raw_value=65534),  # calculating sentinel
+                _FakeField("category", (None, 65534)),
+                _FakeField("category_subtype", (None, None)),
+                _FakeField("start_time", start + timedelta(seconds=43)),
+            ]
+        ),
+        _fit_message(
+            set_type="active",
+            repetitions=12,
+            weight=0.0,  # bodyweight exercise preserves 0.0 kg
+            weight_display_unit="pound",
+            duration=35.0,
+            category="pull_up",
+            category_subtype="pull_up",
+            start_time=start + timedelta(seconds=133),
+        ),
+    ]
+
+    activity = parse_fit(tmp_path / "strength.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.sport == "strength"
+    assert activity.sets is not None
+    assert len(activity.sets) == 3
+    assert isinstance(activity.sets[0], FitSet)
+    assert activity.sets[0].to_dict() == {
+        "set_index": 1,
+        "set_type": "active",
+        "repetitions": 10,
+        "weight_kg": 60.5,
+        "weight_display_unit": "kilogram",
+        "duration_seconds": 42.5,
+        "category": ["bench_press"],
+        "category_subtype": ["barbell_bench_press"],
+        "start_time": start.isoformat(),
+    }
+    assert activity.sets[1].to_dict() == {
+        "set_index": 2,
+        "set_type": "rest",
+        "duration_seconds": 90.0,
+        "start_time": (start + timedelta(seconds=43)).isoformat(),
+    }
+    assert activity.sets[2].weight_kg == 0.0
+    assert activity.sets[2].weight_display_unit == "pound"
+    assert activity.sets[2].category == ["pull_up"]
+    assert activity.sets[2].category_subtype == ["pull_up"]
+
+
+def test_parse_fit_course_with_laps_and_sets_remains_a_course(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    _patch_fitparse["file_id"] = [_fit_message(type="course")]
+    _patch_fitparse["course"] = [_fit_message(sport="cycling", name="Hill Loop")]
+    _patch_fitparse["lap"] = [
+        _fit_message(total_distance=15000.0, total_ascent=400.0, intensity="interval")
+    ]
+    _patch_fitparse["set"] = [_fit_message(set_type="active", repetitions=10)]
+
+    result = parse_fit(tmp_path / "course.fit")
+
+    assert isinstance(result, ParsedCourse)
+    assert result.name == "Hill Loop"
+    assert result.profile.distance_meters == 15000.0

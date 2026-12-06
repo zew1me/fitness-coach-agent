@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -29,6 +30,94 @@ CYCLING_INFERRED_PACE_SEC_KM = 180
 MIN_RR_INTERVAL_MS = 300
 MAX_RR_INTERVAL_MS = 2000
 SECONDS_TO_MS_THRESHOLD = 10
+
+# Upper bounds on FIT laps and strength sets persisted into JSON `raw_extraction`
+# payloads so extreme multi-hundred-lap/set files stay compact in Postgres and
+# coach tool responses. Interval summaries are always computed across all laps
+# before truncation.
+MAX_SERIALIZED_FIT_LAPS = 100
+MAX_SERIALIZED_FIT_SETS = 100
+
+_FIT_INTENSITY_NAMES: dict[int, str] = {
+    0: "active",
+    1: "rest",
+    2: "warmup",
+    3: "cooldown",
+    4: "recovery",
+    5: "interval",
+    6: "other",
+}
+_FIT_LAP_TRIGGER_NAMES: dict[int, str] = {
+    0: "manual",
+    1: "time",
+    2: "distance",
+    3: "position_start",
+    4: "position_lap",
+    5: "position_waypoint",
+    6: "position_marked",
+    7: "session_end",
+    8: "fitness_equipment",
+}
+_FIT_SET_TYPE_NAMES: dict[int, str] = {
+    0: "rest",
+    1: "active",
+}
+_FIT_BASE_UNIT_NAMES: dict[int, str] = {
+    0: "other",
+    1: "kilogram",
+    2: "pound",
+}
+# FIT `weight` uses uint16 scaled by 16 with 65534 (0xFFFE) as a "calculating"
+# sentinel. fitparse divides raw 65534 by 16 into 4095.875 instead of filtering it.
+_FIT_WEIGHT_CALCULATING_RAW = 65534
+_FIT_WEIGHT_CALCULATING_KG = _FIT_WEIGHT_CALCULATING_RAW / 16
+_FIT_EXERCISE_UNKNOWN_MIN = 65534
+_IGNORED_FIT_LABELS = frozenset({"", "invalid", "unknown"})
+_IGNORED_FIT_SPORTS = frozenset({"", "all", "invalid", "unknown"})
+_MIN_INTERVAL_LAPS = 2
+_MIN_WORK_POWER_SPREAD_LAPS = 2
+
+
+@dataclass(frozen=True)
+class FitLap:
+    """Structured summary of one FIT ``lap`` message."""
+
+    lap_index: int
+    start_time: str | None = None
+    elapsed_duration_seconds: float | None = None
+    moving_duration_seconds: float | None = None
+    distance_meters: float | None = None
+    elevation_gain_meters: float | None = None
+    avg_hr_bpm: int | None = None
+    max_hr_bpm: int | None = None
+    avg_power_watts: int | None = None
+    normalized_power_watts: int | None = None
+    avg_cadence_rpm: int | None = None
+    intensity: str | None = None
+    lap_trigger: str | None = None
+    sport: str | None = None
+    sub_sport: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {key: value for key, value in asdict(self).items() if value is not None}
+
+
+@dataclass(frozen=True)
+class FitSet:
+    """Structured summary of one FIT strength ``set`` message."""
+
+    set_index: int
+    set_type: str | None = None
+    repetitions: int | None = None
+    weight_kg: float | None = None
+    weight_display_unit: str | None = None
+    duration_seconds: float | None = None
+    category: list[str] | None = None
+    category_subtype: list[str] | None = None
+    start_time: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {key: value for key, value in asdict(self).items() if value is not None}
 
 
 @dataclass
@@ -56,6 +145,10 @@ class ParsedActivity:
     declared_sport: str | None = None
     sub_sport: str | None = None
     device_profile_name: str | None = None
+    # Per-lap splits, strength sets, and multi-lap interval summary (FIT recordings).
+    laps: list[FitLap] | None = None
+    sets: list[FitSet] | None = None
+    interval_summary: dict[str, Any] | None = None
 
 
 @dataclass
@@ -535,6 +628,330 @@ def _extract_fit_rr_intervals(fit: Any) -> list[int]:
     return rr_intervals
 
 
+def _fit_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(numeric) or numeric < 0:
+        return None
+    return round(numeric)
+
+
+def _fit_float(value: Any, *, digits: int) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(numeric) or numeric < 0:
+        return None
+    return round(numeric, digits)
+
+
+def _fit_iso_timestamp(value: Any) -> str | None:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _fit_enum_label(
+    value: Any,
+    table: dict[int, str],
+    *,
+    ignored: frozenset[str] = _IGNORED_FIT_LABELS,
+) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        label = table.get(value)
+        return label if label is not None and label not in ignored else None
+    text = str(value).strip().lower()
+    if text.isdigit():
+        label = table.get(int(text))
+        return label if label is not None and label not in ignored else None
+    return text if text not in ignored else None
+
+
+def _fit_lap_sport_label(value: Any, resolver: Callable[[object], str | None]) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    label = resolver(value)
+    return label if label is not None and label not in _IGNORED_FIT_SPORTS else None
+
+
+def _extract_fit_lap(message: Any, lap_index: int) -> FitLap | None:
+    fields = {field.name: field.value for field in message.fields if field.value is not None}
+    if not fields:
+        return None
+    lap = FitLap(
+        lap_index=lap_index,
+        start_time=_fit_iso_timestamp(fields.get("start_time")),
+        elapsed_duration_seconds=_fit_float(fields.get("total_elapsed_time"), digits=2),
+        moving_duration_seconds=_fit_float(fields.get("total_timer_time"), digits=2),
+        distance_meters=_fit_float(fields.get("total_distance"), digits=1),
+        elevation_gain_meters=_fit_float(fields.get("total_ascent"), digits=1),
+        avg_hr_bpm=_fit_int(fields.get("avg_heart_rate")),
+        max_hr_bpm=_fit_int(fields.get("max_heart_rate")),
+        avg_power_watts=_fit_int(fields.get("avg_power")),
+        normalized_power_watts=_fit_int(fields.get("normalized_power")),
+        avg_cadence_rpm=_fit_int(fields.get("avg_cadence")),
+        intensity=_fit_enum_label(fields.get("intensity"), _FIT_INTENSITY_NAMES),
+        lap_trigger=_fit_enum_label(fields.get("lap_trigger"), _FIT_LAP_TRIGGER_NAMES),
+        sport=_fit_lap_sport_label(fields.get("sport"), fit_sport_name),
+        sub_sport=_fit_lap_sport_label(fields.get("sub_sport"), fit_sub_sport_name),
+    )
+    return lap if len(lap.to_dict()) > 1 else None
+
+
+def _extract_fit_laps(fit: Any) -> list[FitLap]:
+    laps: list[FitLap] = []
+    for message in fit.get_messages("lap"):
+        lap = _extract_fit_lap(message, len(laps) + 1)
+        if lap is not None:
+            laps.append(lap)
+    return laps
+
+
+def _fit_set_weight_kg(field: Any) -> float | None:
+    if field is None or getattr(field, "raw_value", None) == _FIT_WEIGHT_CALCULATING_RAW:
+        return None
+    value = field.value
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str) and value.strip().lower() in {"calculating", *_IGNORED_FIT_LABELS}:
+        return None
+    weight_kg = _fit_float(value, digits=2)
+    if weight_kg is None or math.isclose(
+        weight_kg, _FIT_WEIGHT_CALCULATING_KG, rel_tol=0.0, abs_tol=1e-2
+    ):
+        return None
+    return weight_kg
+
+
+def _as_fit_sequence(value: Any) -> list[Any]:
+    if value is None:
+        return []
+    if isinstance(value, list | tuple):
+        return list(value)
+    return [value]
+
+
+def _decode_exercise_category(value: Any, category_table: dict[int, str]) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        if value >= _FIT_EXERCISE_UNKNOWN_MIN:
+            return None
+        label = category_table.get(value)
+        return label if label is not None and label not in _IGNORED_FIT_LABELS else str(value)
+    text = str(value).strip().lower()
+    if text.isdigit():
+        return _decode_exercise_category(int(text), category_table)
+    return text if text not in _IGNORED_FIT_LABELS else None
+
+
+def _decode_exercise_subtype(
+    value: Any,
+    category: str | None,
+    field_types: dict[str, Any],
+) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        if value >= _FIT_EXERCISE_UNKNOWN_MIN:
+            return None
+        if category is not None:
+            subtype_type = field_types.get(f"{category}_exercise_name")
+            subtype_values = getattr(subtype_type, "values", None)
+            if isinstance(subtype_values, dict) and value in subtype_values:
+                label = str(subtype_values[value]).strip().lower()
+                return label if label not in _IGNORED_FIT_LABELS else None
+        return str(value)
+    text = str(value).strip().lower()
+    if text.isdigit():
+        return _decode_exercise_subtype(int(text), category, field_types)
+    return text if text not in _IGNORED_FIT_LABELS else None
+
+
+def _append_unique(items: list[str], value: str | None) -> None:
+    if value is not None and value not in items:
+        items.append(value)
+
+
+def _extract_fit_set_exercises(
+    raw_category: Any,
+    raw_subtype: Any,
+) -> tuple[list[str] | None, list[str] | None]:
+    from fitparse.profile import FIELD_TYPES
+
+    category_type = FIELD_TYPES.get("exercise_category")
+    category_table: dict[int, str] = dict(getattr(category_type, "values", {}) or {})
+    raw_categories = _as_fit_sequence(raw_category)
+    raw_subtypes = _as_fit_sequence(raw_subtype)
+
+    decoded_by_position: list[str | None] = [
+        _decode_exercise_category(item, category_table) for item in raw_categories
+    ]
+    categories: list[str] = []
+    for label in decoded_by_position:
+        _append_unique(categories, label)
+
+    subtypes: list[str] = []
+    for index, raw_sub in enumerate(raw_subtypes):
+        paired_category = decoded_by_position[index] if index < len(decoded_by_position) else None
+        if paired_category is None and len(categories) == 1:
+            paired_category = categories[0]
+        _append_unique(subtypes, _decode_exercise_subtype(raw_sub, paired_category, FIELD_TYPES))
+
+    return (categories or None), (subtypes or None)
+
+
+def _extract_fit_set(message: Any, set_index: int) -> FitSet | None:
+    fields_by_name = {field.name: field for field in message.fields if field.value is not None}
+    if not fields_by_name:
+        return None
+    category_field = fields_by_name.get("category")
+    subtype_field = fields_by_name.get("category_subtype")
+    categories, subtypes = _extract_fit_set_exercises(
+        category_field.value if category_field else None,
+        subtype_field.value if subtype_field else None,
+    )
+    fit_set = FitSet(
+        set_index=set_index,
+        set_type=_fit_enum_label(
+            fields_by_name["set_type"].value if "set_type" in fields_by_name else None,
+            _FIT_SET_TYPE_NAMES,
+        ),
+        repetitions=_fit_int(
+            fields_by_name["repetitions"].value if "repetitions" in fields_by_name else None
+        ),
+        weight_kg=_fit_set_weight_kg(fields_by_name.get("weight")),
+        weight_display_unit=_fit_enum_label(
+            fields_by_name["weight_display_unit"].value
+            if "weight_display_unit" in fields_by_name
+            else None,
+            _FIT_BASE_UNIT_NAMES,
+        ),
+        duration_seconds=_fit_float(
+            fields_by_name["duration"].value if "duration" in fields_by_name else None,
+            digits=2,
+        ),
+        category=categories,
+        category_subtype=subtypes,
+        start_time=_fit_iso_timestamp(
+            fields_by_name["start_time"].value if "start_time" in fields_by_name else None
+        ),
+    )
+    return fit_set if len(fit_set.to_dict()) > 1 else None
+
+
+def _extract_fit_sets(fit: Any) -> list[FitSet]:
+    sets: list[FitSet] = []
+    for message in fit.get_messages("set"):
+        fit_set = _extract_fit_set(message, len(sets) + 1)
+        if fit_set is not None:
+            sets.append(fit_set)
+    return sets
+
+
+def _lap_duration(lap: FitLap) -> float | None:
+    if lap.moving_duration_seconds is not None:
+        return lap.moving_duration_seconds
+    return lap.elapsed_duration_seconds
+
+
+def _weighted_mean_int(pairs: list[tuple[int, float | None]]) -> int | None:
+    if not pairs:
+        return None
+    positive_weighted = [
+        (val, weight) for val, weight in pairs if weight is not None and weight > 0
+    ]
+    if len(positive_weighted) == len(pairs):
+        total_weight = sum(weight for _, weight in positive_weighted)
+        return round(sum(val * weight for val, weight in positive_weighted) / total_weight)
+    return round(sum(val for val, _ in pairs) / len(pairs))
+
+
+def _add_work_lap_metrics(summary: dict[str, Any], work_laps: list[FitLap]) -> None:
+    work_durations = [dur for lap in work_laps if (dur := _lap_duration(lap)) is not None]
+    if work_durations:
+        summary["work_total_duration_seconds"] = round(sum(work_durations), 1)
+        summary["work_durations_seconds"] = work_durations[:MAX_SERIALIZED_FIT_LAPS]
+
+    work_distances = [lap.distance_meters for lap in work_laps if lap.distance_meters is not None]
+    if work_distances:
+        summary["work_total_distance_meters"] = round(sum(work_distances), 1)
+
+    power_pairs = [
+        (lap.avg_power_watts, _lap_duration(lap))
+        for lap in work_laps
+        if lap.avg_power_watts is not None
+    ]
+    if power_pairs:
+        summary["work_avg_power_watts"] = _weighted_mean_int(power_pairs)
+        if len(power_pairs) >= _MIN_WORK_POWER_SPREAD_LAPS:
+            powers = [val for val, _ in power_pairs]
+            summary["work_min_power_watts"] = min(powers)
+            summary["work_max_power_watts"] = max(powers)
+
+    hr_pairs = [
+        (lap.avg_hr_bpm, _lap_duration(lap)) for lap in work_laps if lap.avg_hr_bpm is not None
+    ]
+    if hr_pairs:
+        summary["work_avg_hr_bpm"] = _weighted_mean_int(hr_pairs)
+
+    max_hrs = [lap.max_hr_bpm for lap in work_laps if lap.max_hr_bpm is not None]
+    if max_hrs:
+        summary["work_max_hr_bpm"] = max(max_hrs)
+
+
+def _summarize_fit_intervals(laps: list[FitLap]) -> dict[str, Any] | None:
+    """Derive a compact interval summary when multi-lap structured phases exist.
+
+    Returns ``None`` for single-lap steady sessions or uniform auto-lap splits that
+    carry no explicit phase tags (warmup/interval/recovery/rest/cooldown).
+    """
+    if len(laps) < _MIN_INTERVAL_LAPS:
+        return None
+
+    warmup_laps = [lap for lap in laps if lap.intensity == "warmup"]
+    cooldown_laps = [lap for lap in laps if lap.intensity == "cooldown"]
+    recovery_laps = [lap for lap in laps if lap.intensity in {"rest", "recovery"}]
+    interval_laps = [lap for lap in laps if lap.intensity == "interval"]
+    active_laps = [lap for lap in laps if lap.intensity == "active"]
+
+    if interval_laps:
+        work_laps = interval_laps
+    elif active_laps and (recovery_laps or warmup_laps or cooldown_laps):
+        work_laps = active_laps
+    else:
+        return None
+
+    summary: dict[str, Any] = {
+        "total_laps": len(laps),
+        "work_lap_count": len(work_laps),
+        "recovery_lap_count": len(recovery_laps),
+    }
+    if warmup_laps:
+        summary["warmup_lap_count"] = len(warmup_laps)
+    if cooldown_laps:
+        summary["cooldown_lap_count"] = len(cooldown_laps)
+
+    _add_work_lap_metrics(summary, work_laps)
+
+    recovery_durations = [dur for lap in recovery_laps if (dur := _lap_duration(lap)) is not None]
+    if recovery_durations:
+        summary["recovery_durations_seconds"] = recovery_durations[:MAX_SERIALIZED_FIT_LAPS]
+
+    return summary
+
+
 def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
     """Parse a Garmin .FIT file into a recorded activity, or a course if it is one."""
     from fitparse import FitFile
@@ -549,6 +966,9 @@ def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
     utc_offset_seconds = _extract_fit_utc_offset_seconds(fit)
     power_stream = _extract_fit_power_stream(fit)
     rr_intervals = _extract_fit_rr_intervals(fit)
+    laps = _extract_fit_laps(fit)
+    sets = _extract_fit_sets(fit)
+    interval_summary = _summarize_fit_intervals(laps)
 
     elapsed_duration_seconds = (
         int(session_summary.elapsed_total) if session_summary.have_elapsed else None
@@ -593,6 +1013,9 @@ def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
         declared_sport=session_summary.declared_sport,
         sub_sport=session_summary.sub_sport,
         device_profile_name=session_summary.device_profile_name,
+        laps=laps if laps else None,
+        sets=sets if sets else None,
+        interval_summary=interval_summary,
     )
 
 
