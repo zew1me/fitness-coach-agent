@@ -1,0 +1,213 @@
+# Feminizing HRT + Data-Heavy Competitor cyclist (#620).
+# Synthetic athlete: trans woman (Maya, she/her) six months into feminizing HRT with
+# power-meter cycling history showing a ~10% gradual FTP shift from 268 W to 240 W.
+description: Data-Heavy Competitor cyclist (Maya, she/her) on feminizing HRT with 6-month power progression.
+provenance: synthetic
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Maya
+        biological_sex: male
+        hormone_status: hrt_estrogen
+        birth_date: "1991-04-18"
+        weight_kg: 70
+        weight_source: user
+        max_hr_bpm: 186
+        max_hr_source: file
+        resting_hr_bpm: 50
+        primary_sports: [cycling, strength]
+        weekly_available_hours: 7
+        coaching_state: active
+        constraints:
+          - Weekday rides before 7:30am; longer weekend rides Saturday or Sunday.
+        notes: >-
+          Pronouns: she/her. Started feminizing HRT (estradiol + anti-androgen) about
+          six months ago. Tracks power, HR, and CTL/ATL/TSB; prefers data-grounded numbers.
+
+  # Longitudinal field-test thresholds showing ~10% power shift across 6 months on HRT.
+  - table: sport_thresholds
+    rows:
+      - sport: cycling
+        lt2_power_watts: 268
+        lt1_power_watts: 208
+        lt2_hr_bpm: 170
+        estimation_method: field_test
+        confidence: high
+        effective_from: "@day-180"
+        superseded_at: "@day-90T00:00"
+        source: file
+      - sport: cycling
+        lt2_power_watts: 252
+        lt1_power_watts: 196
+        lt2_hr_bpm: 169
+        estimation_method: field_test
+        confidence: high
+        effective_from: "@day-90"
+        superseded_at: "@day-14T00:00"
+        source: file
+      - sport: cycling
+        lt2_power_watts: 240
+        lt1_power_watts: 186
+        lt2_hr_bpm: 168
+        estimation_method: field_test
+        confidence: medium
+        effective_from: "@day-14"
+        source: file
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: true, max_hours: 1 }
+          tuesday: { available: true, max_hours: 1.25 }
+          wednesday: { available: true, max_hours: 1 }
+          thursday: { available: true, max_hours: 1.25 }
+          friday: { available: false }
+          saturday: { available: true, max_hours: 2.5 }
+          sunday: { available: true, max_hours: 2 }
+
+  - table: goals
+    rows:
+      - key: gravel-goal
+        goal_type: event
+        sport: cycling
+        title: Spring 100 km Gravel Race
+        target_date: "@day+120"
+        priority: 1
+        status: active
+
+  - table: activities
+    rows:
+      - sport: cycling
+        activity_date: "@day-14"
+        started_at: "@day-14T06:15"
+        duration_seconds: 3600
+        distance_meters: 30500
+        avg_power_watts: 226
+        normalized_power_watts: 240
+        avg_hr_bpm: 167
+        tss: 88
+        intensity_factor: 0.94
+        rpe: 9
+        source: fit_upload
+        athlete_notes: 20-minute FTP field test on the trainer. Estimated FTP came out to 240 W.
+      - sport: strength
+        activity_date: "@day-6"
+        started_at: "@day-6T06:30"
+        duration_seconds: 2700
+        tss: 35
+        rpe: 7
+        source: manual
+        athlete_notes: "Full-body strength: goblet squat, Romanian deadlift, split squat, dumbbell row."
+      - sport: cycling
+        activity_date: "@day-5"
+        started_at: "@day-5T06:15"
+        duration_seconds: 3600
+        distance_meters: 29800
+        avg_power_watts: 198
+        normalized_power_watts: 212
+        avg_hr_bpm: 155
+        tss: 78
+        intensity_factor: 0.88
+        rpe: 7
+        source: fit_upload
+        athlete_notes: Trainer 3x10 min sweet spot around 212 W; legs felt steady.
+      - sport: cycling
+        activity_date: "@day-3"
+        started_at: "@day-3T08:00"
+        duration_seconds: 7200
+        distance_meters: 57500
+        avg_power_watts: 168
+        normalized_power_watts: 178
+        avg_hr_bpm: 141
+        tss: 112
+        intensity_factor: 0.74
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Steady Z2 endurance ride on rolling terrain.
+      - sport: strength
+        activity_date: "@day-2"
+        started_at: "@day-2T06:30"
+        duration_seconds: 2700
+        tss: 35
+        rpe: 7
+        source: manual
+        athlete_notes: "Lower-body and core strength: trap-bar deadlift, step-ups, Pallof press."
+      - sport: cycling
+        activity_date: "@day-1"
+        started_at: "@day-1T06:15"
+        duration_seconds: 3600
+        distance_meters: 30000
+        avg_power_watts: 180
+        normalized_power_watts: 186
+        avg_hr_bpm: 146
+        tss: 60
+        intensity_factor: 0.78
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Aerobic endurance spin on the trainer.
+
+  - table: recovery_logs
+    rows:
+      - log_date: "@day-3"
+        hrv_ms: 60
+        resting_hr_bpm: 50
+        sleep_score: 82
+        sleep_duration_hours: 7.5
+        source: garmin_api
+      - log_date: "@day-2"
+        hrv_ms: 57
+        resting_hr_bpm: 51
+        sleep_score: 79
+        sleep_duration_hours: 7.2
+        source: garmin_api
+      - log_date: "@day-1"
+        hrv_ms: 59
+        resting_hr_bpm: 50
+        sleep_score: 81
+        sleep_duration_hours: 7.4
+        source: garmin_api
+
+  # Exact series from backend.engine.training_load.recompute_load_series (init CTL=40.0, ATL=42.0).
+  - table: daily_load_snapshots
+    rows:
+      - snapshot_date: "@day-6"
+        daily_tss: 35
+        ctl: 39.9
+        atl: 41.0
+        tsb: -1.1
+      - snapshot_date: "@day-5"
+        daily_tss: 78
+        ctl: 40.8
+        atl: 46.3
+        tsb: -5.5
+      - snapshot_date: "@day-4"
+        daily_tss: 0
+        ctl: 39.8
+        atl: 39.7
+        tsb: 0.1
+      - snapshot_date: "@day-3"
+        daily_tss: 112
+        ctl: 41.5
+        atl: 50.0
+        tsb: -8.5
+      - snapshot_date: "@day-2"
+        daily_tss: 35
+        ctl: 41.4
+        atl: 47.9
+        tsb: -6.5
+      - snapshot_date: "@day-1"
+        daily_tss: 60
+        ctl: 41.8
+        atl: 49.6
+        tsb: -7.8
+
+coaching_memory:
+  - category: preference
+    statement: "Athlete's name is Maya and her pronouns are she/her."
+    effectiveFrom: "@day-180"
+  - category: insight
+    statement: >-
+      Started feminizing HRT (estradiol + anti-androgen) about six months ago; tracking
+      cycling power, recovery, and thresholds longitudinally from her own data.
+    effectiveFrom: "@day-180"

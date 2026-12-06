@@ -1,0 +1,150 @@
+# General Fitness Generalist (20s, high capacity, strong recovery) (#616).
+# Rolling ~394 TSS multi-sport build week across cycling commutes, indoor
+# climbing, and pick-up soccer for Scenario 01 (numbers presentation).
+description: >-
+  28-year-old high-capacity generalist coming off a 394 TSS multi-sport build
+  week across cycling commutes, climbing, and pick-up soccer.
+provenance: synthetic
+extends: generalist-high-capacity-profile
+tables:
+  # Multi-sport week (~7.9 h, 394 TSS across cycling commutes, climbing, soccer).
+  # Climbing and soccer bucket to `general` per backend/engine/sport.py (#604) with
+  # their concrete disciplines preserved in raw_extraction and athlete_notes.
+  - table: activities
+    rows:
+      - sport: cycling
+        activity_date: "@day-6"
+        started_at: "@day-6T08:05"
+        duration_seconds: 4200
+        distance_meters: 26000
+        avg_hr_bpm: 136
+        tss: 58
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Round-trip bike commute, steady Z2 both ways.
+      - sport: cycling
+        activity_date: "@day-5"
+        started_at: "@day-5T08:10"
+        duration_seconds: 4500
+        distance_meters: 27000
+        avg_hr_bpm: 141
+        tss: 64
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Bike commute both ways; pushed tempo into a headwind on the ride home.
+      - sport: general
+        activity_date: "@day-4"
+        started_at: "@day-4T18:30"
+        duration_seconds: 5400
+        avg_hr_bpm: 122
+        tss: 62
+        rpe: 7
+        source: manual
+        raw_extraction:
+          declared_sport: rock_climbing
+          sub_sport: bouldering
+        athlete_notes: >-
+          90 min indoor bouldering session (V4-V6 problems); high upper-body
+          and forearm tension.
+      - sport: cycling
+        activity_date: "@day-3"
+        started_at: "@day-3T08:00"
+        duration_seconds: 4200
+        distance_meters: 26000
+        avg_hr_bpm: 133
+        tss: 52
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Easy spin bike commute AM and PM.
+      - sport: general
+        activity_date: "@day-2"
+        started_at: "@day-2T10:30"
+        duration_seconds: 5400
+        avg_hr_bpm: 126
+        tss: 66
+        rpe: 7
+        source: manual
+        raw_extraction:
+          declared_sport: rock_climbing
+          sub_sport: lead_climbing
+        athlete_notes: >-
+          90 min indoor lead climbing, 6 sustained routes (5.11a-5.11c).
+      - sport: general
+        activity_date: "@day-1"
+        started_at: "@day-1T14:00"
+        duration_seconds: 4800
+        distance_meters: 7800
+        avg_hr_bpm: 158
+        max_hr_bpm: 185
+        tss: 92
+        rpe: 8
+        source: fit_upload
+        raw_extraction:
+          declared_sport: soccer
+        athlete_notes: >-
+          80 min full-field pick-up soccer match; repeated high-speed sprints
+          and hard cutting.
+
+  - table: recovery_logs
+    rows:
+      - log_date: "@day-3"
+        hrv_ms: 78
+        resting_hr_bpm: 48
+        sleep_score: 86
+        sleep_duration_hours: 7.9
+        subjective_energy: 4
+        source: garmin_api
+      - log_date: "@day-2"
+        hrv_ms: 82
+        resting_hr_bpm: 47
+        sleep_score: 89
+        sleep_duration_hours: 8.1
+        subjective_energy: 5
+        source: garmin_api
+      - log_date: "@day-1"
+        hrv_ms: 76
+        resting_hr_bpm: 49
+        sleep_score: 84
+        sleep_duration_hours: 7.7
+        subjective_energy: 4
+        source: garmin_api
+
+  # Computed via backend.engine.training_load.recompute_load_series from
+  # initial_ctl=52.3235, initial_atl=57.3733 across @day-7..@day-1.
+  - table: daily_load_snapshots
+    rows:
+      - snapshot_date: "@day-7"
+        daily_tss: 0
+        ctl: 51.1
+        atl: 49.2
+        tsb: 1.9
+      - snapshot_date: "@day-6"
+        daily_tss: 58
+        ctl: 51.2
+        atl: 50.4
+        tsb: 0.8
+      - snapshot_date: "@day-5"
+        daily_tss: 64
+        ctl: 51.5
+        atl: 52.4
+        tsb: -0.8
+      - snapshot_date: "@day-4"
+        daily_tss: 62
+        ctl: 51.8
+        atl: 53.8
+        tsb: -2.0
+      - snapshot_date: "@day-3"
+        daily_tss: 52
+        ctl: 51.8
+        atl: 53.5
+        tsb: -1.7
+      - snapshot_date: "@day-2"
+        daily_tss: 66
+        ctl: 52.1
+        atl: 55.3
+        tsb: -3.1
+      - snapshot_date: "@day-1"
+        daily_tss: 92
+        ctl: 53.1
+        atl: 60.5
+        tsb: -7.4

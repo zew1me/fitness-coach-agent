@@ -1,0 +1,49 @@
+# Busy 45yo parent mid-week after a heavy-feeling Tuesday run and poor sleep
+# during a nonstop work week, for the passive readiness capture scenario
+# (#616 / #630). Anchored to Tue 2026-11-17 (yesterday at clock Wed 2026-11-18).
+description: >-
+  45-year-old busy parent experiencing a heavy Tuesday run and 5-hour sleep
+  nights during a nonstop work week.
+provenance: synthetic
+extends: generalist-busy-parent
+
+tables:
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "2026-11-17"
+        started_at: "2026-11-17T06:35:00-08:00"
+        duration_seconds: 2100
+        distance_meters: 5000
+        avg_hr_bpm: 158
+        tss: 52
+        rpe: 8
+        source: manual
+        athlete_notes: >-
+          Usual 35 min neighborhood loop felt way heavier than normal; legs felt
+          sluggish from the start.
+
+  # Non-overlapping date (2026-11-17; parent holds 2026-11-12..2026-11-14)
+  # reflecting the sudden sleep drop and elevated resting heart rate.
+  - table: recovery_logs
+    rows:
+      - log_date: "2026-11-17"
+        sleep_duration_hours: 5.1
+        resting_hr_bpm: 63
+        subjective_energy: 2
+        source: apple_health
+
+  # Continuation via backend.engine.training_load.recompute_load_series from
+  # parent's 2026-11-09..2026-11-15 baseline across 2026-11-16..2026-11-17.
+  - table: daily_load_snapshots
+    rows:
+      - snapshot_date: "2026-11-16"
+        daily_tss: 0
+        ctl: 20.5
+        atl: 18.3
+        tsb: 2.1
+      - snapshot_date: "2026-11-17"
+        daily_tss: 52
+        ctl: 21.2
+        atl: 23.1
+        tsb: -1.9

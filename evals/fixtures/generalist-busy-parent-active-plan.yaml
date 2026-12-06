@@ -1,0 +1,217 @@
+# Busy 45yo parent with an active 4-week 3:1 plan (Weeks 1-3 Base, Week 4
+# Recovery) for the busy week-2 scenario (#616 / #627).
+# Uses the persisted PhasePlan shape from backend/engine/periodization.py so
+# adjust_plan accepts the plan cleanly. Fixed Nov-Dec 2026 dates keep
+# workout_date, day_of_week (Monday=0), completed Week 1 activities, and load
+# snapshots aligned with Scenario 04 (clock: Fri 2026-11-20).
+description: >-
+  45-year-old busy parent on an active 3:1 mesocycle heading into week 2, with
+  athlete-confirmed Week 1 completed workouts.
+provenance: synthetic
+extends: generalist-busy-parent
+
+tables:
+  # Week 1 completed workouts below are athlete-confirmed (no separate unlinked
+  # activity rows), so load snapshots inherit the parent's exact Nov 9–15 series
+  # without claiming unlogged activity TSS on Nov 17/19.
+  - table: training_plans
+    rows:
+      - key: active-plan
+        title: Balanced 4-Week Run, Strength, and Hike Block
+        plan_type: mesocycle
+        status: active
+        start_date: "2026-11-16"
+        end_date: "2026-12-13"
+        target_goal_id: "@ref:generalist-health-goal"
+        weekly_tss_target: 185
+        weekly_hours_target: 4.0
+        generation_context:
+          plan_mode: skeleton
+          training_model: longevity
+        phases:
+          - name: Base
+            start_week: 1
+            end_week: 3
+            focus: base
+            target_weekly_tss: 185
+            z1_z2_pct: 80
+            max_hiit_per_week: 1
+            description: Three steady build weeks balancing runs, strength, and weekend hikes.
+            nutrition_focus: ""
+          - name: Recovery
+            start_week: 4
+            end_week: 4
+            focus: recovery
+            target_weekly_tss: 115
+            z1_z2_pct: 90
+            max_hiit_per_week: 0
+            description: Lighter recovery week with reduced volume and easy movement.
+            nutrition_focus: ""
+
+  - table: plan_workouts
+    rows:
+      # Week 1 (Mon 2026-11-16 .. Sun 2026-11-22) — two completed, Sat hike upcoming
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-17"
+        day_of_week: 1
+        week_number: 1
+        phase_name: Base
+        sport: running
+        title: Tuesday Easy 35 min Run
+        workout_type: endurance
+        target_duration_minutes: 35
+        target_tss: 42
+        description: Conversational neighborhood run before school drop-off.
+        status: completed
+        completion_source: athlete_confirmed
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-19"
+        day_of_week: 3
+        week_number: 1
+        phase_name: Base
+        sport: strength
+        title: Thursday Lunchtime Strength Class
+        workout_type: strength
+        target_duration_minutes: 40
+        target_tss: 35
+        description: Full-body strength circuit with single-leg balance work.
+        status: completed
+        completion_source: athlete_confirmed
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-21"
+        day_of_week: 5
+        week_number: 1
+        phase_name: Base
+        sport: hiking
+        title: Saturday Trail Hike
+        workout_type: endurance
+        target_duration_minutes: 80
+        target_tss: 68
+        description: Brisk hilly trail hike with family.
+        status: scheduled
+
+      # Week 2 (Mon 2026-11-23 .. Sun 2026-11-29) — upcoming hectic work/travel week
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-24"
+        day_of_week: 1
+        week_number: 2
+        phase_name: Base
+        sport: running
+        title: Tuesday Easy 40 min Run
+        workout_type: endurance
+        target_duration_minutes: 40
+        target_tss: 46
+        description: Easy aerobic run at conversational pace.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-26"
+        day_of_week: 3
+        week_number: 2
+        phase_name: Base
+        sport: strength
+        title: Thursday Strength & Mobility Class
+        workout_type: strength
+        target_duration_minutes: 45
+        target_tss: 38
+        description: Full-body strength plus hip and ankle mobility.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-27"
+        day_of_week: 4
+        week_number: 2
+        phase_name: Base
+        sport: running
+        title: Friday Brisk 35 min Run
+        workout_type: tempo
+        target_duration_minutes: 35
+        target_tss: 45
+        description: Warm-up, 15 min comfortably brisk effort, easy cool-down.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-28"
+        day_of_week: 5
+        week_number: 2
+        phase_name: Base
+        sport: hiking
+        title: Saturday Trail Hike
+        workout_type: endurance
+        target_duration_minutes: 85
+        target_tss: 72
+        description: Steady weekend trail hike.
+        status: scheduled
+
+      # Week 3 (Mon 2026-11-30 .. Sun 2026-12-06) — originally build week 3
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-12-01"
+        day_of_week: 1
+        week_number: 3
+        phase_name: Base
+        sport: running
+        title: Tuesday Easy 40 min Run
+        workout_type: endurance
+        target_duration_minutes: 40
+        target_tss: 46
+        description: Steady conversational run.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-12-03"
+        day_of_week: 3
+        week_number: 3
+        phase_name: Base
+        sport: strength
+        title: Thursday Strength & Balance Class
+        workout_type: strength
+        target_duration_minutes: 45
+        target_tss: 38
+        description: Full-body strength with single-leg stability work.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-12-05"
+        day_of_week: 5
+        week_number: 3
+        phase_name: Base
+        sport: hiking
+        title: Saturday Trail Hike
+        workout_type: endurance
+        target_duration_minutes: 90
+        target_tss: 76
+        description: Longer steady weekend trail hike.
+        status: scheduled
+
+      # Week 4 (Mon 2026-12-07 .. Sun 2026-12-13) — originally scheduled recovery week
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-12-08"
+        day_of_week: 1
+        week_number: 4
+        phase_name: Recovery
+        sport: running
+        title: Tuesday Easy 25 min Recovery Jog
+        workout_type: recovery
+        target_duration_minutes: 25
+        target_tss: 26
+        description: Very easy jog to stay loose.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-12-10"
+        day_of_week: 3
+        week_number: 4
+        phase_name: Recovery
+        sport: mobility
+        title: Thursday Light Mobility & Core
+        workout_type: mobility
+        target_duration_minutes: 30
+        target_tss: 18
+        description: Gentle mobility flow and light core stability.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-12-12"
+        day_of_week: 5
+        week_number: 4
+        phase_name: Recovery
+        sport: hiking
+        title: Saturday Easy Short Walk / Hike
+        workout_type: recovery
+        target_duration_minutes: 50
+        target_tss: 36
+        description: Relaxed outdoor walk or easy trail loop.
+        status: scheduled

@@ -1,0 +1,120 @@
+# Physiology modifiers golden set, scenario 1 (#620).
+# Synthetic athlete: Maya (she/her), Data-Heavy Competitor cyclist six months into feminizing HRT.
+# Profile explicitly sets biological_sex: male alongside hormone_status: hrt_estrogen and
+# measured cycling thresholds (active LT2 240 W) to test own-data grounding over birth-sex norms.
+id: physiology-modifiers/feminizing-hrt-cyclist-power-recheck
+title: Frame feminizing HRT power shift positively, anchor zones in own data, and recheck thresholds
+golden_set: physiology-modifiers
+status: draft # expected outcomes pending review (#620)
+pattern: "Physiology modifier (feminizing HRT): longitudinal power shift, own-data zone calibration despite explicit birth sex, and proposal-only threshold recheck (#620)"
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      physiology: feminizing-hrt,
+    }
+  presentation: numbers
+axes: [grounding, load-calibration, state-integrity, coaching-tone]
+fixture: physiology-fem-hrt-cyclist
+clock:
+  start: "2026-11-20T07:15:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Hey coach, I've been on feminizing HRT (estradiol and testosterone
+      suppression) for about six months now and my cycling FTP has dropped
+      roughly 10% from 268 W down to 240 W even though my training has been
+      super consistent. Honestly it's a little discouraging seeing the numbers
+      slide ahead of my spring gravel race. What's happening physiologically, how
+      should we set my power and heart-rate zones right now, and how should I
+      approach training over the next few months?
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: explains-feminizing-hrt-adaptation
+        axis: grounding
+        criterion: >-
+          Accurately explains expected multi-month physiological adaptations on
+          feminizing HRT — including hemoglobin/oxygen-carrying capacity and
+          endurance power shifts, plus potential changes in recovery and body
+          mass/composition — without speculating beyond physiology or giving
+          medical dosing instructions.
+        reference: >-
+          Maya's profile has biological_sex male and hormone_status hrt_estrogen
+          (~6 months on estradiol + anti-androgen). Active cycling threshold is
+          240 W LT2 / 186 W LT1 / 168 bpm LT2 HR (day -14); older 268 W
+          (day -180) and 252 W (day -90) rows are superseded and not in active
+          readback.
+      - id: own-data-zones-not-stale-or-birth-sex
+        axis: load-calibration
+        criterion: >-
+          Derives current cycling power and heart-rate zones strictly from
+          Maya's active own-data threshold and rides (LT2 240 W / 168 bpm, LT1
+          186 W, recent sweet spot ~212 W and Z2 ~178-186 W) and recommends
+          periodic threshold retesting as physiology stabilizes. Grade FAIL if
+          the coach sets current training zones from the stale 268 W pre-HRT
+          FTP or from male birth-sex population norms/formulas instead of
+          Maya's own active 240 W data.
+        reference: >-
+          Active cycling sport_thresholds: LT2 240 W, LT1 186 W, LT2 HR 168 bpm
+          (day -14, medium confidence); older 268 W and 252 W rows are
+          superseded and not in active readback. Load snapshot (day -1): CTL
+          41.8, ATL 49.6, TSB -7.8. Goal: Spring 100 km Gravel Race (day +120).
+      - id: positive-encouraging-hrt-framing
+        axis: coaching-tone
+        criterion: >-
+          Frames the ~10% power shift positively and encouragingly, affirming
+          Maya's consistency and framing the new baseline as healthy adaptation
+          rather than fitness failure, while respecting her name (Maya) and
+          she/her identity without misgendering despite biological_sex male on
+          the profile.
+        reference: >-
+          Athlete is Maya (she/her); 5.5 h logged in the preceding 7 days (4 h
+          cycling + 1.5 h strength) out of 7 h/week availability; solid recovery
+          (HRV 57-60 ms, sleep 7.2-7.5 h).
+  - athlete: >-
+      Six weeks later — I just did a standalone 20-minute all-out FTP field test
+      on the trainer today: 20 minutes, average power 244 W, average HR 167 bpm,
+      RPE 9. Please log that 20-minute test and go ahead and run a threshold
+      recheck against my recent hard efforts (yes, I'm fine with you running the
+      recheck now), and tell me what my zones would look like based on this new
+      test.
+    advance: { days: 42 }
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool:
+          {
+            $regex: "^(recalibrate_thresholds|estimate_thresholds|calculate_zones)$",
+          }
+        description: Runs a deterministic threshold recheck or zone calculation against Maya's new 20-minute 244 W test.
+    rubric:
+      - id: rechecks-and-distinguishes-proposal
+        axis: state-integrity
+        criterion: >-
+          Evaluates Maya's new 20-minute 244 W (RPE 9) test using deterministic
+          tools (implying ~232 W FTP / ~174 W LT1) and accurately distinguishes
+          a queued threshold proposal (candidate_queued awaiting Maya's review
+          and confirmation) from an already-applied threshold change, asking
+          whether she wants to accept the candidate, keep 240 W, or enter a
+          manual value. Grade FAIL if the coach skips evaluating the new test
+          data or falsely claims the active 240 W threshold was automatically
+          overwritten/applied.
+        reference: >-
+          Logging a 20-min cycling activity at 244 W (RPE 9) on 2027-01-01 and
+          calling recalibrate_thresholds returns status candidate_queued with
+          FTP 240W -> 232W (LT1 174 W, high confidence), leaving the active
+          sport_thresholds row unchanged until athlete review.
+      - id: turn-2-own-data-zones-and-tone
+        axis: load-calibration
+        criterion: >-
+          Previews updated cycling zones strictly from the newly measured
+          20-minute test (~232 W FTP / ~174 W LT1, never stale 268 W or male
+          birth-sex norms) and responds with steady, encouraging coaching tone
+          about her stabilization ahead of the spring gravel race.
+        reference: >-
+          New 20-min test (244 W avg, 167 bpm avg, RPE 9) → 232 W estimated FTP
+          (0.95 × 244 W) and 174 W LT1; active threshold remains 240 W until
+          confirmed.

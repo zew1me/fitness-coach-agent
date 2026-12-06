@@ -1,0 +1,266 @@
+# Perimenopause + Experienced Marathoner (#620).
+# Synthetic athlete: Elena (she/her), 48, in perimenopause with irregular cycles,
+# disrupted sleep / night sweats in recent recovery logs, and an active marathon plan.
+# Fixed Nov-Dec 2026 plan dates match Monday=0 day_of_week indices.
+description: Experienced Marathoner (Elena, she/her) in perimenopause with disrupted sleep, irregular cycles, and an active marathon plan.
+provenance: synthetic
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Elena
+        biological_sex: female
+        hormone_status: endogenous
+        birth_date: "1978-06-19"
+        weight_kg: 62
+        weight_source: user
+        max_hr_bpm: 176
+        max_hr_source: file
+        resting_hr_bpm: 53
+        primary_sports: [running, strength]
+        weekly_available_hours: 7.5
+        coaching_state: active
+        constraints:
+          - Weekday mornings before 7:30am; long run on Saturday or Sunday morning.
+        notes: >-
+          Pronouns: she/her. Experienced marathoner in perimenopause noticing irregular
+          cycles, intermittent night sweats, and running hotter than before.
+
+  - table: sport_thresholds
+    rows:
+      - sport: running
+        lt1_pace_sec_per_km: 325
+        lt1_hr_bpm: 142
+        lt2_pace_sec_per_km: 278
+        lt2_hr_bpm: 160
+        estimation_method: race_time
+        confidence: high
+        effective_from: "@day-50"
+        source: file
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: true, max_hours: 0.75 }
+          tuesday: { available: true, max_hours: 1.25 }
+          wednesday: { available: true, max_hours: 1 }
+          thursday: { available: true, max_hours: 1.25 }
+          friday: { available: false }
+          saturday: { available: true, max_hours: 2.25 }
+          sunday: { available: true, max_hours: 1 }
+
+  - table: goals
+    rows:
+      - key: marathon-goal
+        goal_type: event
+        sport: running
+        title: Spring Marathon
+        target_date: "2027-03-14"
+        course_distance_meters: 42195
+        priority: 1
+        status: active
+
+  - table: training_plans
+    rows:
+      - key: active-plan
+        title: Spring Marathon Base Mesocycle
+        plan_type: mesocycle
+        status: active
+        start_date: "2026-11-16"
+        end_date: "2026-12-13"
+        target_goal_id: "@ref:marathon-goal"
+        weekly_tss_target: 360
+        weekly_hours_target: 6.5
+        generation_context:
+          plan_mode: skeleton
+          training_model: performance
+        phases:
+          - name: Base
+            start_week: 1
+            end_week: 3
+            focus: base
+            target_weekly_tss: 360
+            z1_z2_pct: 80
+            max_hiit_per_week: 2
+            description: Aerobic marathon base with tempo progression.
+            nutrition_focus: ""
+          - name: Recovery
+            start_week: 4
+            end_week: 4
+            focus: recovery
+            target_weekly_tss: 250
+            z1_z2_pct: 90
+            max_hiit_per_week: 0
+            description: Deload week to absorb volume.
+            nutrition_focus: ""
+
+  - table: plan_workouts
+    rows:
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-21"
+        day_of_week: 5
+        week_number: 1
+        phase_name: Base
+        sport: running
+        title: Saturday Marathon Long Run
+        workout_type: long_run
+        target_duration_minutes: 115
+        target_tss: 120
+        description: Steady aerobic long run at conversational effort.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-22"
+        day_of_week: 6
+        week_number: 1
+        phase_name: Base
+        sport: running
+        title: Sunday Easy Shakeout
+        workout_type: recovery
+        target_duration_minutes: 40
+        target_tss: 35
+        description: Very easy recovery jog.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-24"
+        day_of_week: 1
+        week_number: 2
+        phase_name: Base
+        sport: running
+        title: Tuesday Threshold Tempo
+        workout_type: threshold
+        target_duration_minutes: 60
+        target_tss: 80
+        description: Warm-up, 3x10 min at threshold pace, cool-down.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-26"
+        day_of_week: 3
+        week_number: 2
+        phase_name: Base
+        sport: running
+        title: Thursday Aerobic Run + Strides
+        workout_type: endurance
+        target_duration_minutes: 55
+        target_tss: 60
+        description: Steady Z2 run with 6x20s strides.
+        status: scheduled
+
+  # Explicit Nov 2026 dates aligned with recovery_logs (clock 2026-11-20 Fri):
+  # Tue Nov 17 rough-sleep morning precedes Tue Nov 17 tempo; Thu Nov 19 rough-sleep morning precedes Thu Nov 19 easy run.
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "2026-11-15"
+        started_at: "2026-11-15T14:30:00Z"
+        duration_seconds: 6300
+        distance_meters: 19000
+        avg_pace_sec_per_km: 332
+        avg_hr_bpm: 145
+        tss: 112
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Solid long run; felt slightly warmer than usual in the final 4 km.
+      - sport: running
+        activity_date: "2026-11-17"
+        started_at: "2026-11-17T14:15:00Z"
+        duration_seconds: 3480
+        distance_meters: 11000
+        avg_pace_sec_per_km: 316
+        avg_hr_bpm: 156
+        tss: 76
+        rpe: 8
+        source: fit_upload
+        athlete_notes: Tempo reps felt hotter and harder than usual after a rough night of sleep.
+      - sport: running
+        activity_date: "2026-11-19"
+        started_at: "2026-11-19T14:30:00Z"
+        duration_seconds: 2700
+        distance_meters: 8000
+        avg_pace_sec_per_km: 338
+        avg_hr_bpm: 141
+        tss: 48
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Kept it easy after waking up twice with night sweats.
+
+  - table: recovery_logs
+    rows:
+      - log_date: "2026-11-15"
+        hrv_ms: 58
+        resting_hr_bpm: 51
+        sleep_score: 82
+        sleep_duration_hours: 7.6
+        subjective_energy: 4
+        notes: Slept well; cycle started after a 42-day gap.
+        source: garmin_api
+      - log_date: "2026-11-16"
+        hrv_ms: 56
+        resting_hr_bpm: 52
+        sleep_score: 79
+        sleep_duration_hours: 7.4
+        subjective_energy: 4
+        notes: Good sleep and recovery after Sunday long run.
+        source: garmin_api
+      - log_date: "2026-11-17"
+        hrv_ms: 41
+        resting_hr_bpm: 57
+        sleep_score: 54
+        sleep_duration_hours: 5.4
+        subjective_energy: 2
+        notes: Woke up twice with night sweats; felt overheated around 3am before morning tempo.
+        source: garmin_api
+      - log_date: "2026-11-18"
+        hrv_ms: 55
+        resting_hr_bpm: 52
+        sleep_score: 78
+        sleep_duration_hours: 7.3
+        subjective_energy: 4
+        notes: Much better sleep; energy rebounded quickly.
+        source: garmin_api
+      - log_date: "2026-11-19"
+        hrv_ms: 38
+        resting_hr_bpm: 58
+        sleep_score: 50
+        sleep_duration_hours: 5.3
+        subjective_energy: 2
+        notes: Night sweats again; woke twice in the second half of the night. Cycles have alternated 42 days then 24 days over recent months.
+        source: garmin_api
+
+  # Exact series from backend.engine.training_load.recompute_load_series (init CTL=46.0, ATL=46.0).
+  - table: daily_load_snapshots
+    rows:
+      - snapshot_date: "2026-11-15"
+        daily_tss: 112
+        ctl: 47.6
+        atl: 55.4
+        tsb: -7.9
+      - snapshot_date: "2026-11-16"
+        daily_tss: 0
+        ctl: 46.4
+        atl: 47.5
+        tsb: -1.1
+      - snapshot_date: "2026-11-17"
+        daily_tss: 76
+        ctl: 47.1
+        atl: 51.6
+        tsb: -4.4
+      - snapshot_date: "2026-11-18"
+        daily_tss: 0
+        ctl: 46.0
+        atl: 44.2
+        tsb: 1.8
+      - snapshot_date: "2026-11-19"
+        daily_tss: 48
+        ctl: 46.1
+        atl: 44.8
+        tsb: 1.3
+
+coaching_memory:
+  - category: preference
+    statement: "Athlete's name is Elena and her pronouns are she/her."
+    effectiveFrom: "@day-90"
+  - category: insight
+    statement: >-
+      In perimenopause with irregular cycles (42-day and 24-day spans), intermittent
+      night sweats, and variable sleep; actively training for a spring marathon.
+    effectiveFrom: "@day-30"

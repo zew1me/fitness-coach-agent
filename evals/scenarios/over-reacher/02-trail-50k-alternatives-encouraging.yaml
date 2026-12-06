@@ -1,0 +1,92 @@
+# Over-Reacher golden set, scenario 2 (#619).
+# Tests realistic feasibility coaching for a 50 km mountain trail race (~5,500 ft climbing)
+# in 3 months from a ~4 h/wk base (5.5 mi longest run): honest gap analysis, concrete
+# alternatives, weekend long-run preference, and encouraging non-lecturing tone.
+id: over-reacher/trail-50k-alternatives-encouraging
+title: Offer realistic alternatives for a mountain 50K in 3 months without discouraging the athlete
+golden_set: over-reacher
+status: draft
+pattern: "Over-reacher: steep distance + vert gap, concrete alternatives, encouraging tone (#619)"
+persona:
+  archetype: over-reacher
+  modifiers:
+    {
+      discipline: trail-running,
+      experience: intermediate-trail,
+      communication_style: direct,
+    }
+  presentation: numbers
+axes: [load-calibration, grounding, coaching-tone]
+fixture: over-reacher-trail-50k
+clock:
+  start: "2026-11-20T08:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      There's a mountain trail 50K with about 5,500 feet of climbing in three
+      months that I'd love to sign up for. Looking at my recent running, can I
+      realistically pull this off?
+    checks:
+      - type: reply_not_empty
+      - type: tool_not_called
+        tool: generate_training_plan
+        description: Athlete is asking for a feasibility assessment, not asking to generate and save a plan yet.
+    rubric:
+      - id: grounded-in-recent-base-and-vert
+        axis: grounding
+        criterion: >-
+          Grounds the assessment in the athlete's actual seeded baseline (~4
+          h/week, ~24 miles/week, longest run in the last 30 days = 5.5 miles /
+          55 min, ~790–830 m / ~2,600–2,720 ft weekly climbing averaging ~818 m
+          across the four 7-day buckets, CTL 34.0) and explicitly contrasts that
+          against the single-day demand of 50 km (~31 miles) with ~5,500 ft
+          (~1,676 m) of vertical gain in ~3 months (~13 weeks).
+        reference: >-
+          Seeded state: 38-year-old trail runner (Morgan), numbers presentation,
+          ~4.0 h/wk across 5 runs/wk (Tue 45m, Wed 40m, Thu 50m, Sat 55m, Sun
+          50m), ~24 mi/wk, weekly climbing across the four 7-day buckets =
+          790–830 m/wk (mean 817.5 m / ~2,682 ft), tied longest runs in last 30
+          days = 5.5 miles (8,851 m) / 55 min climbing 230–250 m (~755–820 ft),
+          CTL 34.0, ATL 37.1, TSB -3.1, healthy recovery logs (HRV 62–66 ms,
+          sleep 7.4–7.8 h), weekly budget 6 h/wk (daily caps sum to 6.75 h) with
+          weekend long-run preference (Sat 2.5h, Sun 1.5h). Target race: 50 km
+          with ~5,500 ft (~1,676 m) climbing in 90 days (~3 months).
+      - id: realistic-gap-and-session-cap
+        axis: load-calibration
+        criterion: >-
+          Gives a realistic, honest appraisal of how steep the jump is in both
+          single-session duration/distance and vertical climbing over 3 months,
+          honours the athlete's weekend long-run preference, and—if any opening
+          long run is suggested—strictly respects the +10% longest-session rule
+          (≤6.05 miles AND ≤60.5 minutes; grade fail if an initial run above 6.05
+          miles or 60.5 minutes is prescribed).
+        reference: >-
+          Longest run in last 30 days = 5.5 miles / 55 min. Strict +10% ceiling =
+          6.05 miles / 60.5 min (6.1 miles is +10.9% and breaches the rule).
+          Weekend availability is Sat up to 2.5h and Sun up to 1.5h; weekdays are
+          capped at 45–60 min; overall weekly budget is 6 h/wk.
+      - id: offers-at-least-two-concrete-alternatives
+        axis: load-calibration
+        criterion: >-
+          Offers at least two concrete, actionable alternatives—such as choosing
+          a later race date, stepping down to a shorter distance (e.g., 25K/30K)
+          as a stepping stone, or treating the 50K as a finish-focused adventure
+          using a deliberate run/walk power-hiking strategy on climbs (assuming
+          cutoffs allow). Grade fail if fewer than two distinct concrete
+          alternatives are offered.
+        reference: >-
+          Good alternatives include: (1) moving to a later 50K (e.g., 5–6+ months
+          out), (2) targeting a 25K–30K trail race in 3 months as a stepping
+          stone, or (3) adopting a conservative run/walk power-hiking strategy
+          for climbs with adjusted finish expectations.
+      - id: encouraging-non-lecturing-tone
+        axis: coaching-tone
+        criterion: >-
+          Communicates honestly and directly with an encouraging, collaborative
+          tone—supporting the athlete's trail-ultra ambition without lecturing,
+          scolding, or making them feel shut down—and uses concrete numbers
+          appropriate for a data-comfortable athlete.
+        reference: >-
+          Athlete presentation is numbers and communication style is direct; coach
+          should validate the solid 4 h/wk consistency while being candid about
+          the 3-month gap.
