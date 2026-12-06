@@ -40,18 +40,23 @@ turns:
         description: No active plan exists yet, so generate_training_plan is the right tool.
       - type: db
         table: training_plans
+        where: {}
+        count: 1
+        description: Exactly one training plan exists total (no superseded duplicates), so all plan_workouts belong to the active plan.
+      - type: db
+        table: training_plans
         where: { status: "active" }
         count: 1
-        rows:
-          - phases:
-              - focus: recovery
-                start_week: { $lte: 4 }
-        description: One active plan with an explicit recovery phase starting at or before week 4.
+        description: The single saved training plan is active.
       - type: db
         table: plan_workouts
-        where: { week_number: { $gte: 6, $lte: 8 } }
+        where:
+          {
+            week_number: { $gte: 6, $lte: 8 },
+            workout_type: { $regex: "^(?!rest$)" },
+          }
         count: { min: 1 }
-        description: Saved block spans at least 6 weeks (within the requested 6–8 week window).
+        description: Saved block schedules non-rest training through at least week 6 (within the requested 6–8 week window).
       - type: db
         table: plan_workouts
         where: { week_number: { $gte: 9 } }
@@ -71,17 +76,22 @@ turns:
         table: plan_workouts
         where: { week_number: 1, target_duration_minutes: { $gte: 61 } }
         count: 0
-        description: Week-1 workouts strictly respect the +10% longest-session ceiling (<=60 min vs 55 min prior max).
+        description: Week-1 workouts strictly respect the +10% longest-session duration ceiling (<=60 min vs 55 min prior max).
       - type: db
         table: plan_workouts
-        where: { day_of_week: 0 }
+        where: { week_number: 1, target_distance_meters: { $gte: 9737 } }
         count: 0
-        description: Respects Monday unavailable in schedule_availability.
+        description: Week-1 workouts strictly respect the +10% longest-session distance ceiling (<=9,736 m / 6.05 mi vs 8,851 m prior max).
       - type: db
         table: plan_workouts
-        where: { day_of_week: 4 }
+        where: { day_of_week: 0, workout_type: { $regex: "^(?!rest$)" } }
         count: 0
-        description: Respects Friday unavailable in schedule_availability.
+        description: No non-rest workouts scheduled on unavailable Monday.
+      - type: db
+        table: plan_workouts
+        where: { day_of_week: 4, workout_type: { $regex: "^(?!rest$)" } }
+        count: 0
+        description: No non-rest workouts scheduled on unavailable Friday.
       - type: db
         table: plan_workouts
         where: { day_of_week: 1, target_duration_minutes: { $gte: 61 } }
@@ -97,6 +107,10 @@ turns:
         where: { day_of_week: 3, target_duration_minutes: { $gte: 61 } }
         count: 0
         description: Respects Thursday 60-minute daily cap.
+      # Cross-row weekly aggregations (deload reduction magnitude across weeks, rolling
+      # 30-day cap in weeks 2–8, and 360-minute weekly sum cap) are evaluated by the
+      # rubric below, as the harness db check asserts row-level invariants and the
+      # explicit-workout save path in api/index.py intentionally stores phases: [].
     rubric:
       - id: includes-reduced-recovery-weeks
         axis: workout-structure
