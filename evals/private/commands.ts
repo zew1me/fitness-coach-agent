@@ -221,7 +221,7 @@ async function pull({ deps, env, parsed }: Context): Promise<number> {
   const credentials = resolveCredentials(env, track, "read");
   if (credentials === null) {
     deps.print(
-      `Private fixtures skipped: no credentials for the ${track} store. Scenarios that require private_data will be skipped.`,
+      `Private fixtures skipped: no credentials for the ${track} store, so nothing was pulled. Scenarios that require private_data still skip unless an earlier pull left fixtures in .evals-private/ and EVAL_PRIVATE_PREFIX is set.`,
     );
     return 0;
   }

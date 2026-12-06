@@ -69,8 +69,10 @@ Supabase project.
 
 Real athlete data for evals lives in private R2 buckets, never in the repo. With credentials in
 the shell or in the file named by `PRIVATE_FIXTURES_ENV_FILE`, `bun run eval:private -- pull`
-fills the gitignored `.evals-private/`; without them it prints a skip notice and exits 0, and
-scenarios that `require` `private_data` are skipped. Never commit `.evals-private/`, paste its
+fills the gitignored `.evals-private/`; without them it prints a skip notice and exits 0 (nothing
+is pulled). Scenarios that `require` `private_data` are skipped whenever `EVAL_PRIVATE_PREFIX` is
+unset or `.evals-private/.manifest.json` is missing, so fixtures left by an earlier pull still
+count after the credentials are removed. Never commit `.evals-private/`, paste its
 contents into issues or PRs, or pass `PRIVATE_FIXTURES_*` values to an eval process. Setup and
 rotation: [docs/evals.md](docs/evals.md#private-fixture-store) and
 [BOOTSTRAP.md](BOOTSTRAP.md#private-eval-fixture-store).
