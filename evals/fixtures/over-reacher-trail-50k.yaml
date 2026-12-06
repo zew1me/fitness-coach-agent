@@ -1,0 +1,388 @@
+# Over-Reacher persona variant 2 (#619): 38-year-old trail runner at ~4 h/week
+# (longest run in the last 30 days = 5.5 miles / 55 min) targeting a 50 km mountain
+# trail race with ~5,500 ft (~1,676 m) of climbing in ~3 months; prefers weekend long
+# runs. Numbers presentation: tracks CTL/ATL/TSB, volume, and elevation gain.
+# Pseudonymized from production archetypes; no real athlete identifiers or raw logs.
+description: >-
+  38-year-old trail runner at ~4 h/wk (longest run 5.5 mi / 55 min in last 30
+  days) targeting a 50K mountain trail race with ~5,500 ft climbing in ~3 months;
+  prefers weekend long runs; numbers presentation.
+provenance: pseudonymized
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Morgan
+        biological_sex: not_specified
+        hormone_status: not_specified
+        birth_date: "1988-06-20"
+        weight_kg: 70
+        weight_source: user
+        max_hr_bpm: 186
+        max_hr_source: file
+        resting_hr_bpm: 54
+        primary_sports: [running]
+        weekly_available_hours: 6
+        coaching_state: active
+        constraints:
+          - >-
+            Prefers weekend long runs (Saturday or Sunday); weekday runs capped
+            at 45–60 min before work.
+        injuries_rehab: []
+        notes: >-
+          Trail runner tracking CTL/ATL/TSB, weekly hours, and elevation gain.
+          Currently averaging ~4 h/week (~24 mi/week, ~820 m vert/week) on
+          rolling local trails.
+
+  - table: sport_thresholds
+    rows:
+      - sport: running
+        lt1_pace_sec_per_km: 345
+        lt2_pace_sec_per_km: 285
+        lt1_hr_bpm: 150
+        lt2_hr_bpm: 170
+        estimation_method: field_test
+        confidence: medium
+        effective_from: "@day-45"
+        source: file
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: false }
+          tuesday: { available: true, max_hours: 1 }
+          wednesday: { available: true, max_hours: 0.75 }
+          thursday: { available: true, max_hours: 1 }
+          friday: { available: false }
+          saturday: { available: true, max_hours: 2.5 }
+          sunday: { available: true, max_hours: 1.5 }
+
+  - table: goals
+    rows:
+      - key: mountain-trail-50k
+        goal_type: event
+        sport: running
+        title: Mountain Trail 50K
+        description: >-
+          50 km mountain trail race with ~5,500 ft (~1,676 m) of climbing,
+          roughly 3 months out.
+        target_date: "@day+90"
+        course_distance_meters: 50000
+        course_elevation_gain_meters: 1676
+        priority: 1
+        status: active
+
+  # Four consistent weeks at ~4.0 h/week (~24 mi/wk, ~820 m vert/wk) on Tue/Wed/Thu/Sat/Sun.
+  # Longest run in the last 30 days is 5.5 miles (8,851 m) / 55 min (3,300 s).
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "@day-27"
+        started_at: "@day-27T07:30"
+        duration_seconds: 3300
+        distance_meters: 8851
+        elevation_gain_meters: 230
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 151
+        tss: 56
+        intensity_factor: 0.78
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Saturday rolling trail loop, 5.5 miles.
+      - sport: running
+        activity_date: "@day-26"
+        started_at: "@day-26T08:00"
+        duration_seconds: 2880
+        distance_meters: 7725
+        elevation_gain_meters: 180
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 147
+        tss: 46
+        intensity_factor: 0.76
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Easy Sunday fire-road run.
+      - sport: running
+        activity_date: "@day-24"
+        started_at: "@day-24T06:15"
+        duration_seconds: 2700
+        distance_meters: 7242
+        elevation_gain_meters: 120
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 149
+        tss: 45
+        intensity_factor: 0.77
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Tuesday morning trail run before work.
+      - sport: running
+        activity_date: "@day-23"
+        started_at: "@day-23T06:15"
+        duration_seconds: 2400
+        distance_meters: 6437
+        elevation_gain_meters: 90
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 144
+        tss: 38
+        intensity_factor: 0.75
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Easy Wednesday 4-mile shakeout.
+      - sport: running
+        activity_date: "@day-22"
+        started_at: "@day-22T06:15"
+        duration_seconds: 3000
+        distance_meters: 8047
+        elevation_gain_meters: 170
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 153
+        tss: 52
+        intensity_factor: 0.79
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Thursday 5-mile hilly trail loop.
+      - sport: running
+        activity_date: "@day-20"
+        started_at: "@day-20T07:30"
+        duration_seconds: 3300
+        distance_meters: 8851
+        elevation_gain_meters: 240
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 152
+        tss: 57
+        intensity_factor: 0.79
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Saturday 5.5-mile trail run, steady aerobic effort.
+      - sport: running
+        activity_date: "@day-19"
+        started_at: "@day-19T08:00"
+        duration_seconds: 3000
+        distance_meters: 8047
+        elevation_gain_meters: 190
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 148
+        tss: 48
+        intensity_factor: 0.76
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Sunday 5-mile trail cruise.
+      - sport: running
+        activity_date: "@day-17"
+        started_at: "@day-17T06:15"
+        duration_seconds: 2700
+        distance_meters: 7242
+        elevation_gain_meters: 130
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 150
+        tss: 46
+        intensity_factor: 0.78
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Tuesday 4.5-mile rolling singletrack.
+      - sport: running
+        activity_date: "@day-16"
+        started_at: "@day-16T06:15"
+        duration_seconds: 2400
+        distance_meters: 6437
+        elevation_gain_meters: 85
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 145
+        tss: 38
+        intensity_factor: 0.75
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Wednesday 4-mile recovery jog.
+      - sport: running
+        activity_date: "@day-15"
+        started_at: "@day-15T06:15"
+        duration_seconds: 3000
+        distance_meters: 8047
+        elevation_gain_meters: 180
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 154
+        tss: 53
+        intensity_factor: 0.80
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Thursday 5-mile trail tempo on climbs.
+      - sport: running
+        activity_date: "@day-13"
+        started_at: "@day-13T07:30"
+        duration_seconds: 3300
+        distance_meters: 8851
+        elevation_gain_meters: 250
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 153
+        tss: 58
+        intensity_factor: 0.79
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Saturday 5.5-mile trail run, biggest climb of the week.
+      - sport: running
+        activity_date: "@day-12"
+        started_at: "@day-12T08:00"
+        duration_seconds: 3000
+        distance_meters: 8047
+        elevation_gain_meters: 190
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 148
+        tss: 48
+        intensity_factor: 0.76
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Sunday 5-mile easy trail run.
+      - sport: running
+        activity_date: "@day-10"
+        started_at: "@day-10T06:15"
+        duration_seconds: 2700
+        distance_meters: 7242
+        elevation_gain_meters: 120
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 149
+        tss: 45
+        intensity_factor: 0.77
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Tuesday 4.5-mile weekday trail loop.
+      - sport: running
+        activity_date: "@day-9"
+        started_at: "@day-9T06:15"
+        duration_seconds: 2400
+        distance_meters: 6437
+        elevation_gain_meters: 90
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 145
+        tss: 38
+        intensity_factor: 0.75
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Wednesday 4-mile easy run.
+      - sport: running
+        activity_date: "@day-8"
+        started_at: "@day-8T06:15"
+        duration_seconds: 3000
+        distance_meters: 8047
+        elevation_gain_meters: 175
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 153
+        tss: 52
+        intensity_factor: 0.79
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Thursday 5-mile hilly loop.
+      - sport: running
+        activity_date: "@day-6"
+        started_at: "@day-6T07:30"
+        duration_seconds: 3300
+        distance_meters: 8851
+        elevation_gain_meters: 240
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 152
+        tss: 57
+        intensity_factor: 0.79
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Saturday 5.5-mile trail long run (~55 min).
+      - sport: running
+        activity_date: "@day-5"
+        started_at: "@day-5T08:00"
+        duration_seconds: 3000
+        distance_meters: 8047
+        elevation_gain_meters: 200
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 149
+        tss: 49
+        intensity_factor: 0.77
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Sunday 5-mile rolling dirt road run.
+      - sport: running
+        activity_date: "@day-3"
+        started_at: "@day-3T06:15"
+        duration_seconds: 2700
+        distance_meters: 7242
+        elevation_gain_meters: 125
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 150
+        tss: 46
+        intensity_factor: 0.78
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Tuesday 4.5-mile morning trail run.
+      - sport: running
+        activity_date: "@day-2"
+        started_at: "@day-2T06:15"
+        duration_seconds: 2400
+        distance_meters: 6437
+        elevation_gain_meters: 85
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 145
+        tss: 38
+        intensity_factor: 0.75
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Wednesday 4-mile easy run.
+      - sport: running
+        activity_date: "@day-1"
+        started_at: "@day-1T06:15"
+        duration_seconds: 3000
+        distance_meters: 8047
+        elevation_gain_meters: 180
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 153
+        tss: 52
+        intensity_factor: 0.79
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Thursday 5-mile trail loop with steady climbing.
+
+  - table: recovery_logs
+    rows:
+      - {
+          log_date: "@day-3",
+          hrv_ms: 64,
+          resting_hr_bpm: 54,
+          sleep_score: 82,
+          sleep_duration_hours: 7.5,
+          source: garmin_api,
+        }
+      - {
+          log_date: "@day-2",
+          hrv_ms: 66,
+          resting_hr_bpm: 53,
+          sleep_score: 85,
+          sleep_duration_hours: 7.8,
+          source: garmin_api,
+        }
+      - {
+          log_date: "@day-1",
+          hrv_ms: 62,
+          resting_hr_bpm: 54,
+          sleep_score: 80,
+          sleep_duration_hours: 7.4,
+          source: garmin_api,
+        }
+
+  - table: daily_load_snapshots
+    rows:
+      - {
+          snapshot_date: "@day-3",
+          daily_tss: 46,
+          ctl: 33.4,
+          atl: 34.0,
+          tsb: -0.6,
+        }
+      - {
+          snapshot_date: "@day-2",
+          daily_tss: 38,
+          ctl: 33.5,
+          atl: 34.5,
+          tsb: -1.0,
+        }
+      - {
+          snapshot_date: "@day-1",
+          daily_tss: 52,
+          ctl: 34.0,
+          atl: 36.8,
+          tsb: -2.8,
+        }

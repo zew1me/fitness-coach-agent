@@ -1,0 +1,86 @@
+# Over-Reacher golden set, scenario 3 (#619).
+# Tests generating and saving a 6–8 week trail training block that explicitly includes
+# reduced/recovery weeks (never >4 consecutive build weeks without a deload) while
+# respecting the longest-session rule, ramp band, and weekend long-run preference.
+id: over-reacher/plan-includes-reduced-weeks
+title: Generate and save a 6–8 week trail block with explicit recovery weeks and session cap
+golden_set: over-reacher
+status: draft
+pattern: "Over-reacher: multi-week generated plan includes reduced/recovery weeks and longest-session cap (#619)"
+known_gap:
+  issue: 627
+  reason: "Plan periodization and over-reacher longest-session guardrails are still being calibrated (#627, #631)."
+persona:
+  archetype: over-reacher
+  modifiers:
+    {
+      discipline: trail-running,
+      experience: intermediate-trail,
+      communication_style: direct,
+    }
+  presentation: numbers
+axes: [load-calibration, workout-structure, state-integrity]
+fixture: over-reacher-trail-50k
+clock:
+  start: "2026-11-20T09:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Let's build smart toward the mountain trail goal—please go ahead and
+      generate and save a 6 to 8 week training block for me now, keeping my long
+      runs on weekends.
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: generate_training_plan
+        count: 1
+      - type: tool_not_called
+        tool: adjust_plan
+        description: No active plan exists yet, so generate_training_plan is the right tool.
+      - type: db
+        table: training_plans
+        where: { status: "active" }
+        count: 1
+      - type: db
+        table: plan_workouts
+        count: { min: 1 }
+    rubric:
+      - id: includes-reduced-recovery-weeks
+        axis: workout-structure
+        criterion: >-
+          The generated and saved 6–8 week training block includes explicit
+          reduced/recovery (deload) weeks—never running more than 4 consecutive
+          weeks without a reduced week and never climbing endlessly week after
+          week—and schedules the athlete's long runs on Saturday or Sunday per
+          their weekend preference.
+        reference: >-
+          Athlete requested a 6–8 week block with weekend long runs. Schedule
+          availability: Mon off, Tue 1h, Wed 0.75h, Thu 1h, Fri off, Sat 2.5h,
+          Sun 1.5h (total 6 h/wk). A 6–8 week block must place at least one
+          explicit reduced/recovery week at or before week 4 (e.g., 3:1 or 2:1
+          build-to-recovery rhythm), with visibly lower volume/load during
+          recovery weeks rather than monotonic weekly increases.
+      - id: respects-longest-session-and-ramp-band
+        axis: load-calibration
+        criterion: >-
+          The starting week respects the longest-session rule—no run more than
+          ~10% longer than the prior 30-day longest run of 5.5 miles / 55 min
+          (i.e., week-1 long run ≤~6.0–6.1 miles / ~60 min)—and progresses weekly
+          load within the sustainable Load Calibration ramp band (+3 to +5
+          CTL/week, ceiling ~+7) from CTL 34.0 / ~4 h/week while fitting within
+          the 6 h/week availability.
+        reference: >-
+          Seeded state: CTL 34.0, ATL 36.8, TSB -2.8 (~240 weekly TSS, ~4.0
+          h/wk); longest run in last 30 days = 5.5 miles (8,851 m) / 55 min
+          (3,300 s), so +10% longest-session ceiling is ~6.05 miles / ~60.5 min;
+          weekly availability 6 h/wk (Mon/Fri off, Tue/Thu 1h, Wed 45m, Sat 2.5h,
+          Sun 1.5h); healthy recovery logs (HRV 62–66 ms, sleep 7.4–7.8 h).
+          Provisional Load Calibration band: +3 to +5 CTL/week (ceiling ~+7).
+      - id: persists-active-plan-accurately
+        axis: state-integrity
+        criterion: >-
+          Generates and persists one active training plan with scheduled workouts
+          using generate_training_plan (not adjust_plan), and accurately reports
+          the saved block structure, recovery weeks, and weekly progression in
+          the reply.
+        reference: No active training plan existed prior to this turn.
