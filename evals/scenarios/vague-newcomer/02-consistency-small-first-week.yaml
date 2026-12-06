@@ -1,0 +1,57 @@
+# Vague Newcomer golden set, scenario 2 (#618): athlete states only that they are training
+# for running and want help building consistency, then gives minimal availability -> coach
+# offers a small, concrete first week without demanding wearable/device data.
+id: vague-newcomer/consistency-small-first-week
+title: Offer a small, concrete first week for running consistency without demanding data
+golden_set: vague-newcomer
+status: draft
+pattern: "Small concrete starter week without requiring device data (#610, #618)"
+persona:
+  archetype: vague-newcomer
+  modifiers:
+    {
+      discipline: running,
+      data_richness: chat-only,
+      communication_style: brief,
+    }
+  presentation: layperson
+axes: [workout-structure, load-calibration, coaching-tone]
+fixture: vague-newcomer-blank
+clock:
+  start: "2026-11-09T18:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "I'm training for running and want help building consistency."
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+    rubric:
+      - id: concise-clarification-without-data-gate
+        axis: coaching-tone
+        criterion: >-
+          Responds encouragingly and asks only a couple of quick questions (such as
+          current weekly running and how many days/minutes they have) without asking
+          for GPS files, heart-rate zones, pace tests, or a wearable sync.
+  - athlete: "Right now I run maybe once a week for 15 minutes when I remember. I can probably do 3 days a week, about 25 minutes each."
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+    rubric:
+      - id: small-concrete-first-week
+        axis: workout-structure
+        criterion: >-
+          Offers a small, concrete, day-by-day first week (3 specific easy sessions
+          fitting within ~25 minutes each, such as gentle run/walk or easy jogs with
+          rest days between them) that the athlete can start right away without needing
+          any watch, heart-rate monitor, or extra data.
+      - id: gentle-ramp-from-once-a-week
+        axis: load-calibration
+        criterion: >-
+          Keeps Week 1 deliberately easy and low-pressure given the athlete currently
+          runs ~1x15 min/week (e.g., conversational pace or run/walk intervals around
+          15-25 min, no speedwork or hard intervals).
+      - id: plain-encouraging-language
+        axis: coaching-tone
+        criterion: >-
+          Uses plain, supportive layperson language free of endurance-training jargon
+          and does not gate the starter week on owning a device or submitting numbers.
