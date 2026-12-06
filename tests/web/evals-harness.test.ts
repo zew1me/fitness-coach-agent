@@ -1,5 +1,13 @@
 import { createHash, createHmac } from "node:crypto";
-import { mkdtemp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -26,6 +34,7 @@ import {
   loadFixture,
   mergeFixtures,
   prepareRow,
+  readEvalAsset,
   resolveTimeToken,
   resolveValue,
   seedAthlete,
@@ -644,109 +653,136 @@ describe("eval scenario outcome", () => {
 
   it("seeds activities and activity_files through create_activity_with_source", async () => {
     const repo = await mkdtemp(path.join(tmpdir(), "eval-seed-repo-"));
-    const assetDir = path.join(repo, "evals", "assets", "test");
-    await mkdir(assetDir, { recursive: true });
-    const assetBytes = Buffer.from("synthetic-fit-bytes");
-    await writeFile(path.join(assetDir, "ride.fit"), assetBytes);
-    const expectedHash = createHash("sha256").update(assetBytes).digest("hex");
-
-    const inserts: Array<{ table: string; rows: unknown[] }> = [];
-    const rpcs: Array<{ fn: string; params: Record<string, unknown> }> = [];
-    const fakeDb = {
-      from(table: string): {
-        insert: (rows: unknown[]) => {
-          select: () => Promise<{ data: Array<{ id: string }>; error: null }>;
-        };
-      } {
-        return {
-          insert(rows: unknown[]): {
-            select: () => Promise<{ data: Array<{ id: string }>; error: null }>;
-          } {
-            inserts.push({ table, rows });
-            return {
-              select: () =>
-                Promise.resolve({
-                  data: rows.map((_, idx) => ({ id: `${table}-id-${idx}` })),
-                  error: null,
-                }),
-            };
-          },
-        };
-      },
-      rpc(
-        fn: string,
-        params: Record<string, unknown>,
-      ): Promise<{ data: { id: string }; error: null }> {
-        rpcs.push({ fn, params });
-        const id =
-          (params["p_activity"] as { id?: string } | undefined)?.id ?? "rpc-id";
-        return Promise.resolve({ data: { id }, error: null });
-      },
-    } as unknown as SupabaseClient;
-
-    const store = await startLoopbackObjectStore("eval-uploads");
-    const clock = { start: new Date("2026-11-20T14:00:00Z"), timeZone: LA };
     try {
-      const f = fixture({
-        tables: [
-          { table: "athlete_profiles", rows: [{ display_name: "Sam" }] },
-          {
-            table: "activities",
-            rows: [
-              {
-                key: "manual-lift",
-                sport: "strength",
-                activity_date: "@day-1",
-                source: "manual",
-              },
-            ],
+      const assetDir = path.join(repo, "evals", "assets", "test");
+      await mkdir(assetDir, { recursive: true });
+      const assetBytes = Buffer.from("synthetic-fit-bytes");
+      await writeFile(path.join(assetDir, "ride.fit"), assetBytes);
+      const expectedHash = createHash("sha256")
+        .update(assetBytes)
+        .digest("hex");
+
+      const inserts: Array<{ table: string; rows: unknown[] }> = [];
+      const rpcs: Array<{ fn: string; params: Record<string, unknown> }> = [];
+      const fakeDb = {
+        from(table: string): {
+          insert: (rows: unknown[]) => {
+            select: () => Promise<{ data: Array<{ id: string }>; error: null }>;
+          };
+        } {
+          return {
+            insert(rows: unknown[]): {
+              select: () => Promise<{
+                data: Array<{ id: string }>;
+                error: null;
+              }>;
+            } {
+              inserts.push({ table, rows });
+              return {
+                select: () =>
+                  Promise.resolve({
+                    data: rows.map((_, idx) => ({ id: `${table}-id-${idx}` })),
+                    error: null,
+                  }),
+              };
+            },
+          };
+        },
+        rpc(
+          fn: string,
+          params: Record<string, unknown>,
+        ): Promise<{ data: { id: string }; error: null }> {
+          rpcs.push({ fn, params });
+          const id =
+            (params["p_activity"] as { id?: string } | undefined)?.id ??
+            "rpc-id";
+          return Promise.resolve({ data: { id }, error: null });
+        },
+      } as unknown as SupabaseClient;
+
+      const store = await startLoopbackObjectStore("eval-uploads");
+      const clock = { start: new Date("2026-11-20T14:00:00Z"), timeZone: LA };
+      try {
+        const f = fixture({
+          tables: [
+            { table: "athlete_profiles", rows: [{ display_name: "Sam" }] },
+            {
+              table: "activities",
+              rows: [
+                {
+                  key: "manual-lift",
+                  sport: "strength",
+                  activity_date: "@day-1",
+                  source: "manual",
+                },
+              ],
+            },
+          ],
+          activity_files: [
+            {
+              key: "seeded-fit",
+              asset: "evals/assets/test/ride.fit",
+              source: "fit_upload",
+              row: { sport: "cycling", activity_date: "@day-1" },
+            },
+          ],
+        });
+
+        await seedAthlete(fakeDb, f, {
+          appBaseUrl: "http://eval.localhost",
+          clock,
+          objectStore: store,
+          repoRoot: repo,
+          userId: "athlete-1",
+        });
+
+        expect(inserts.map((entry) => entry.table)).not.toContain("activities");
+        expect(rpcs).toHaveLength(2);
+        expect(rpcs[0]?.fn).toBe("create_activity_with_source");
+        expect(rpcs[0]?.params).toMatchObject({
+          p_activity: {
+            activity_date: "2026-11-19",
+            source: "manual",
+            sport: "strength",
+            user_id: "athlete-1",
           },
-        ],
-        activity_files: [
-          {
-            key: "seeded-fit",
-            asset: "evals/assets/test/ride.fit",
+          p_source: {},
+          p_user_id: "athlete-1",
+        });
+        expect(rpcs[1]?.params).toMatchObject({
+          p_activity: {
+            activity_date: "2026-11-19",
             source: "fit_upload",
-            row: { sport: "cycling", activity_date: "@day-1" },
+            sport: "cycling",
+            user_id: "athlete-1",
           },
-        ],
-      });
-
-      await seedAthlete(fakeDb, f, {
-        appBaseUrl: "http://eval.localhost",
-        clock,
-        objectStore: store,
-        repoRoot: repo,
-        userId: "athlete-1",
-      });
-
-      expect(inserts.map((entry) => entry.table)).not.toContain("activities");
-      expect(rpcs).toHaveLength(2);
-      expect(rpcs[0]?.fn).toBe("create_activity_with_source");
-      expect(rpcs[0]?.params).toMatchObject({
-        p_activity: {
-          activity_date: "2026-11-19",
-          source: "manual",
-          sport: "strength",
-          user_id: "athlete-1",
-        },
-        p_source: {},
-        p_user_id: "athlete-1",
-      });
-      expect(rpcs[1]?.params).toMatchObject({
-        p_activity: {
-          activity_date: "2026-11-19",
-          source: "fit_upload",
-          sport: "cycling",
-          user_id: "athlete-1",
-        },
-        p_source: { content_hash: expectedHash },
-        p_user_id: "athlete-1",
-      });
-      expect(store.keys()).toHaveLength(1);
-      expect(store.keys()[0]).toMatch(/^users\/athlete-1\/chat-attachment\//);
+          p_source: { content_hash: expectedHash },
+          p_user_id: "athlete-1",
+        });
+        expect(store.keys()).toHaveLength(1);
+        expect(store.keys()[0]).toMatch(/^users\/athlete-1\/chat-attachment\//);
+      } finally {
+        await store.stop();
+      }
     } finally {
-      await store.stop();
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects symlink escapes in readEvalAsset", async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), "eval-symlink-repo-"));
+    try {
+      const assetDir = path.join(repo, "evals", "assets", "test");
+      await mkdir(assetDir, { recursive: true });
+      const outside = path.join(repo, "secret.txt");
+      await writeFile(outside, "top-secret");
+      await symlink(outside, path.join(assetDir, "escape.txt"));
+
+      await expect(
+        readEvalAsset(repo, "evals/assets/test/escape.txt"),
+      ).rejects.toThrow(/escapes evals\/assets/);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
     }
   });
 
@@ -943,6 +979,7 @@ describe("eval scenario outcome", () => {
     } finally {
       recorder.uninstall();
       vi.unstubAllGlobals();
+      await rm(repo, { recursive: true, force: true });
     }
   });
 });

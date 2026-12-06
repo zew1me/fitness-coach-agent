@@ -9,7 +9,7 @@
  *   "@ref:<key>"       → the id of an earlier row that declared `key: <key>`
  */
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 
 import { type SupabaseClient } from "@supabase/supabase-js";
@@ -219,7 +219,21 @@ export async function readEvalAsset(
       `asset path ${JSON.stringify(assetPath)} escapes evals/assets`,
     );
   }
-  return await readFile(resolved);
+  const [realRoot, realResolved] = await Promise.all([
+    realpath(assetsRoot),
+    realpath(resolved),
+  ]);
+  const realRelative = path.relative(realRoot, realResolved);
+  if (
+    realRelative === "" ||
+    realRelative.startsWith("..") ||
+    path.isAbsolute(realRelative)
+  ) {
+    throw new FixtureError(
+      `asset path ${JSON.stringify(assetPath)} escapes evals/assets`,
+    );
+  }
+  return await readFile(realResolved);
 }
 
 async function insertActivityViaRpc(
