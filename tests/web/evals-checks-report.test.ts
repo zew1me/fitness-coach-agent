@@ -368,16 +368,20 @@ describe("eval trajectory", () => {
 
   it("redacts inline base64 data URLs in tool calls and engine bodies", () => {
     const dataUrl = `data:image/png;base64,${"A".repeat(40)}`;
+    const urlSafeAndParams =
+      "data:text/plain;charset=utf-8;base64,SGVsbG8td29ybGRfMTIz==";
     expect(
       redactDataUrls({
         nested: [{ image_url: dataUrl, keep: "ok" }],
         plain: `see ${dataUrl}`,
+        param: urlSafeAndParams,
       }),
     ).toEqual({
       nested: [
         { image_url: "[data-url:image/png; 40 chars redacted]", keep: "ok" },
       ],
       plain: "see [data-url:image/png; 40 chars redacted]",
+      param: "[data-url:text/plain;charset=utf-8; 22 chars redacted]",
     });
 
     const stream = summarizeStream(

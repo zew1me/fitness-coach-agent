@@ -43,7 +43,8 @@ export type TurnTrajectory = {
   toolsOffered: string[];
 };
 
-const DATA_URL_PATTERN = /data:([^;,]+);base64,([A-Za-z0-9+/=]+)/g;
+const DATA_URL_PATTERN =
+  /data:([^,;]+(?:;[^,;]+)*);base64,([A-Za-z0-9+/=_-]+)/g;
 
 /** Replaces inline base64 data URLs with a compact marker before storing trajectories. */
 export function redactDataUrls(value: unknown): unknown {
