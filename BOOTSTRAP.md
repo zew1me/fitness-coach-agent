@@ -223,8 +223,11 @@ out of `git add` wherever you point it).
 the file you name (mode 600); they are never printed.
 
 Unlike the chat-upload tokens, a same-named token with no cached secret is an **error** here, not a
-silent delete. To replace one, pass `--rotate`: it deletes the old token and mints a new one, so
-anything still using the old token loses access. Then update wherever the old value was copied.
+silent delete. To replace tokens, pass `--rotate`. It acts on **every token of each selected
+track**: both the read and the write token are deleted and re-minted, even if their secrets are
+cached, so `--track both --rotate` invalidates all four credentials. Name a single track
+(`--track candidate --rotate`) to limit it. Anything still using an old token loses access, so
+update every place the old values were copied.
 
 Using the store (pull, push, promote, skip behaviour): [docs/evals.md](docs/evals.md#private-fixture-store).
 

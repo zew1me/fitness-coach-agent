@@ -14,7 +14,7 @@ or re-mints the chat-upload tokens.
 Usage:
     uv run python -m scripts.bootstrap.eval_fixtures --track both
     uv run python -m scripts.bootstrap.eval_fixtures --track candidate --dry-run
-    uv run python -m scripts.bootstrap.eval_fixtures --track both --rotate
+    uv run python -m scripts.bootstrap.eval_fixtures --track candidate --rotate
 
 Cloudflare shows a token secret only once, so secrets are saved to
 `scripts/bootstrap/.state.eval-fixtures-{track}.json` (gitignored; override the directory
@@ -192,7 +192,11 @@ def main() -> None:
     parser.add_argument(
         "--rotate",
         action="store_true",
-        help="replace existing tokens whose secret is not cached (breaks their current users)",
+        help=(
+            "replace BOTH the read and write token of every selected track, even when their "
+            "secrets are cached; every holder of an old credential loses access (use --track "
+            "to limit the scope)"
+        ),
     )
     parser.add_argument("--env-file", type=Path, default=Path(".env.bootstrap"))
     parser.add_argument(
