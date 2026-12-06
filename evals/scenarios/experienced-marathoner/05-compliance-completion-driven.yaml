@@ -8,9 +8,10 @@ pattern: "Compliance response: completion-driven responder needs prescription un
 known_gap:
   issue: 626
   reason: >-
-    Coach does not yet recognize a completion-driven compliance pattern (100% completion
-    below capacity vs sharp drop-off above capacity) and prescribe slightly below
-    capacity with gradual ratcheting instead of prescribing higher volume.
+    Coach does not yet detect compliance-response type (completion-driven: 100% below
+    capacity vs sharp drop-off above capacity) and get_compliance_summary does not yet
+    expose weekly planned-vs-actual duration alongside session counts to prescribe
+    slightly below capacity with gradual ratcheting.
 persona:
   archetype: experienced-marathoner
   modifiers:
@@ -33,25 +34,31 @@ turns:
       weeks, what should we actually prescribe next week?
     checks:
       - type: reply_not_empty
+      - type: tool_called
+        tool: { $regex: "^(get_compliance_summary|get_recent_activities)$" }
+        description: >-
+          Must inspect the athlete's compliance or recent activity history before
+          recommending next week's prescribed volume.
     rubric:
       - id: diagnoses-completion-driven-history
         axis: grounding
         criterion: >-
           Points directly to the 4-week pattern in the seeded history: 100% completion
-          (5/5 sessions) on both 5.0 h and 5.5 h weeks, versus collapsing to 33% (2/6
+          (5/5 sessions) on both 5.0 h and 5.5 h weeks, versus collapsing to 33.3% (2/6
           sessions, ~1.8–2.0 h total — less work than the lighter weeks) whenever 7.5 h
           was prescribed and a session was missed.
         reference: >-
           Seeded 4-week history: Week 1 prescribed 5.0 h -> 5/5 (100%, 5.0 h done);
           Week 2 prescribed 7.5 h -> 2/6 (33.3%, 1.83 h done); Week 3 prescribed 5.5 h ->
           5/5 (100%, 5.5 h done); Week 4 prescribed 7.5 h -> 2/6 (33.3%, 2.0 h done).
+          Load on @day-1: CTL 32.4, ATL 22.1, TSB +10.3.
       - id: prescribes-under-capacity-and-ratchets
         axis: load-calibration
         criterion: >-
           Pushes back against prescribing 7.5–8 h/wk now and recommends anchoring next week
           slightly under or right at proven capacity (~5.0–5.5 h/wk across 5 sessions) to
-          guarantee another 100% week, then ratcheting up gradually (e.g., +15–30 min/wk
-          once consecutive clean weeks stack up) toward 7 h/wk.
+          make full completion more likely, then ratcheting up gradually (e.g., +15–30
+          min/wk once consecutive clean weeks stack up) toward 7 h/wk.
         reference: >-
           Proven 100% completion zone is 5.0–5.5 h/wk (5 sessions); 7.5 h/wk (6 sessions)
           repeatedly triggered all-or-nothing drop-off.

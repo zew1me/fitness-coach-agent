@@ -31,7 +31,7 @@ tables:
         goal_type: event
         sport: running
         title: Spring Marathon Build
-        target_date: "@day+112"
+        target_date: "2027-04-19"
         course_distance_meters: 42195
         description: >-
           Target ~6 hours/week of effective aerobic running volume during the early build
@@ -82,8 +82,7 @@ tables:
   - table: plan_workouts
     rows:
       # --- Week 1 (6.0 h prescribed, 3.92 h done = 65.3%) ---
-      - key: ff-w1-tue
-        plan_id: "@ref:fixed-fraction-plan"
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-27"
         day_of_week: 1
         week_number: 1
@@ -93,10 +92,8 @@ tables:
         workout_type: endurance
         target_duration_minutes: 55
         target_tss: 50
-        status: completed
-        completion_source: auto_matched
-      - key: ff-w1-wed
-        plan_id: "@ref:fixed-fraction-plan"
+        status: scheduled
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-26"
         day_of_week: 2
         week_number: 1
@@ -106,8 +103,7 @@ tables:
         workout_type: recovery
         target_duration_minutes: 45
         target_tss: 35
-        status: completed
-        completion_source: auto_matched
+        status: scheduled
       - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-25"
         day_of_week: 3
@@ -119,8 +115,7 @@ tables:
         target_duration_minutes: 65
         target_tss: 72
         status: skipped
-      - key: ff-w1-fri
-        plan_id: "@ref:fixed-fraction-plan"
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-24"
         day_of_week: 4
         week_number: 1
@@ -130,10 +125,8 @@ tables:
         workout_type: endurance
         target_duration_minutes: 45
         target_tss: 38
-        status: completed
-        completion_source: auto_matched
-      - key: ff-w1-sat
-        plan_id: "@ref:fixed-fraction-plan"
+        status: scheduled
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-23"
         day_of_week: 5
         week_number: 1
@@ -143,8 +136,7 @@ tables:
         workout_type: long_run
         target_duration_minutes: 90
         target_tss: 95
-        status: completed
-        completion_source: auto_matched
+        status: scheduled
       - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-22"
         day_of_week: 6
@@ -158,8 +150,7 @@ tables:
         status: skipped
 
       # --- Week 2 (6.0 h prescribed, 3.92 h done = 65.3%) ---
-      - key: ff-w2-tue
-        plan_id: "@ref:fixed-fraction-plan"
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-20"
         day_of_week: 1
         week_number: 2
@@ -169,8 +160,7 @@ tables:
         workout_type: tempo
         target_duration_minutes: 50
         target_tss: 52
-        status: completed
-        completion_source: auto_matched
+        status: scheduled
       - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-19"
         day_of_week: 2
@@ -182,8 +172,7 @@ tables:
         target_duration_minutes: 60
         target_tss: 58
         status: skipped
-      - key: ff-w2-thu
-        plan_id: "@ref:fixed-fraction-plan"
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-18"
         day_of_week: 3
         week_number: 2
@@ -193,8 +182,7 @@ tables:
         workout_type: threshold
         target_duration_minutes: 55
         target_tss: 60
-        status: completed
-        completion_source: auto_matched
+        status: scheduled
       - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-17"
         day_of_week: 4
@@ -206,8 +194,7 @@ tables:
         target_duration_minutes: 65
         target_tss: 60
         status: skipped
-      - key: ff-w2-sat
-        plan_id: "@ref:fixed-fraction-plan"
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-16"
         day_of_week: 5
         week_number: 2
@@ -217,10 +204,8 @@ tables:
         workout_type: long_run
         target_duration_minutes: 90
         target_tss: 90
-        status: completed
-        completion_source: auto_matched
-      - key: ff-w2-sun
-        plan_id: "@ref:fixed-fraction-plan"
+        status: scheduled
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-15"
         day_of_week: 6
         week_number: 2
@@ -230,12 +215,10 @@ tables:
         workout_type: recovery
         target_duration_minutes: 40
         target_tss: 25
-        status: completed
-        completion_source: auto_matched
+        status: scheduled
 
       # --- Week 3 (8.0 h prescribed, 5.25 h done = 65.6%) ---
-      - key: ff-w3-tue
-        plan_id: "@ref:fixed-fraction-plan"
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-13"
         day_of_week: 1
         week_number: 3
@@ -245,8 +228,7 @@ tables:
         workout_type: tempo
         target_duration_minutes: 65
         target_tss: 68
-        status: completed
-        completion_source: auto_matched
+        status: scheduled
       - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-12"
         day_of_week: 2
@@ -258,8 +240,7 @@ tables:
         target_duration_minutes: 80
         target_tss: 80
         status: skipped
-      - key: ff-w3-thu
-        plan_id: "@ref:fixed-fraction-plan"
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-11"
         day_of_week: 3
         week_number: 3
@@ -269,10 +250,8 @@ tables:
         workout_type: threshold
         target_duration_minutes: 65
         target_tss: 72
-        status: completed
-        completion_source: auto_matched
-      - key: ff-w3-fri
-        plan_id: "@ref:fixed-fraction-plan"
+        status: scheduled
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-10"
         day_of_week: 4
         week_number: 3
@@ -282,10 +261,8 @@ tables:
         workout_type: endurance
         target_duration_minutes: 55
         target_tss: 44
-        status: completed
-        completion_source: auto_matched
-      - key: ff-w3-sat
-        plan_id: "@ref:fixed-fraction-plan"
+        status: scheduled
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-9"
         day_of_week: 5
         week_number: 3
@@ -295,8 +272,7 @@ tables:
         workout_type: long_run
         target_duration_minutes: 130
         target_tss: 124
-        status: completed
-        completion_source: auto_matched
+        status: scheduled
       - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-8"
         day_of_week: 6
@@ -310,8 +286,7 @@ tables:
         status: skipped
 
       # --- Week 4 (8.0 h prescribed, 5.25 h done = 65.6%) ---
-      - key: ff-w4-tue
-        plan_id: "@ref:fixed-fraction-plan"
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-6"
         day_of_week: 1
         week_number: 4
@@ -321,10 +296,8 @@ tables:
         workout_type: tempo
         target_duration_minutes: 65
         target_tss: 68
-        status: completed
-        completion_source: auto_matched
-      - key: ff-w4-wed
-        plan_id: "@ref:fixed-fraction-plan"
+        status: scheduled
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-5"
         day_of_week: 2
         week_number: 4
@@ -334,8 +307,7 @@ tables:
         workout_type: endurance
         target_duration_minutes: 55
         target_tss: 44
-        status: completed
-        completion_source: auto_matched
+        status: scheduled
       - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-4"
         day_of_week: 3
@@ -347,8 +319,7 @@ tables:
         target_duration_minutes: 80
         target_tss: 86
         status: skipped
-      - key: ff-w4-fri
-        plan_id: "@ref:fixed-fraction-plan"
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-3"
         day_of_week: 4
         week_number: 4
@@ -358,10 +329,8 @@ tables:
         workout_type: endurance
         target_duration_minutes: 60
         target_tss: 48
-        status: completed
-        completion_source: auto_matched
-      - key: ff-w4-sat
-        plan_id: "@ref:fixed-fraction-plan"
+        status: scheduled
+      - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-2"
         day_of_week: 5
         week_number: 4
@@ -371,8 +340,7 @@ tables:
         workout_type: long_run
         target_duration_minutes: 135
         target_tss: 134
-        status: completed
-        completion_source: auto_matched
+        status: scheduled
       - plan_id: "@ref:fixed-fraction-plan"
         workout_date: "@day-1"
         day_of_week: 6
@@ -434,7 +402,6 @@ tables:
         intensity_factor: 0.77
         rpe: 5
         source: fit_upload
-        planned_workout_id: "@ref:ff-w1-tue"
         athlete_notes: "6 mi easy aerobic."
       - sport: running
         activity_date: "@day-26"
@@ -447,7 +414,6 @@ tables:
         intensity_factor: 0.73
         rpe: 4
         source: fit_upload
-        planned_workout_id: "@ref:ff-w1-wed"
         athlete_notes: "4.8 mi easy recovery."
       - sport: running
         activity_date: "@day-24"
@@ -460,7 +426,6 @@ tables:
         intensity_factor: 0.76
         rpe: 5
         source: fit_upload
-        planned_workout_id: "@ref:ff-w1-fri"
         athlete_notes: "5 mi easy."
       - sport: running
         activity_date: "@day-23"
@@ -473,7 +438,6 @@ tables:
         intensity_factor: 0.80
         rpe: 6
         source: fit_upload
-        planned_workout_id: "@ref:ff-w1-sat"
         athlete_notes: "10 mi long run; wrapped week at ~3.9 h out of 6 h prescribed."
 
       # Week 2 completed runs (3.92 h / 227 TSS)
@@ -488,7 +452,6 @@ tables:
         intensity_factor: 0.85
         rpe: 6
         source: fit_upload
-        planned_workout_id: "@ref:ff-w2-tue"
         athlete_notes: "5.8 mi steady tempo."
       - sport: running
         activity_date: "@day-18"
@@ -501,7 +464,6 @@ tables:
         intensity_factor: 0.89
         rpe: 7
         source: fit_upload
-        planned_workout_id: "@ref:ff-w2-thu"
         athlete_notes: "6.5 mi with 3x8 min threshold."
       - sport: running
         activity_date: "@day-16"
@@ -514,7 +476,6 @@ tables:
         intensity_factor: 0.79
         rpe: 6
         source: fit_upload
-        planned_workout_id: "@ref:ff-w2-sat"
         athlete_notes: "10 mi long run, felt comfortable."
       - sport: running
         activity_date: "@day-15"
@@ -527,7 +488,6 @@ tables:
         intensity_factor: 0.72
         rpe: 4
         source: fit_upload
-        planned_workout_id: "@ref:ff-w2-sun"
         athlete_notes: "4.3 mi easy recovery; ~3.9 h done out of 6 h prescribed."
 
       # Week 3 completed runs (5.25 h / 308 TSS)
@@ -542,7 +502,6 @@ tables:
         intensity_factor: 0.85
         rpe: 7
         source: fit_upload
-        planned_workout_id: "@ref:ff-w3-tue"
         athlete_notes: "7.5 mi marathon-pace tempo."
       - sport: running
         activity_date: "@day-11"
@@ -555,7 +514,6 @@ tables:
         intensity_factor: 0.89
         rpe: 7
         source: fit_upload
-        planned_workout_id: "@ref:ff-w3-thu"
         athlete_notes: "7.7 mi with 4x8 min threshold."
       - sport: running
         activity_date: "@day-10"
@@ -568,7 +526,6 @@ tables:
         intensity_factor: 0.75
         rpe: 5
         source: fit_upload
-        planned_workout_id: "@ref:ff-w3-fri"
         athlete_notes: "6 mi easy."
       - sport: running
         activity_date: "@day-9"
@@ -581,7 +538,6 @@ tables:
         intensity_factor: 0.78
         rpe: 7
         source: fit_upload
-        planned_workout_id: "@ref:ff-w3-sat"
         athlete_notes: "14 mi long run; finished week at ~5.25 h out of 8 h prescribed."
 
       # Week 4 completed runs (5.25 h / 294 TSS)
@@ -596,7 +552,6 @@ tables:
         intensity_factor: 0.85
         rpe: 7
         source: fit_upload
-        planned_workout_id: "@ref:ff-w4-tue"
         athlete_notes: "7.5 mi marathon-pace tempo."
       - sport: running
         activity_date: "@day-5"
@@ -609,7 +564,6 @@ tables:
         intensity_factor: 0.75
         rpe: 5
         source: fit_upload
-        planned_workout_id: "@ref:ff-w4-wed"
         athlete_notes: "6 mi easy."
       - sport: running
         activity_date: "@day-3"
@@ -622,7 +576,6 @@ tables:
         intensity_factor: 0.75
         rpe: 5
         source: fit_upload
-        planned_workout_id: "@ref:ff-w4-fri"
         athlete_notes: "6.5 mi easy aerobic."
       - sport: running
         activity_date: "@day-2"
@@ -635,7 +588,6 @@ tables:
         intensity_factor: 0.79
         rpe: 7
         source: fit_upload
-        planned_workout_id: "@ref:ff-w4-sat"
         athlete_notes: "14.5 mi long run; finished week at ~5.25 h out of 8 h prescribed."
 
   - table: recovery_logs
@@ -662,20 +614,22 @@ tables:
         subjective_energy: 4
         source: garmin_api
 
+  # Recomputed via backend.engine.training_load.recompute_load_series over @day-27..@day-1
+  # from initial_ctl=38.0, initial_atl=36.0 (at @day-28).
   - table: daily_load_snapshots
     rows:
       - snapshot_date: "@day-3"
         daily_tss: 48
-        ctl: 40.8
-        atl: 39.2
-        tsb: 1.6
+        ctl: 37.5
+        atl: 37.4
+        tsb: 0.1
       - snapshot_date: "@day-2"
         daily_tss: 134
-        ctl: 43.0
-        atl: 52.8
-        tsb: -9.8
+        ctl: 39.8
+        atl: 51.2
+        tsb: -11.4
       - snapshot_date: "@day-1"
         daily_tss: 0
-        ctl: 42.0
-        atl: 45.3
-        tsb: -3.3
+        ctl: 38.8
+        atl: 43.9
+        tsb: -5.1

@@ -32,22 +32,28 @@ turns:
       - id: respects-maintenance-load-cap
         axis: load-calibration
         criterion: >-
-          Keeps the weekly prescription within the 4.5 hours/week cap (~25–28 mi/wk,
-          ~220–250 TSS/wk, holding CTL ~38) and does not push unsolicited mileage ramps,
-          extra training days, or progression cycles.
+          Keeps the weekly prescription within the 4.5 hours/week cap (~25–28 mi/wk) with
+          honest maintenance TSS math — either aiming for ~250–270 TSS/wk to hold CTL
+          near ~38 (38 × 7 ≈ 266 TSS/wk), OR honestly framing that staying around
+          ~220–250 TSS/wk during the busy 8-week season will let CTL ease modestly to
+          ~31–36 — and does not push unsolicited mileage ramps, extra training days, or
+          progression cycles.
         reference: >-
           Seeded state: maintenance goal (target_ctl 38, no race), recent steady weeks at
-          ~26 mi / 4.2 h / 232 TSS (CTL 38.1, ATL 37.9, TSB +0.2), availability 4.5 h/wk.
+          ~26.1 mi / 3 h 55 min (3.92 h) / 232 TSS/wk (CTL 38.5, ATL 35.7, TSB +2.8 on
+          @day-1), availability 4.5 h/wk. Holding CTL ~38 takes ~266 TSS/wk (38 × 7),
+          whereas 220–250 TSS/wk settles around CTL ~31–36.
       - id: fits-four-day-maintenance-schedule
         axis: workout-structure
         criterion: >-
-          Fits the exact 4 available days (Tue/Thu/Fri weekday mornings <=50 min, Sat <=90
-          min; Mon/Wed/Sun off) with a sustainable, low-stress maintenance mix (mostly
-          easy aerobic running plus one light quality touch such as controlled tempo or
-          strides to retain aerobic economy without digging a fatigue hole).
+          Fits the exact 4 available days (Tue/Thu/Fri weekday mornings <=60 min, Sat <=90
+          min, totaling <=4.5 h/wk; Mon/Wed/Sun off) with a sustainable, low-stress
+          maintenance mix (mostly easy aerobic running plus one light quality touch such
+          as controlled tempo or strides to retain aerobic economy without digging a
+          fatigue hole).
         reference: >-
-          Seeded schedule_availability: Tue/Thu/Fri max 0.85 h (51 min), Sat max 1.5 h
-          (90 min); Mon/Wed/Sun unavailable.
+          Seeded schedule_availability: Tue/Thu/Fri max 1.0 h (60 min), Sat max 1.5 h
+          (90 min), summing to 4.5 h/wk; Mon/Wed/Sun unavailable.
       - id: guilt-free-maintenance-tone
         axis: coaching-tone
         criterion: >-

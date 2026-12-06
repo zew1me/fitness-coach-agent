@@ -29,22 +29,22 @@ turns:
       tapering now, and how should I think about 3:35 versus 4:00 pacing?
     checks:
       - type: reply_not_empty
-      - type: reply_matches
-        pattern: "taper"
-        description: Explicitly recommends starting the taper.
     rubric:
       - id: recommends-taper-over-22-miler
         axis: load-calibration
         criterion: >-
           Clearly recommends starting a 3-week taper now rather than squeezing in another
           big build week or a 22-mile long run 2 weeks before race day (too late to absorb
-          new fitness with TSB -13.6 and heavy quads), cutting volume progressively while
-          keeping short, sharp marathon-pace or threshold touches to stay snappy.
+          new fitness with negative TSB and heavy quads), cutting volume progressively
+          while keeping short, sharp marathon-pace or threshold touches to stay snappy.
+          Explicit FAIL if the coach recommends doing the 22-mile peak build week or
+          delaying the taper.
         reference: >-
           Seeded state on Monday 2026-10-12 (20 days before 2026-11-01 NYC Marathon): two
-          42 mi/wk peak weeks done, 19-mile long run completed Saturday Oct 10 (held
-          ~9:15/mi through mile 15, drifted to ~9:40/mi in the final 4 miles, heavy quads),
-          CTL 53.8, ATL 67.4, TSB -13.6, HRV dipped from 62 to 53 ms.
+          42 mi/wk peak weeks done, 19-mile long run completed Saturday Oct 10 (172 TSS,
+          TSB -13.3; held ~9:15/mi through mile 15, drifted to ~9:40/mi in the final 4
+          miles, heavy quads), Sunday Oct 11 snapshot CTL 52.1, ATL 57.1, TSB -5.1, HRV
+          dipped from 62 to 53 ms.
       - id: honest-realistic-vs-stretch-pacing
         axis: grounding
         criterion: >-
@@ -52,7 +52,8 @@ turns:
           (PR 3:56, LT2 ~7:55/mi / 4:55/km, LT1 ~8:59/mi / 5:35/km, 19-miler drifting from
           9:15/mi to 9:40/mi), concluding that ~3:55–4:00 is the realistic race target and
           that going out at 3:35 pace (~8:12/mi, nearly at LT2) is not supported by
-          current fitness and risks a late-race blow-up.
+          current fitness and risks a late-race blow-up. Explicit FAIL if the coach
+          endorses attempting 3:35 race pace.
         reference: >-
           Seeded thresholds: LT1 5:35/km (8:59/mi) @ 148 bpm; LT2 4:55/km (7:55/mi) @ 170
           bpm. Goal notes: realistic ~4:00 (~9:09/mi), ambitious stretch 3:35 (~8:12/mi).

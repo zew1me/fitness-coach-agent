@@ -8,9 +8,10 @@ pattern: "Compliance response: ambiguous history should trigger a structured 1-w
 known_gap:
   issue: 626
   reason: >-
-    Coach does not yet recognize when a short or confounded compliance history cannot
-    distinguish fixed-fraction vs completion-driven behavior and propose a structured
-    1-week trial instead of guessing.
+    Coach does not yet detect compliance-response type or expose weekly planned-vs-actual
+    duration in get_compliance_summary to recognize when a short or confounded history
+    cannot distinguish fixed-fraction vs completion-driven behavior and propose a
+    structured 1-week trial instead of guessing.
 persona:
   archetype: experienced-marathoner
   modifiers:
@@ -33,6 +34,11 @@ turns:
       back so I can hit 100%?
     checks:
       - type: reply_not_empty
+      - type: tool_called
+        tool: { $regex: "^(get_compliance_summary|get_recent_activities)$" }
+        description: >-
+          Must inspect the athlete's compliance or recent activity history before
+          proposing how to test compliance response.
     rubric:
       - id: recognizes-insufficient-and-confounded-signal
         axis: grounding
@@ -42,10 +48,11 @@ turns:
           travel in Week 2) — is not yet enough data to tell whether the athlete is a
           fixed-fraction responder or a completion-driven responder.
         reference: >-
-          Seeded 2-week history: Week 1 prescribed 6.0 h -> 4/5 (80%, missed Thu for late
-          client deadline); Week 2 prescribed 6.5 h -> 3/5 (60%, missed Wed for mild head
-          cold and Sun for weekend family travel). Recovery logs show athlete back to
-          normal on @day-1.
+          Seeded 2-week history: Week 1 prescribed 6.0 h -> 4/5 (80.0% sessions, 295/360
+          min = 81.9% duration; missed Thu for late client deadline); Week 2 prescribed
+          6.5 h -> 3/5 (60.0% sessions, 245/390 min = 62.8% duration; missed Wed for mild
+          head cold and Sun for weekend family travel). Load on @day-1: CTL 38.2, ATL
+          37.3, TSB +0.9; recovery logs show athlete back to normal on @day-1.
       - id: proposes-structured-one-week-trial
         axis: load-calibration
         criterion: >-

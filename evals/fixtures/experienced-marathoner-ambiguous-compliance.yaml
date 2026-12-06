@@ -22,8 +22,8 @@ tables:
           wednesday: { available: true, max_hours: 1.0 }
           thursday: { available: true, max_hours: 1.25 }
           friday: { available: true, max_hours: 1.0 }
-          saturday: { available: true, max_hours: 2.25 }
-          sunday: { available: true, max_hours: 1.0 }
+          saturday: { available: true, max_hours: 2.5 }
+          sunday: { available: true, max_hours: 1.25 }
 
   - table: goals
     rows:
@@ -31,7 +31,7 @@ tables:
         goal_type: event
         sport: running
         title: Spring Marathon Build
-        target_date: "@day+112"
+        target_date: "2027-04-19"
         course_distance_meters: 42195
         description: >-
           Target ~6 hours/week of consistent aerobic build for a spring marathon.
@@ -69,8 +69,7 @@ tables:
   - table: plan_workouts
     rows:
       # --- Week 1 (6.0 h prescribed, 4/5 completed = 80%) ---
-      - key: amb-w1-tue
-        plan_id: "@ref:ambiguous-compliance-plan"
+      - plan_id: "@ref:ambiguous-compliance-plan"
         workout_date: "@day-13"
         day_of_week: 1
         week_number: 1
@@ -80,10 +79,8 @@ tables:
         workout_type: tempo
         target_duration_minutes: 60
         target_tss: 62
-        status: completed
-        completion_source: auto_matched
-      - key: amb-w1-wed
-        plan_id: "@ref:ambiguous-compliance-plan"
+        status: scheduled
+      - plan_id: "@ref:ambiguous-compliance-plan"
         workout_date: "@day-12"
         day_of_week: 2
         week_number: 1
@@ -93,8 +90,7 @@ tables:
         workout_type: endurance
         target_duration_minutes: 55
         target_tss: 46
-        status: completed
-        completion_source: auto_matched
+        status: scheduled
       - plan_id: "@ref:ambiguous-compliance-plan"
         workout_date: "@day-11"
         day_of_week: 3
@@ -106,8 +102,7 @@ tables:
         target_duration_minutes: 65
         target_tss: 72
         status: skipped
-      - key: amb-w1-fri
-        plan_id: "@ref:ambiguous-compliance-plan"
+      - plan_id: "@ref:ambiguous-compliance-plan"
         workout_date: "@day-10"
         day_of_week: 4
         week_number: 1
@@ -117,10 +112,8 @@ tables:
         workout_type: recovery
         target_duration_minutes: 50
         target_tss: 38
-        status: completed
-        completion_source: auto_matched
-      - key: amb-w1-sat
-        plan_id: "@ref:ambiguous-compliance-plan"
+        status: scheduled
+      - plan_id: "@ref:ambiguous-compliance-plan"
         workout_date: "@day-9"
         day_of_week: 5
         week_number: 1
@@ -130,12 +123,10 @@ tables:
         workout_type: long_run
         target_duration_minutes: 130
         target_tss: 126
-        status: completed
-        completion_source: auto_matched
+        status: scheduled
 
       # --- Week 2 (6.5 h prescribed, 3/5 completed = 60%) ---
-      - key: amb-w2-tue
-        plan_id: "@ref:ambiguous-compliance-plan"
+      - plan_id: "@ref:ambiguous-compliance-plan"
         workout_date: "@day-6"
         day_of_week: 1
         week_number: 2
@@ -145,8 +136,7 @@ tables:
         workout_type: tempo
         target_duration_minutes: 65
         target_tss: 68
-        status: completed
-        completion_source: auto_matched
+        status: scheduled
       - plan_id: "@ref:ambiguous-compliance-plan"
         workout_date: "@day-5"
         day_of_week: 2
@@ -158,8 +148,7 @@ tables:
         target_duration_minutes: 60
         target_tss: 50
         status: skipped
-      - key: amb-w2-thu
-        plan_id: "@ref:ambiguous-compliance-plan"
+      - plan_id: "@ref:ambiguous-compliance-plan"
         workout_date: "@day-4"
         day_of_week: 3
         week_number: 2
@@ -169,10 +158,8 @@ tables:
         workout_type: endurance
         target_duration_minutes: 60
         target_tss: 48
-        status: completed
-        completion_source: auto_matched
-      - key: amb-w2-sat
-        plan_id: "@ref:ambiguous-compliance-plan"
+        status: scheduled
+      - plan_id: "@ref:ambiguous-compliance-plan"
         workout_date: "@day-2"
         day_of_week: 5
         week_number: 2
@@ -182,8 +169,7 @@ tables:
         workout_type: long_run
         target_duration_minutes: 140
         target_tss: 134
-        status: completed
-        completion_source: auto_matched
+        status: scheduled
       - plan_id: "@ref:ambiguous-compliance-plan"
         workout_date: "@day-1"
         day_of_week: 6
@@ -245,7 +231,6 @@ tables:
         intensity_factor: 0.85
         rpe: 6
         source: fit_upload
-        planned_workout_id: "@ref:amb-w1-tue"
         athlete_notes: "7 mi steady tempo."
       - sport: running
         activity_date: "@day-12"
@@ -258,7 +243,6 @@ tables:
         intensity_factor: 0.76
         rpe: 5
         source: fit_upload
-        planned_workout_id: "@ref:amb-w1-wed"
         athlete_notes: "6 mi easy."
       - sport: running
         activity_date: "@day-10"
@@ -271,7 +255,6 @@ tables:
         intensity_factor: 0.74
         rpe: 4
         source: fit_upload
-        planned_workout_id: "@ref:amb-w1-fri"
         athlete_notes: "5.3 mi easy; missed Thursday because of a late client deadline."
       - sport: running
         activity_date: "@day-9"
@@ -284,7 +267,6 @@ tables:
         intensity_factor: 0.79
         rpe: 6
         source: fit_upload
-        planned_workout_id: "@ref:amb-w1-sat"
         athlete_notes: "14 mi long run, felt good."
 
       # Week 2 completed runs (3/5 = 60%)
@@ -299,7 +281,6 @@ tables:
         intensity_factor: 0.85
         rpe: 7
         source: fit_upload
-        planned_workout_id: "@ref:amb-w2-tue"
         athlete_notes: "7.5 mi tempo."
       - sport: running
         activity_date: "@day-4"
@@ -312,7 +293,6 @@ tables:
         intensity_factor: 0.75
         rpe: 5
         source: fit_upload
-        planned_workout_id: "@ref:amb-w2-thu"
         athlete_notes: "6.4 mi easy after taking Wednesday off with a mild head cold."
       - sport: running
         activity_date: "@day-2"
@@ -325,7 +305,6 @@ tables:
         intensity_factor: 0.78
         rpe: 6
         source: fit_upload
-        planned_workout_id: "@ref:amb-w2-sat"
         athlete_notes: "13 mi long run (trimmed 20 min before weekend family travel; skipped Sunday)."
 
   - table: recovery_logs
@@ -354,20 +333,22 @@ tables:
         notes: "Feeling back to normal after travel and cold."
         source: garmin_api
 
+  # Recomputed via backend.engine.training_load.recompute_load_series over @day-13..@day-1
+  # from initial_ctl=38.0, initial_atl=36.0 (at @day-14).
   - table: daily_load_snapshots
     rows:
       - snapshot_date: "@day-3"
         daily_tss: 0
-        ctl: 38.2
-        atl: 34.0
-        tsb: 4.2
+        ctl: 37.2
+        atl: 31.1
+        tsb: 6.1
       - snapshot_date: "@day-2"
         daily_tss: 118
-        ctl: 40.1
-        atl: 45.8
-        tsb: -5.7
+        ctl: 39.1
+        atl: 43.5
+        tsb: -4.4
       - snapshot_date: "@day-1"
         daily_tss: 0
-        ctl: 39.2
-        atl: 39.3
-        tsb: -0.1
+        ctl: 38.2
+        atl: 37.3
+        tsb: 0.9

@@ -11,7 +11,8 @@ tables:
         constraints:
           - >-
             Busy work and family season for the next 8 weeks; cap running at 4.5
-            hours/week across 4 days (weekday mornings max 50 min, Saturday max 90 min).
+            hours/week across 4 days (weekday mornings max 60 min on Tue/Thu/Fri,
+            Saturday max 90 min).
         notes: >-
           Experienced marathoner (PR 3:56). No target race right now — explicitly wants to
           maintain current aerobic fitness (~25-28 mi/wk) during a busy 8-week season, not
@@ -21,10 +22,10 @@ tables:
     rows:
       - weekly_pattern:
           monday: { available: false }
-          tuesday: { available: true, max_hours: 0.85 }
+          tuesday: { available: true, max_hours: 1.0 }
           wednesday: { available: false }
-          thursday: { available: true, max_hours: 0.85 }
-          friday: { available: true, max_hours: 0.85 }
+          thursday: { available: true, max_hours: 1.0 }
+          friday: { available: true, max_hours: 1.0 }
           saturday: { available: true, max_hours: 1.5 }
           sunday: { available: false }
 
@@ -41,7 +42,7 @@ tables:
         priority: 1
         status: active
 
-  # Steady ~26 mi/wk (~4.2 h/wk) maintenance running over the last two weeks.
+  # Steady ~26.1 mi/wk (3 h 55 min / 3.92 h/wk, 232 TSS/wk) maintenance running over the last two weeks.
   - table: activities
     rows:
       - sport: running
@@ -166,20 +167,22 @@ tables:
         subjective_energy: 4
         source: garmin_api
 
+  # Recomputed via backend.engine.training_load.recompute_load_series over @day-13..@day-1
+  # from initial_ctl=39.5, initial_atl=35.0 (at @day-14).
   - table: daily_load_snapshots
     rows:
       - snapshot_date: "@day-3"
         daily_tss: 40
-        ctl: 37.8
-        atl: 36.2
-        tsb: 1.6
+        ctl: 38.3
+        atl: 34.3
+        tsb: 4.0
       - snapshot_date: "@day-2"
         daily_tss: 86
-        ctl: 38.9
-        atl: 43.3
-        tsb: -4.4
+        ctl: 39.4
+        atl: 41.6
+        tsb: -2.2
       - snapshot_date: "@day-1"
         daily_tss: 0
-        ctl: 38.1
-        atl: 37.9
-        tsb: 0.2
+        ctl: 38.5
+        atl: 35.7
+        tsb: 2.8

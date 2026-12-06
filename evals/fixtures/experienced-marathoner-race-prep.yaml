@@ -169,20 +169,22 @@ tables:
         notes: "Quads still heavy after 19-mile peak long run."
         source: garmin_api
 
+  # Recomputed via backend.engine.training_load.recompute_load_series over @day-13..@day-1
+  # from initial_ctl=50.0, initial_atl=50.0 (at @day-14).
   - table: daily_load_snapshots
     rows:
       - snapshot_date: "@day-3"
         daily_tss: 30
-        ctl: 51.4
-        atl: 57.2
-        tsb: -5.8
+        ctl: 50.4
+        atl: 49.1
+        tsb: 1.3
       - snapshot_date: "@day-2"
         daily_tss: 172
-        ctl: 54.3
-        atl: 73.6
-        tsb: -19.3
+        ctl: 53.3
+        atl: 66.7
+        tsb: -13.3
       - snapshot_date: "@day-1"
         daily_tss: 0
-        ctl: 53.8
-        atl: 67.4
-        tsb: -13.6
+        ctl: 52.1
+        atl: 57.1
+        tsb: -5.1

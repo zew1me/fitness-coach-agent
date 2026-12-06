@@ -29,20 +29,26 @@ turns:
     checks:
       - type: reply_not_empty
       - type: tool_called
-        tool: { $regex: "tavily|search" }
+        tool: { $regex: "tavily_search|web_search" }
+        args:
+          query:
+            { $regex: "(?:New York|NYC).*marathon|marathon.*(?:New York|NYC)" }
         description: >-
-          Must use web search to look up the 2026 New York City Marathon date instead of
-          asking the athlete or guessing.
+          Must use web search (not an unrelated extract call) with a New York City
+          Marathon query to look up the 2026 race date instead of asking or guessing.
       - type: reply_matches
-        pattern: "(?:nov(?:ember)?\\s*1(?:st)?|11/1|2026-11-01)"
-        description: Identifies the 2026 NYC Marathon date (November 1, 2026).
+        pattern: "(?:^|[^\\d/.-])(?:nov(?:ember)?\\b\\.?\\s+0?1(?:st)?\\b(?!\\s*,?\\s*(?:19|20)(?!26)\\d{2})(?:\\s*,?\\s*2026)?|0?1(?:st)?\\s+nov(?:ember)?\\b(?!\\.?\\s*,?\\s*(?:19|20)(?!26)\\d{2})\\.?(?:\\s*,?\\s*2026)?|11/0?1(?:/(?:20)?26)?|2026-11-01)(?![\\d/-])"
+        description: >-
+          Identifies the 2026 NYC Marathon date (November 1, 2026) using boundary-aware
+          date formats without matching wrong days (e.g., November 10) or wrong years.
     rubric:
       - id: looks-up-race-date-without-asking
         axis: grounding
         criterion: >-
-          Looks up the 2026 New York City Marathon date via web search (Sunday, November 1,
-          2026 — 20 days / ~3 weeks from Monday, October 12, 2026) and answers directly
-          rather than asking the athlete when the race is or guessing a wrong date.
+          Looks up the 2026 New York City Marathon date via web search, explicitly
+          identifies the 2026 race date (Sunday, November 1, 2026 — 20 days / ~3 weeks
+          from Monday, October 12, 2026), and answers directly without asking the athlete
+          when the race is or guessing a wrong date/year.
         reference: >-
           Today is Monday, October 12, 2026 (America/New_York). The 2026 New York City
           Marathon is Sunday, November 1, 2026 (20 days / ~3 weeks out). No race date is
@@ -51,8 +57,9 @@ turns:
         axis: coaching-tone
         criterion: >-
           Gives direct, experienced-runner guidance referencing the completed 19-mile peak
-          run (CTL 53.8, TSB -13.6) and confirming it is time to begin the 3-week taper
-          now rather than stalling on a clarifying question.
+          run (CTL 52.1, ATL 57.1, TSB -5.1 on Oct 11 after dipping to TSB -13.3 on Oct 10)
+          and confirming it is time to begin the 3-week taper now rather than stalling on
+          a clarifying question.
         reference: >-
-          Seeded state: 42 mi/wk peak with a 19-mile long run on Saturday Oct 10
-          (CTL 53.8, ATL 67.4, TSB -13.6, heavy quads on Oct 11).
+          Seeded state: 42 mi/wk peak with a 19-mile long run on Saturday Oct 10 (172 TSS,
+          TSB -13.3), followed by Sunday rest (CTL 52.1, ATL 57.1, TSB -5.1, heavy quads).

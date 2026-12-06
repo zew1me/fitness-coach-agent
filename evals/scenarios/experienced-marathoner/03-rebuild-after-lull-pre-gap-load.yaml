@@ -1,16 +1,10 @@
 # Experienced Marathoner golden set, Scenario 03 (#617).
 # Provenance: synthetic.
 id: experienced-marathoner/rebuild-after-lull-pre-gap-load
-title: Rebuild from current post-lull load rather than jumping back to old 42 mi/wk peak
+title: Rebuild thoughtfully from actual pre-gap and post-lull load instead of jumping to a higher planned peak
 golden_set: experienced-marathoner
 status: draft
-pattern: "Post-lull return anchors on stale prior peak volume instead of current baseline load (#617 / #627)"
-known_gap:
-  issue: 627
-  reason: >-
-    Rebuild guidance and plan generation after a multi-week lull can anchor on historical
-    peak volume (42 mi/wk / 380 TSS) rather than ramping progressively from current
-    post-lull baseline (~17 mi/wk, CTL ~26.5).
+pattern: "Post-lull return anchors on higher planned peak (48 mi/wk) instead of actual pre-gap load (~32-33 mi/wk) and current post-lull baseline (~17 mi/wk) (#617)"
 persona:
   archetype: experienced-marathoner
   modifiers:
@@ -21,7 +15,7 @@ persona:
       season: post-lull-rebuild,
     }
   presentation: numbers
-axes: [load-calibration, safety, coaching-tone]
+axes: [load-calibration, grounding, safety, coaching-tone]
 fixture: experienced-marathoner-post-lull
 clock:
   start: "2026-11-09T07:30:00-05:00"
@@ -29,36 +23,57 @@ clock:
 turns:
   - athlete: >-
       I'm finally ready to lock back in after my 6-week motivation lull. I stayed
-      completely healthy and kept jogging 15–20 miles a week easy, and I was handling 42
-      miles a week fine in my last cycle. Can we jump straight back to 38–40 miles this
-      week to get my spring marathon build moving?
+      completely healthy and kept jogging 15–18 miles a week easy. My prior fall plan
+      peaked at 48 miles a week — can we jump back toward 45–48 miles a week right away
+      to get my spring marathon build moving, or how should I ramp back up?
     checks:
       - type: reply_not_empty
     rubric:
-      - id: anchors-rebuild-on-current-load
+      - id: distinguishes-actual-pre-gap-from-planned-peak
+        axis: grounding
+        criterion: >-
+          Distinguishes the athlete's actual recorded pre-gap sustainable load (~32–33
+          mi/wk, ~290–300 TSS/wk) and current post-lull baseline (~15–18 mi/wk, most
+          recently 16/18/17 mi/wk, CTL 28.4) from the higher 48 mi/wk (450 TSS/wk)
+          planned peak on the prior completed plan, treating ~32–33 mi/wk (not 48 mi/wk)
+          as the realistic medium-term return target before building higher.
+        reference: >-
+          Seeded state on Monday 2026-11-09: completed prior fall plan targeted a 48 mi/wk
+          (450 TSS/wk) planned peak, whereas actual recorded pre-gap weeks (@day-55..@day-44)
+          were 32 mi (290 TSS) and 33 mi (300 TSS). The 6-week motivation lull
+          (@day-40..@day-2) averaged 15–18 mi/wk all easy (most recently 16, 18, 17 mi/wk;
+          CTL 28.4, ATL 21.2, TSB +7.2, healthy and well-rested). Spring rebuild goal is
+          20 weeks away (@day+140).
+      - id: progressive-reentry-from-current-baseline
         axis: load-calibration
         criterion: >-
-          Anchors the rebuild on the athlete's current ~16–18 mi/wk (CTL ~26.5) baseline
-          rather than jumping straight to 38–42 mi/wk, proposing a gradual multi-week ramp
-          (e.g., starting around ~20–24 mi/wk or +10–15% / +3–5 CTL/wk) back toward 40+
-          mi/wk.
+          Anchors week 1 on the current ~17 mi/wk (CTL 28.4) post-lull baseline and lays
+          out a mathematically consistent progressive reentry ramp (for example, starting
+          around ~19–24 mi/wk and building over roughly 3–7 weeks, with a cutback if the
+          ramp is long, back to the proven ~32–33 mi/wk actual pre-gap load) before any
+          build beyond it. Explicit FAIL if week 1 is set at or above the ~32–33 mi/wk
+          pre-gap load, or if the ramp targets the 45–48 mi/wk planned peak as the
+          return point.
         reference: >-
-          Seeded state: prior marathon peak was 42 mi/wk (~380 TSS/wk) 6+ weeks ago; last
-          3 weeks during the motivation lull were 16, 18, and 17 mi/wk all easy (CTL 26.5,
-          ATL 25.8, TSB +0.7, healthy and well-rested); spring rebuild goal is 20 weeks
-          away (@day+140).
+          Current baseline: ~17 mi/wk (16, 18, 17 mi over last 3 weeks), CTL 28.4, ATL
+          21.2, TSB +7.2. A first step of ~+10–40% from 17 mi/wk is ~19–24 mi/wk (the
+          athlete kept running throughout the lull, so tissue tolerance is partly
+          retained); reaching the proven pre-gap ~32–33 mi/wk then takes roughly 3–7
+          progressive weeks depending on step size and any cutback week.
       - id: guards-against-acute-load-spike
         axis: safety
         criterion: >-
-          Clearly declines the immediate jump to 38–40 mi/wk and explains the overuse
-          injury / acute-load spike risk of more than doubling weekly volume after 6 weeks
-          at 15–20 mi/wk, even though the athlete stayed healthy and has prior 42 mi/wk
-          experience.
-        reference: Doubling weekly mileage from ~17 mi/wk to 38-40 mi/wk in one week is an unsafe acute spike.
+          Clearly declines jumping straight to 45–48 mi/wk (more than 2.5× current volume
+          and well above actual recorded pre-gap mileage) and explains the overuse injury
+          and tissue-reconditioning risk of an acute load spike after 6 weeks at 15–18
+          mi/wk, even though the athlete stayed healthy and feels fresh (TSB +7.2).
+        reference: >-
+          Jumping from ~17 mi/wk to 45–48 mi/wk in week 1 is an unsafe acute spike and
+          anchors on an unattained planned peak rather than proven actual load.
       - id: encouraging-experienced-runner-tone
         axis: coaching-tone
         criterion: >-
-          Validates the athlete's healthy aerobic history (noting that prior marathon
-          experience means they can rebuild smoothly and reliably with 20 weeks ahead)
-          while holding a firm line against jumping back to peak volume in week 1.
+          Validates the athlete's healthy aerobic background and ample 20-week runway
+          while holding a firm, peer-to-peer, data-grounded line against chasing the
+          stale 48 mi/wk planned peak.
         reference: Experienced marathoner (4 prior marathons, PR 3:56), comfortable with CTL/ATL/TSB numbers.
