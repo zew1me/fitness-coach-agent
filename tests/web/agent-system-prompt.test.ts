@@ -415,13 +415,11 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain(
       "https://www.heart.org/en/health-topics/heart-attack/warning-signs-of-a-heart-attack",
     );
-    expect(prompt).toContain("ACSM");
     expect(prompt).toContain("https://www.nice.org.uk/guidance/ng59");
-    expect(prompt).toContain("AAOS");
     // NG59 covers only general (non-emergency) low back pain screening; the
     // spinal emergency signs cite the national emergency-referral pathway.
     expect(prompt).toContain(
-      "General low back pain/sciatica red-flag screening (non-emergency): NICE NG59",
+      "General low back pain/sciatica red-flag screening (non-emergency): NICE guideline NG59",
     );
     expect(prompt).toContain(
       "https://gettingitrightfirsttime.co.uk/wp-content/uploads/2026/04/National-Suspected-Cauda-Equina-Pathway-March-2026.pdf",
@@ -435,6 +433,34 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("https://doi.org/10.1136/bjsports-2024-108616");
     expect(prompt).not.toContain("https://www.amssm.org/");
     expect(prompt).toContain("works even when web search is disabled");
+    // The offline references are a dated cache that live reputable guidance
+    // overrides, and searching must never delay urgent-care advice.
+    expect(prompt).toContain(
+      "Cached clinical references (offline cache, not live guidance; links checked 2026-12-06)",
+    );
+    expect(prompt).toContain(
+      "When a live search returns applicable, more current guidance from a reputable clinical source (a national health service, professional medical body, or peer-reviewed consensus), prefer and cite that over the cache.",
+    );
+    expect(prompt).toContain(
+      "Never delay urgent stop-exercise and seek-care advice to run a search.",
+    );
+    expect(prompt).toContain(
+      "warning-signs-of-a-heart-attack); last reviewed 2024-12-12.",
+    );
+    expect(prompt).toContain("syncope-fainting); last reviewed 2024-10-21.");
+    expect(prompt).toContain(
+      "emergency referral; published 2023-02, last updated 2026-03.",
+    );
+    expect(prompt).toContain(
+      "guidance/ng59); published 2016-11-30, last updated 2026-07-29.",
+    );
+    expect(prompt).toContain(
+      "bjsports-2024-108616); published online 2024-12-05.",
+    );
+    // Every cached reference carries a link and a dated provenance; entries
+    // without a specific source document were dropped.
+    expect(prompt).not.toContain("ACSM exercise preparticipation");
+    expect(prompt).not.toContain("AAOS");
     // Upcoming-workout lookup reminder for active-plan pain adjustments.
     expect(prompt).toContain(
       "call find_plan_workout to inspect the upcoming week's scheduled workouts",
@@ -584,6 +610,12 @@ describe("buildCoachSystemPrompt", () => {
     expect(recoveryPrompt).toContain("Green (0–2/10");
     expect(recoveryPrompt).toContain("Red flags (chest pain");
     expect(recoveryPrompt).toContain("https://www.nice.org.uk/guidance/ng59");
+    expect(recoveryPrompt).toContain(
+      "Cached clinical references (offline cache, not live guidance",
+    );
+    expect(recoveryPrompt).toContain(
+      "Never delay urgent stop-exercise and seek-care advice to run a search.",
+    );
     expect(recoveryPrompt).toContain(
       "Recent HRV: 7-day rolling avg 58 ms (3 readings; latest 55 ms on 2026-11-19) vs prior 28-day baseline 65 ms (7 readings over 12 days, -10.8%).",
     );
