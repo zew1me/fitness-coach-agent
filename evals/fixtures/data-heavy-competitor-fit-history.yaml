@@ -1,0 +1,21 @@
+# Base athlete plus one previously uploaded cycling FIT activity seeded with its
+# SHA-256 content hash via create_activity_with_source (#613 turn 11).
+description: Data-Heavy Competitor with one hashed FIT upload already recorded on Nov 19.
+provenance: synthetic
+extends: data-heavy-competitor
+
+activity_files:
+  - key: existing-nov19-ride
+    asset: evals/assets/replay-v1/ride-exact-duplicate.fit
+    filename: ride-exact-duplicate.fit
+    source: fit_upload
+    row:
+      sport: cycling
+      activity_date: "2026-11-19"
+      started_at: "2026-11-19T14:30:00Z"
+      duration_seconds: 3600
+      distance_meters: 30000
+      avg_power_watts: 200
+      avg_hr_bpm: 148
+      tss: 65
+      intensity_factor: 0.81

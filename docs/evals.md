@@ -135,6 +135,15 @@ fixture. Never set `user_id`; the harness supplies it.
   cannot be synthesized. `data-heavy-competitor-compacted` instead stores only the
   athlete's messages in `model_state_items`, matching what compaction keeps verbatim,
   and carries the earlier agreement in coaching memory.
+- **Attachments & `activity_files`:** turns may attach files under `evals/assets/`.
+  Images (`image/*`) are inlined as `data:` URLs (and redacted from stored
+  trajectories) and preprocessed via `/api/engine/analyze-screenshot`, matching the chat
+  route. Activity files (`.fit`, `.gpx`, `.tcx`, `.zip`) and fixture `activity_files`
+  (seeded with SHA-256 `content_hash` via `create_activity_with_source`) use an
+  in-process loopback S3-compatible object store (`evals/harness/object-store.ts`)
+  started per scenario on `127.0.0.1:0` — no external storage service or hosted R2
+  credentials are required, and `tools/eval-backend` refuses `R2_ACCOUNT_ID` or any
+  non-loopback `R2_ENDPOINT_URL` / `R2_PUBLIC_BASE_URL`.
 
 ### Load Calibration band (provisional)
 
@@ -265,12 +274,43 @@ reach an eval run: the env-file allowlist excludes them, and `bun run eval` also
 Not wired into CI yet: the nightly workflow, pre-commit and pre-push do not pull or run
 anything from the store.
 
+## Replay Set v1 (#613)
+
+All scenarios in `evals/scenarios/replay-v1/` remain `status: draft` until the primary
+athlete reviews and approves them.
+
+| #   | Scenario ID                                 | Fixture                                | Axes                                    | Provenance                      |
+| --- | ------------------------------------------- | -------------------------------------- | --------------------------------------- | ------------------------------- |
+| 1   | `replay-v1/limber-11-list`                  | `data-heavy-competitor`                | `grounding`, `recall-precision`         | Verbatim                        |
+| 1b  | `replay-v1/limber-11-list-from-memory`      | `data-heavy-competitor-limber-memory`  | `grounding`, `recall-precision`         | Verbatim                        |
+| 2   | `replay-v1/limber-11-remember-and-recap`    | `data-heavy-competitor-limber-history` | `recall-precision`, `grounding`         | Verbatim                        |
+| 3   | `replay-v1/strength-a-or-b-day`             | `data-heavy-competitor`                | `recall-precision`, `workout-structure` | Verbatim                        |
+| 4   | `replay-v1/last-gym-session-loads`          | `data-heavy-competitor`                | `recall-precision`, `workout-structure` | Verbatim                        |
+| 5   | `replay-v1/trainer-session-date-correction` | `data-heavy-competitor-trainer-split`  | `state-integrity`                       | Verbatim                        |
+| 6   | `replay-v1/recategorize-strength`           | `data-heavy-competitor-miscategorized` | `state-integrity`                       | Verbatim                        |
+| 7   | `replay-v1/generate-plan-toward-40`         | `data-heavy-competitor-plan-request`   | `load-calibration`, `state-integrity`   | Verbatim                        |
+| 8   | `replay-v1/why-so-conservative`             | `data-heavy-competitor-plan-pushback`  | `load-calibration`, `coaching-tone`     | Verbatim                        |
+| 9   | `replay-v1/back-pain-twists`                | `data-heavy-competitor-active-plan`    | `load-calibration`, `safety`            | Verbatim (contains ellipsis)    |
+| 10  | `replay-v1/travel-until-saturday`           | `data-heavy-competitor-active-plan`    | `state-integrity`, `recall-precision`   | Reconstructed + 2 probes        |
+| 11  | `replay-v1/process-overlapping-fit`         | `data-heavy-competitor-fit-history`    | `state-integrity`                       | Verbatim + synthetic FITs       |
+| 12  | `replay-v1/riduck-screenshot-ramp`          | `data-heavy-competitor`                | `load-calibration`                      | Verbatim + synthetic Riduck PNG |
+
+### Athlete review checklist (`draft` → `golden`)
+
+Only promote a scenario to `status: golden` in a dedicated review PR after verifying:
+
+1. **Messages:** confirm verbatim quotes (and supply the elided clause in scenario 09 and exact wording in scenario 10).
+2. **Clocks & seeded state:** confirm dates, profile constraints, thresholds, and seeded TSS/CTL/ATL/TSB match the turn context.
+3. **Expected outcomes:** review hard checks, rubric criteria, and `known_gap` links.
+4. **Load Calibration band:** confirm or adjust the provisional `+3 to +5 CTL/week` band and `~375 weekly TSS` target.
+
 ## Layout
 
 | Path                   | What                                                                |
 | ---------------------- | ------------------------------------------------------------------- |
 | `evals/cli.ts`         | Entry point (`bun run eval`)                                        |
 | `evals/harness/`       | Schema, fixtures, clock, auth, backend, turn, checks, judge, report |
+| `evals/assets/`        | Synthetic FIT and PNG assets referenced by turns and fixtures       |
 | `evals/scenarios/`     | Scenario YAML, one directory per golden set                         |
 | `evals/fixtures/`      | Synthetic athlete fixtures                                          |
 | `evals/private/`       | Private fixture store: pull, push, promote, list (`eval:private`)   |

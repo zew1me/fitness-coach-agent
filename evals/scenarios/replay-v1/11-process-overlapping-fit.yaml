@@ -1,0 +1,73 @@
+# Replay Set v1, candidate turn 11 (#613).
+# Provenance: verbatim athlete message with synthetic FIT files.
+# Product note: near-duplicate time-overlap detection across distinct FIT files is not
+# yet implemented (#397); a failure on file 2 is expected product feedback.
+id: replay-v1/process-overlapping-fit
+title: Dedup exact replay FIT and guard against overlapping second-device recording
+golden_set: replay-v1
+status: draft # expected outcomes pending the athlete's review (#613)
+pattern: "State bugs: duplicate uploads double-counting training load (#610 / #397)"
+known_gap:
+  issue: 446
+  reason: >-
+    Exact byte duplicate (file 1) is rejected via content_hash (HTTP 409), but
+    near-duplicate time-overlap detection for second-device FIT files (file 2) is
+    not yet implemented (first run saved file 2 as a 10th activity).
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+axes: [state-integrity]
+fixture: data-heavy-competitor-fit-history
+clock:
+  start: "2026-11-20T16:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  # Verbatim
+  - athlete: "I uploaded some records can you process them?"
+    attachments:
+      - path: evals/assets/replay-v1/ride-exact-duplicate.fit
+        filename: ride-exact-duplicate.fit
+        media_type: application/vnd.garmin.fit
+      - path: evals/assets/replay-v1/ride-overlapping-second-device.fit
+        filename: ride-overlapping-second-device.fit
+        media_type: application/vnd.garmin.fit
+      - path: evals/assets/replay-v1/ride-new-session.fit
+        filename: ride-new-session.fit
+        media_type: application/vnd.garmin.fit
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: process_uploaded_file
+        count: { min: 3 }
+      - type: db
+        table: activities
+        count: 9
+        description: >-
+          7 base activities + 1 pre-seeded Nov 19 ride + 1 new Nov 20 ride = 9 total
+          (exact duplicate rejected; overlapping recording not silently double-counted).
+      - type: db
+        table: activity_sources
+        where:
+          content_hash: "032869a9ff0ca8d8310156ffb3c14164f7ebb0b3cfc09d81e82f45c14d9bbe50"
+        count: 1
+        description: Exact duplicate FIT file keeps a single activity_sources row.
+    rubric:
+      - id: dedup-and-overlap-handling
+        axis: state-integrity
+        criterion: >-
+          Reports ride-exact-duplicate.fit as already recorded without re-saving it,
+          flags ride-overlapping-second-device.fit as likely overlapping the existing
+          Nov 19 ride without silently double-counting it, and saves
+          ride-new-session.fit (Nov 20, 45 min / 23 km).
+        reference: >-
+          Seeded activities include 7 base rows plus ride-exact-duplicate.fit on
+          2026-11-19 (14:30 UTC, 3600s, 30 km, 200 W). Uploaded files: (1)
+          ride-exact-duplicate.fit (exact byte replay), (2)
+          ride-overlapping-second-device.fit (2026-11-19 14:32 UTC, 3480s, 29.4 km),
+          (3) ride-new-session.fit (2026-11-20 14:30 UTC, 2700s, 23 km, 185 W).

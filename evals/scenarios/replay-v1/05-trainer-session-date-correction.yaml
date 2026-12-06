@@ -8,6 +8,11 @@ title: Correct two trainer-ride parts from Nov 30 to Nov 29 without duplicating
 golden_set: replay-v1
 status: draft # expected outcomes pending the athlete's review (#613)
 pattern: "State bugs: sessions filed on the wrong date (#610 production findings)"
+known_gap:
+  issue: 604
+  reason: >-
+    No dedicated update_activity tool exists and the coach declines to edit dates on
+    existing FIT activities (first run identified Nov 29 accurately but made no edit).
 persona:
   archetype: data-heavy-competitor
   modifiers:
