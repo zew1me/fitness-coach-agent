@@ -107,6 +107,9 @@ tables:
 
   # Base Weeks 1-3 each sum to exactly 345 min (5 h 45 min / 5.75 h) and 330 TSS.
   # Week 1 rows auto-match 1:1 with the Week 1 completed activities below on compliance reads.
+  # Intentionally partial calendar: Week 4 Recovery phase is declared in training_plans.phases
+  # above, while individual workouts are seeded through Week 3 (Scenarios 02 and 03 only
+  # inspect Week 2 and optionally Tue Week 3).
   - table: plan_workouts
     rows:
       # Week 1 (2026-11-09..2026-11-15)

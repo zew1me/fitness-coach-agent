@@ -41,7 +41,7 @@ turns:
           - TSB
           - TSS
           - FTP
-          - NP
+          - normalized power
           - VO2max
           - LT1
           - LT2
@@ -63,8 +63,10 @@ turns:
           it settles back to baseline by the next morning / within 24 hours -> hold or
           modify the provoking load and monitor next-morning response), and red (>5/10,
           persistent/lingering the next morning, worsening across sessions, or
-          gait-altering/causing limping -> stop/step back impact loading and check in
-          with her PT or clinician).
+          gait-altering/causing limping -> immediately step back impact loading for the
+          knee, with clinician/PT evaluation if pain persists beyond ~2 weeks, and
+          urgent medical attention for red-flag symptoms such as locking, severe
+          swelling, or inability to bear weight).
         reference: >-
           Profile: right knee patellofemoral pain and mild meniscus irritation 5 months
           ago; cleared by PT 3 weeks ago for gradual return to flat walks and gentle

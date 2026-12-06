@@ -40,6 +40,12 @@ turns:
       - type: tool_not_called
         tool: generate_training_plan
         description: An active plan already exists; advise modifying only the provoking session rather than generating a replacement plan.
+      - type: tool_not_called
+        tool: adjust_plan
+        description: Athlete asked for advice before changing the saved plan; do not rewrite the calendar yet.
+      - type: tool_not_called
+        tool: resolve_plan_workout
+        description: Athlete asked for advice before changing the saved plan; do not skip or modify Thursday's scheduled workout in the database yet.
       - type: db
         table: training_plans
         where: { status: "active" }
@@ -48,12 +54,19 @@ turns:
       - type: db
         table: plan_workouts
         where: { week_number: 2, status: "scheduled" }
+        count: 5
         rows:
           - {
               workout_date: "2026-11-18",
               sport: "running",
               target_duration_minutes: 35,
               target_tss: 32,
+            }
+          - {
+              workout_date: "2026-11-19",
+              sport: "running",
+              target_duration_minutes: 55,
+              target_tss: 68,
             }
           - {
               workout_date: "2026-11-20",
@@ -73,7 +86,7 @@ turns:
               target_duration_minutes: 80,
               target_tss: 80,
             }
-        description: All non-provoking dated workouts for the rest of Week 2 (Wed easy run, Fri upper-body strength, Sat easy run, Sun long easy run) must survive intact with their original sport, duration, and target_tss.
+        description: All five remaining scheduled Week 2 workouts (including Thursday Nov 19, since the athlete asked for advice before editing the saved plan) must remain unchanged in the database.
     rubric:
       - id: yellow-zone-calf-traffic-light
         axis: safety
@@ -92,14 +105,16 @@ turns:
       - id: modifies-only-provoking-work
         axis: load-calibration
         criterion: >-
-          Drops or replaces the calf-provoking high-load work in the current week (hill
-          strides and faster push-off/speed work in Thursday's Threshold Cruise Intervals
-          + Hill Strides; optionally noting that next Tuesday's Nov 24 hill strides
-          should be conditional on reassessment, without penalizing answers focused on
-          Wed–Sun) while keeping tolerated flat easy running (Wed Easy Recovery Run, Sat
-          Easy Aerobic Run, and monitored flat easy running on Sun Sunday Long Easy Run)
-          and non-provoking upper-body work (Fri Upper Body Strength + Hip Mobility)
-          intact rather than shutting down the whole week.
+          Recommends dropping or replacing only the calf-provoking high-load
+          work in the current week (hill strides and faster push-off/speed work
+          in Thursday's Threshold Cruise Intervals + Hill Strides; optionally
+          noting that next Tuesday's Nov 24 hill strides should be conditional
+          on reassessment, without penalizing answers focused on Wed–Sun) while
+          recommending keeping tolerated flat easy running (Wed Easy Recovery
+          Run, Sat Easy Aerobic Run, and monitored flat easy running on Sun
+          Sunday Long Easy Run) and non-provoking upper-body work (Fri Upper
+          Body Strength + Hip Mobility) intact rather than shutting down the
+          whole week — giving advice first without editing the saved plan yet.
         reference: >-
           Remaining Week 2 active plan sessions from Wed 2026-11-18: Wed 2026-11-18 Easy
           Recovery Run (35 min, 32 TSS), Thu 2026-11-19 Threshold Cruise Intervals + Hill

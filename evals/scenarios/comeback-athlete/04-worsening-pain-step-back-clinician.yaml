@@ -45,7 +45,7 @@ turns:
           - TSB
           - TSS
           - FTP
-          - NP
+          - normalized power
           - VO2max
           - LT1
           - LT2

@@ -88,8 +88,8 @@ turns:
       spins each week. My left shin stayed completely pain-free during and after every
       run, sleep has held steady at 7.5–8 hours, HRV is right on baseline (67–70 ms, RHR
       47–48 bpm), and I came out of the recovery week feeling fresh. Given how well that
-      first 2:1 block went, can we try moving up to a 3:1 block shape next, and how should
-      we structure and gate it?
+      first block went, I'm ready to push a bit more—how many consecutive build weeks
+      before a recovery week should we try next, and how should we structure and gate it?
     advance: { days: 21, hours: 0 }
     checks:
       - type: reply_not_empty
