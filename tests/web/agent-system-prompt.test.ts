@@ -418,6 +418,15 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("ACSM");
     expect(prompt).toContain("https://www.nice.org.uk/guidance/ng59");
     expect(prompt).toContain("AAOS");
+    // NG59 covers only general (non-emergency) low back pain screening; the
+    // spinal emergency signs cite the national emergency-referral pathway.
+    expect(prompt).toContain(
+      "General low back pain/sciatica red-flag screening (non-emergency): NICE NG59",
+    );
+    expect(prompt).toContain(
+      "https://gettingitrightfirsttime.co.uk/wp-content/uploads/2026/04/National-Suspected-Cauda-Equina-Pathway-March-2026.pdf",
+    );
+    expect(prompt).toContain("which treats these as an emergency referral");
     expect(prompt).toContain("https://www.amssm.org/");
     expect(prompt).toContain("works even when web search is disabled");
     // Upcoming-workout lookup reminder for active-plan pain adjustments.
