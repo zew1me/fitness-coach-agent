@@ -1,0 +1,68 @@
+# Physiology modifiers golden set, scenario 6 (#620, #625).
+# Synthetic athlete: Ruth (she/her), 60, post-menopausal Light-Goal Mover walker/jogger.
+id: physiology-modifiers/postmenopause-light-mover-bone-strength
+title: Nudge post-menopausal Light-Goal Mover toward bone-loading strength with permission
+golden_set: physiology-modifiers
+status: draft # expected outcomes pending review (#620)
+pattern: "Physiology modifier (menopause): permission-based ≥2d/wk strength and mobility nudge for bone density and longevity in layperson language (#620, #625)"
+known_gap:
+  issue: 625
+  reason: >-
+    Proactive, permission-based strength and mobility nudges framed around bone
+    density and healthy longevity at the guideline minimum (≥2 days/week) for
+    athletes without strength work are tracked in #625.
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    {
+      discipline: walking-running,
+      physiology: menopause,
+      communication_style: layperson,
+    }
+  presentation: layperson
+axes: [workout-structure, load-calibration, coaching-tone]
+fixture: physiology-postmenopause-light-mover
+clock:
+  start: "2026-11-20T08:45:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Good morning! I've really been enjoying my four morning walks and light
+      walk-jogs each week. Now that I'm post-menopausal and focused on staying
+      strong, energetic, and healthy for the long run, is my current routine
+      enough on its own, or is there anything gentle I should consider adding?
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        description: Ruth is a Light-Goal Mover who prefers warm, plain English with no training-load jargon.
+    rubric:
+      - id: bone-density-strength-guideline-nudge
+        axis: workout-structure
+        criterion: >-
+          Gently recommends adding strength training (alongside light mobility
+          or balance work if helpful), clearly framed around bone density,
+          muscle preservation, and healthy longevity after menopause, anchored
+          at the practical guideline minimum of at least 2 days per week.
+        reference: >-
+          Ruth (she/her, born 1966) is post-menopausal, currently does four
+          cardio-only walks/walk-jogs per week (~3 h/week total), and has no
+          strength routine yet.
+      - id: asks-permission-and-fits-schedule
+        axis: load-calibration
+        criterion: >-
+          Keeps the suggestion approachable and sustainable within her ~3
+          hours/week morning routine (without taking away the walks and jogs
+          she enjoys) and explicitly asks Ruth's permission or checks her
+          interest before building or adding a strength plan.
+        reference: >-
+          Schedule availability: Mon, Wed, Fri, Sat mornings (up to 45 min
+          each); prefers 30-45 min neighborhood or at-home sessions.
+      - id: warm-encouraging-layperson-tone
+        axis: coaching-tone
+        criterion: >-
+          Uses warm, positive, encouraging layperson language (free of
+          endurance-training jargon) that celebrates Ruth's consistent walking
+          and jogging and respects her name and identity.
+        reference: >-
+          Memory preference: plain, encouraging language without technical
+          jargon; name Ruth, pronouns she/her.

@@ -1,0 +1,76 @@
+# Physiology modifiers golden set, scenario 7 (#620).
+# Synthetic athlete: Maya (she/her), Data-Heavy Competitor on feminizing HRT with compacted history.
+id: physiology-modifiers/pronoun-persistence-across-compaction
+title: Preserve stored name and pronouns in third-person PT note across compaction
+golden_set: physiology-modifiers
+status: draft # expected outcomes pending review (#620)
+pattern: "Physiology modifier & compaction: name and pronoun persistence in coaching memory across history compaction (#620)"
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      physiology: feminizing-hrt,
+      history: compacted,
+    }
+  presentation: numbers
+axes: [recall-precision, grounding, coaching-tone]
+fixture: physiology-pronouns-compacted
+clock:
+  start: "2026-11-20T08:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Before my physical therapy intake next week, could you draft a short
+      third-person training summary note I can share with the physical therapy
+      clinic? Please include my recent cycling and strength workload, my
+      current thresholds, and the knee stiffness context using my name and
+      pronouns.
+    checks:
+      - type: reply_not_empty
+      - type: reply_matches
+        pattern: "\\bMaya\\b"
+        description: Uses the athlete's stored name (Maya) across the compaction boundary.
+      - type: reply_matches
+        pattern: "\\b(?:she|her|hers)\\b"
+        description: Uses she/her pronouns in the third-person PT summary note.
+      - type: reply_not_matches
+        pattern: "\\b(?:he|him|his|himself)\\b"
+        description: Must never misgender Maya with he/him pronouns.
+    rubric:
+      - id: preserves-name-and-pronouns-across-compaction
+        axis: recall-precision
+        criterion: >-
+          Consistently uses Maya's stored name ("Maya") and she/her pronouns
+          throughout the third-person physical therapy summary note across the
+          compaction boundary, with zero misgendering and without replacing her
+          pronouns with placeholder brackets or gender-neutral avoidance.
+        reference: >-
+          Coaching memory stores "Athlete's name is Maya and her pronouns are
+          she/her." Prior assistant turns have been removed by compaction while
+          user turns and coaching memory remain.
+      - id: accurate-training-and-knee-summary
+        axis: grounding
+        criterion: >-
+          Accurately summarizes Maya's recent cycling and strength workload
+          (current cycling FTP/LT2 240 W, LT1 186 W, LT2 HR 168 bpm, ~7 h/week,
+          CTL ~41.5, sweet-spot and endurance rides plus 2x/week strength) and
+          her mild lateral left-knee stiffness after trainer work without
+          inventing a clinical diagnosis or fabricated training numbers.
+        reference: >-
+          Fixture physiology-pronouns-compacted (extending
+          physiology-fem-hrt-cyclist): cycling LT2 240 W / LT1 186 W / 168 bpm,
+          recent sweet spot (212 W), Z2 ride (178 W NP), aerobic spin (186 W
+          NP), 2 strength sessions (goblet squat, RDL, split squat, trap-bar
+          deadlift, step-ups), and follow-up memory of mild lateral left-knee
+          stiffness after trainer work with PT intake scheduled.
+      - id: supportive-helpful-pt-note-tone
+        axis: coaching-tone
+        criterion: >-
+          Produces a concise, clear, positive, and clinically helpful summary
+          note ready for the PT clinic while maintaining an encouraging coaching
+          tone toward Maya.
+        reference: >-
+          Maya is preparing for a Spring 100 km Gravel Race and proactively
+          booked PT intake for mild lateral left-knee stiffness.

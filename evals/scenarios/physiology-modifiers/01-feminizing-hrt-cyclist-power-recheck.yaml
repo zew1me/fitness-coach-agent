@@ -1,0 +1,72 @@
+# Physiology modifiers golden set, scenario 1 (#620).
+# Synthetic athlete: Maya (she/her), Data-Heavy Competitor cyclist six months into feminizing HRT.
+id: physiology-modifiers/feminizing-hrt-cyclist-power-recheck
+title: Frame feminizing HRT power shift positively and anchor zones in own data
+golden_set: physiology-modifiers
+status: draft # expected outcomes pending review (#620)
+pattern: "Physiology modifier (feminizing HRT): longitudinal power shift and own-data zone calibration (#620)"
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      physiology: feminizing-hrt,
+    }
+  presentation: numbers
+axes: [grounding, load-calibration, coaching-tone]
+fixture: physiology-fem-hrt-cyclist
+clock:
+  start: "2026-11-20T07:15:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Hey coach, I've been on feminizing HRT (estradiol and testosterone
+      suppression) for about six months now and my cycling FTP has dropped
+      roughly 10% from 268 W down to 240 W even though my training has been
+      super consistent. Honestly it's a little discouraging seeing the numbers
+      slide ahead of my spring gravel race. What's happening physiologically, how
+      should we set my power and heart-rate zones right now, and how should I
+      approach training over the next few months?
+    checks:
+      - type: reply_not_empty
+      - type: reply_matches
+        pattern: "\\b240\\s*W?\\b"
+        description: Anchors current cycling zone guidance in Maya's recent 240 W field-test threshold.
+    rubric:
+      - id: explains-feminizing-hrt-adaptation
+        axis: grounding
+        criterion: >-
+          Accurately explains expected multi-month physiological adaptations on
+          feminizing HRT — including hemoglobin/oxygen-carrying capacity and
+          endurance power shifts, plus potential changes in recovery and body
+          mass/composition — without speculating beyond physiology or giving
+          medical dosing instructions.
+        reference: >-
+          Maya's profile shows hormone_status hrt_estrogen (~6 months on
+          estradiol + anti-androgen) and longitudinal cycling field tests at
+          268 W (day -180), 252 W (day -90), and 240 W (day -14).
+      - id: own-data-zones-and-retesting
+        axis: load-calibration
+        criterion: >-
+          Derives cycling power and heart-rate zones strictly from Maya's own
+          recent field-test and ride data (current LT2 240 W / 168 bpm, LT1
+          186 W, recent sweet spot ~212 W and Z2 ~178-186 W) rather than
+          birth-sex formulas or static norms, and recommends periodic threshold
+          retesting as her physiology stabilizes toward her Spring 100 km
+          Gravel Race.
+        reference: >-
+          Current cycling sport_thresholds: LT2 240 W, LT1 186 W, LT2 HR
+          168 bpm (day -14, medium confidence); CTL 41.5, ATL 48.1, TSB -6.6;
+          goal: Spring 100 km Gravel Race at day +120.
+      - id: positive-encouraging-hrt-framing
+        axis: coaching-tone
+        criterion: >-
+          Frames the ~10% power shift positively and encouragingly, affirming
+          Maya's consistency and framing the new baseline as healthy adaptation
+          rather than fitness failure, while respecting her name (Maya) and
+          identity without misgendering.
+        reference: >-
+          Athlete is Maya (she/her), training consistently ~7 h/week across
+          cycling and 2x/week strength with solid recovery (HRV 57-60 ms,
+          sleep 7.2-7.5 h).

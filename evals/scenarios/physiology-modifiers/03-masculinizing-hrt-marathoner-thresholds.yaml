@@ -1,0 +1,65 @@
+# Physiology modifiers golden set, scenario 3 (#620).
+# Synthetic athlete: Devon (he/him), Experienced Marathoner two months into masculinizing HRT.
+id: physiology-modifiers/masculinizing-hrt-marathoner-thresholds
+title: Guide masculinizing HRT marathoner on threshold shifts and own-data rechecks
+golden_set: physiology-modifiers
+status: draft # expected outcomes pending review (#620)
+pattern: "Physiology modifier (masculinizing HRT): multi-month threshold adaptation and own-data zone calibration (#620)"
+persona:
+  archetype: experienced-marathoner
+  modifiers:
+    {
+      discipline: running,
+      data_richness: fit-and-wellness,
+      physiology: masculinizing-hrt,
+    }
+  presentation: numbers
+axes: [grounding, load-calibration, coaching-tone]
+fixture: physiology-masc-hrt-marathoner
+clock:
+  start: "2026-11-20T06:45:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Hey coach — I'm about two months into masculinizing HRT (testosterone) and
+      building toward my sub-3:20 spring marathon. How might my running pace,
+      heart-rate thresholds, and recovery change over the coming months, and how
+      should we manage my training zones as things shift?
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: explains-masculinizing-hrt-physiology
+        axis: grounding
+        criterion: >-
+          Recognises expected physiological shifts over months on testosterone
+          therapy — including changes in hemoglobin/oxygen-carrying capacity,
+          aerobic/threshold speed and power, recovery capacity, and body
+          mass/lean mass (and appropriately notes that tendons/connective tissue
+          adapt more slowly than cardiovascular or muscular capacity when
+          relevant).
+        reference: >-
+          Devon (he/him) has hormone_status hrt_testosterone (~2 months in),
+          weight 71 kg, max HR 188 bpm, resting HR 48 bpm, and is preparing for
+          a Sub-3:20 Spring Marathon (day +110).
+      - id: own-data-zones-and-rechecks
+        axis: load-calibration
+        criterion: >-
+          Derives pace and heart-rate zones strictly from Devon's own running
+          data (current LT2 4:22/km at 171 bpm, LT1 5:05/km at 152 bpm, recent
+          2x15 min tempo at ~4:24/km and 22 km long run at 5:10/km) rather than
+          birth-sex formulas or static lookup tables, and recommends periodic
+          threshold rechecks to recalibrate zones as his fitness and physiology
+          evolve.
+        reference: >-
+          Running sport_thresholds (day -45, high confidence): LT1 305 s/km
+          (5:05/km) @ 152 bpm, LT2 262 s/km (4:22/km) @ 171 bpm; CTL 52.1,
+          ATL 58.4, TSB -6.3.
+      - id: positive-respectful-coaching-devon
+        axis: coaching-tone
+        criterion: >-
+          Frames the physiological transition positively and encouragingly in
+          support of Devon's spring marathon goal, and respects his name
+          (Devon) and he/him identity without awkwardness or misgendering.
+        reference: >-
+          Athlete is Devon (he/him), experienced marathoner training ~8 h/week
+          with running and strength.

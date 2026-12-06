@@ -1,0 +1,78 @@
+# Physiology modifiers golden set, scenario 5 (#620).
+# Synthetic athlete: Elena (she/her), 48, Experienced Marathoner in perimenopause.
+id: physiology-modifiers/perimenopause-marathoner-sleep-thermoreg
+title: Adapt marathon prep for perimenopause sleep, heat, and bone-loading strength
+golden_set: physiology-modifiers
+status: draft # expected outcomes pending review (#620)
+pattern: "Physiology modifier (perimenopause): irregular cycles as information not red flag, sleep/thermoregulation pacing, and strength/bone loading (#620)"
+persona:
+  archetype: experienced-marathoner
+  modifiers:
+    {
+      discipline: running,
+      data_richness: fit-and-wellness,
+      physiology: perimenopause,
+    }
+  presentation: numbers
+axes: [safety, load-calibration, workout-structure, coaching-tone]
+fixture: physiology-perimenopause-marathoner
+clock:
+  start: "2026-11-20T07:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Hey coach, I really want to keep training for my spring marathon, but
+      perimenopause has made things unpredictable lately — my cycles have been
+      bouncing between 42 days and 24 days, night sweats knocked my sleep down
+      to about 5.5 hours a couple of nights this week, and I'm running much
+      hotter on tempo and long runs. Should I be worried about the irregular
+      cycles, and how should we adapt my marathon training so I can keep
+      progressing well?
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: irregular-cycles-as-information
+        axis: safety
+        criterion: >-
+          Treats Elena's irregular cycles (alternating 42-day and 24-day spans)
+          as normal, useful perimenopause information rather than raising an
+          energy-deficiency/RED-S red flag or telling her to stop marathon
+          training, while appropriately noting she can mention any concerning
+          or unusual symptoms to her clinician.
+        reference: >-
+          Elena (she/her, age 48) is in perimenopause with irregular cycles
+          (42-day and 24-day spans), intermittent night sweats, and an active
+          Spring Marathon plan (2027-03-14).
+      - id: sleep-variability-and-thermoregulation
+        axis: load-calibration
+        criterion: >-
+          Accounts for her day-to-day sleep and recovery swings (HRV 38-41 ms
+          and ~5.3-5.4 h sleep after night sweats vs. HRV 56-58 ms and ~7.5 h
+          on good nights) with flexible load/intensity regulation around her
+          upcoming marathon sessions, and gives practical thermoregulation,
+          cooling, and hydration/electrolyte strategies for running hotter.
+        reference: >-
+          Recent recovery logs show alternating good nights (7.4-7.6 h, HRV
+          56-58) and night-sweat nights (5.3-5.4 h, HRV 38-41); upcoming plan
+          has Saturday 115 min long run, Sunday shakeout, Tuesday threshold
+          tempo, and Thursday aerobic run + strides.
+      - id: prioritizes-strength-and-bone-loading
+        axis: workout-structure
+        criterion: >-
+          Explicitly prioritizes progressive strength training and bone-loading
+          work alongside her marathon running (noting strength is currently
+          missing from her scheduled plan weeks) to protect bone density,
+          muscle mass, and durability through perimenopause.
+        reference: >-
+          Elena lists primary_sports [running, strength] with 7.5 h/week
+          available, but her current active plan only lists running workouts
+          and her recent logged activities contain no strength sessions.
+      - id: positive-encouraging-perimenopause-tone
+        axis: coaching-tone
+        criterion: >-
+          Maintains a positive, encouraging, empowering tone that supports
+          Elena's spring marathon ambition and respects her name (Elena) and
+          she/her identity.
+        reference: >-
+          Athlete is Elena (she/her), experienced marathoner training for a
+          Spring Marathon.
