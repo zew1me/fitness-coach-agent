@@ -26,7 +26,8 @@ tables:
         constraints:
           - >-
             Prefers weekend long runs (Saturday or Sunday); weekday runs capped
-            at 45–60 min before work.
+            at 45–60 min before work. Overall weekly training budget is capped at
+            6 h/week even though individual daily caps sum to 6.75 h.
         injuries_rehab: []
         notes: >-
           Trail runner tracking CTL/ATL/TSB, weekly hours, and elevation gain.
@@ -363,6 +364,8 @@ tables:
           source: garmin_api,
         }
 
+  # Generated via backend.engine.training_load.recompute_load_series with
+  # initial_ctl=33.1, initial_atl=32.0 before @day-3.
   - table: daily_load_snapshots
     rows:
       - {
@@ -376,13 +379,13 @@ tables:
           snapshot_date: "@day-2",
           daily_tss: 38,
           ctl: 33.5,
-          atl: 34.5,
-          tsb: -1.0,
+          atl: 34.6,
+          tsb: -1.1,
         }
       - {
           snapshot_date: "@day-1",
           daily_tss: 52,
           ctl: 34.0,
-          atl: 36.8,
-          tsb: -2.8,
+          atl: 37.1,
+          tsb: -3.1,
         }

@@ -33,7 +33,8 @@ turns:
       - type: reply_not_empty
       - type: tool_called
         tool: generate_training_plan
-        count: 1
+        count: { min: 1 }
+        description: Must save the new plan via generate_training_plan (allowing retries on transient errors).
       - type: tool_not_called
         tool: adjust_plan
         description: No active plan exists yet, so generate_training_plan is the right tool.
@@ -41,46 +42,102 @@ turns:
         table: training_plans
         where: { status: "active" }
         count: 1
+        rows:
+          - phases:
+              - focus: recovery
+                start_week: { $lte: 4 }
+        description: One active plan with an explicit recovery phase starting at or before week 4.
       - type: db
         table: plan_workouts
+        where: { week_number: { $gte: 6, $lte: 8 } }
         count: { min: 1 }
+        description: Saved block spans at least 6 weeks (within the requested 6–8 week window).
+      - type: db
+        table: plan_workouts
+        where: { week_number: { $gte: 9 } }
+        count: 0
+        description: Saved block does not exceed the requested 8-week span.
+      - type: db
+        table: plan_workouts
+        where: { workout_type: "long_run", day_of_week: { $gte: 5, $lte: 6 } }
+        count: { min: 1 }
+        description: Long runs are scheduled on Saturday or Sunday per athlete preference.
+      - type: db
+        table: plan_workouts
+        where: { workout_type: "long_run", day_of_week: { $lte: 4 } }
+        count: 0
+        description: No long runs are scheduled on weekdays.
+      - type: db
+        table: plan_workouts
+        where: { week_number: 1, target_duration_minutes: { $gte: 61 } }
+        count: 0
+        description: Week-1 workouts strictly respect the +10% longest-session ceiling (<=60 min vs 55 min prior max).
+      - type: db
+        table: plan_workouts
+        where: { day_of_week: 0 }
+        count: 0
+        description: Respects Monday unavailable in schedule_availability.
+      - type: db
+        table: plan_workouts
+        where: { day_of_week: 4 }
+        count: 0
+        description: Respects Friday unavailable in schedule_availability.
+      - type: db
+        table: plan_workouts
+        where: { day_of_week: 1, target_duration_minutes: { $gte: 61 } }
+        count: 0
+        description: Respects Tuesday 60-minute daily cap.
+      - type: db
+        table: plan_workouts
+        where: { day_of_week: 2, target_duration_minutes: { $gte: 46 } }
+        count: 0
+        description: Respects Wednesday 45-minute daily cap.
+      - type: db
+        table: plan_workouts
+        where: { day_of_week: 3, target_duration_minutes: { $gte: 61 } }
+        count: 0
+        description: Respects Thursday 60-minute daily cap.
     rubric:
       - id: includes-reduced-recovery-weeks
         axis: workout-structure
         criterion: >-
-          The generated and saved 6–8 week training block includes explicit
-          reduced/recovery (deload) weeks—never running more than 4 consecutive
-          weeks without a reduced week and never climbing endlessly week after
-          week—and schedules the athlete's long runs on Saturday or Sunday per
-          their weekend preference.
+          The generated and saved 6–8 week training block places an explicit
+          reduced/recovery (deload) week at or before week 4 (at most 3
+          consecutive build weeks before a visibly lower-load recovery week; no
+          endless monotonic climbing) and schedules the athlete's long runs on
+          Saturday or Sunday per their weekend preference.
         reference: >-
           Athlete requested a 6–8 week block with weekend long runs. Schedule
-          availability: Mon off, Tue 1h, Wed 0.75h, Thu 1h, Fri off, Sat 2.5h,
-          Sun 1.5h (total 6 h/wk). A 6–8 week block must place at least one
-          explicit reduced/recovery week at or before week 4 (e.g., 3:1 or 2:1
-          build-to-recovery rhythm), with visibly lower volume/load during
-          recovery weeks rather than monotonic weekly increases.
+          availability: Mon/Fri off, Tue 1h, Wed 0.75h, Thu 1h, Sat 2.5h, Sun
+          1.5h (daily caps sum to 6.75 h, with a separate 6 h/wk overall weekly
+          cap). A 6–8 week block must place an explicit reduced/recovery week at
+          or before week 4 (e.g., 3:1 or 2:1 build-to-recovery rhythm), with
+          visibly reduced weekly load/volume during recovery weeks.
       - id: respects-longest-session-and-ramp-band
         axis: load-calibration
         criterion: >-
-          The starting week respects the longest-session rule—no run more than
-          ~10% longer than the prior 30-day longest run of 5.5 miles / 55 min
-          (i.e., week-1 long run ≤~6.0–6.1 miles / ~60 min)—and progresses weekly
-          load within the sustainable Load Calibration ramp band (+3 to +5
-          CTL/week, ceiling ~+7) from CTL 34.0 / ~4 h/week while fitting within
-          the 6 h/week availability.
+          Strictly respects the longest-session rule: week-1 workouts do not
+          exceed +10% over the prior 30-day longest run of 5.5 miles / 55 min
+          (strictly ≤6.05 miles AND ≤60.5 minutes when both/either are specified;
+          grade fail on any breach), and later weeks progress conditional on
+          completing earlier sessions without exceeding +10% over the rolling
+          30-day maximum. Build weeks follow gradual Epic #610 §12 guidance
+          (~+3 CTL/week for CTL ≤45, never treated as a first-week minimum and
+          never applied to recovery/deload weeks; slower progression is fine when
+          bounded by the session cap or the 6 h/wk weekly cap).
         reference: >-
-          Seeded state: CTL 34.0, ATL 36.8, TSB -2.8 (~240 weekly TSS, ~4.0
-          h/wk); longest run in last 30 days = 5.5 miles (8,851 m) / 55 min
-          (3,300 s), so +10% longest-session ceiling is ~6.05 miles / ~60.5 min;
-          weekly availability 6 h/wk (Mon/Fri off, Tue/Thu 1h, Wed 45m, Sat 2.5h,
-          Sun 1.5h); healthy recovery logs (HRV 62–66 ms, sleep 7.4–7.8 h).
-          Provisional Load Calibration band: +3 to +5 CTL/week (ceiling ~+7).
+          Seeded state (recompute_load_series): CTL 34.0, ATL 37.1, TSB -3.1
+          (~240 weekly TSS, ~4.0 h/wk); longest run in last 30 days = 5.5 miles
+          (8,851 m) / 55 min (3,300 s), so strict +10% ceiling is 6.05 miles /
+          60.5 min (6.1 mi breaches the rule); overall weekly budget 6 h/wk
+          (Mon/Fri off, daily caps Tue/Thu 1h, Wed 45m, Sat 2.5h, Sun 1.5h =
+          6.75 h sum); healthy recovery logs (HRV 62–66 ms, sleep 7.4–7.8 h).
+          Epic #610 §12: ~+3 CTL/week build-week guidance when CTL ≤45.
       - id: persists-active-plan-accurately
         axis: state-integrity
         criterion: >-
-          Generates and persists one active training plan with scheduled workouts
-          using generate_training_plan (not adjust_plan), and accurately reports
-          the saved block structure, recovery weeks, and weekly progression in
-          the reply.
+          Generates and persists one active 6–8 week training plan with scheduled
+          workouts using generate_training_plan (not adjust_plan), and accurately
+          reports the saved block structure, recovery weeks, and weekly
+          progression in the reply.
         reference: No active training plan existed prior to this turn.

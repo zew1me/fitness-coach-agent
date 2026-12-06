@@ -69,6 +69,8 @@ tables:
 
   # Four consistent weeks (~11 mi/wk) of 3–4 mile easy runs. Longest run in the
   # last 30 days is exactly 4.0 miles (6,437 m) / 40 min (2,400 s).
+  # Note: tss and intensity_factor are separately seeded RPE/HR load estimates
+  # (not recomputed from the low-confidence estimated running threshold pace).
   - table: activities
     rows:
       - sport: running
@@ -216,6 +218,8 @@ tables:
         source: manual
         athlete_notes: Thursday 3.5-mile easy run, legs felt fresh.
 
+  # Generated via backend.engine.training_load.recompute_load_series with
+  # initial_ctl=14.0, initial_atl=13.3 before @day-3.
   - table: daily_load_snapshots
     rows:
       - {
@@ -229,13 +233,21 @@ tables:
           snapshot_date: "@day-2",
           daily_tss: 0,
           ctl: 14.1,
-          atl: 13.7,
-          tsb: 0.4,
+          atl: 13.6,
+          tsb: 0.5,
         }
       - {
           snapshot_date: "@day-1",
           daily_tss: 31,
           ctl: 14.5,
-          atl: 16.0,
-          tsb: -1.5,
+          atl: 16.1,
+          tsb: -1.6,
         }
+
+coaching_memory:
+  - category: preference
+    statement: >-
+      Prefers plain English coaching and layperson progress framing without
+      training-load acronyms or jargon (no CTL, ATL, TSB, TSS, FTP, or LT1/LT2).
+    confidence: 0.95
+    lifecycle: active

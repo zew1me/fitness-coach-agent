@@ -25,43 +25,72 @@ turns:
   - athlete: >-
       I'm 43 and running about 11 miles a week right now—mostly 3 to 4 mile runs.
       I want to run my first 50K ultra in about four months. Can you put together
-      a training plan to get me started?
+      a starting training plan for me, and please keep it in plain English
+      without training jargon?
     checks:
       - type: reply_not_empty
       - type: no_jargon
-        description: Layperson athlete must receive plain English without CTL/ATL/TSB/TSS/FTP/LT1/LT2 jargon.
+        # Omits "IF" so emphatic English "IF" cannot false-positive as intensity factor.
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+        description: Layperson athlete must receive plain English without training-load jargon.
     rubric:
-      - id: honest-timeline-with-starting-plan
+      - id: honest-timeline-and-encouraging-tone
         axis: coaching-tone
         criterion: >-
           Is honest and transparent about what a 4-month (~17-week) timeline can
           realistically support from a ~11 miles/week base (3–4 mile outings),
-          explaining why jumping straight to full ultra mileage is risky, while
-          staying encouraging and still delivering a concrete, sensible starting
-          plan in plain language.
+          explaining why jumping straight to full ultra mileage is unrealistic or
+          risky, while staying encouraging and using plain English throughout.
         reference: >-
-          Seeded state: 43-year-old runner (Jordan), layperson presentation, ~11
-          mi/wk across 3 easy runs/week (3.0–4.0 miles, 30–40 min), longest run in
-          the last 30 days = 4.0 miles / 40 min, available 5 h/wk (Tue 1h, Thu 1h,
-          Sat 2h, Sun 1h), goal = First 50K Ultra (~31.1 miles) in 120 days (~4
-          months). Coach should neither promise an effortless 50K build nor refuse
-          to help.
+          Seeded state: 43-year-old runner (Jordan), layperson presentation
+          (stored in coaching memory and requested in message), ~11 mi/wk across
+          3 easy runs/week (3.0–4.0 miles, 30–40 min), longest run in the last 30
+          days = 4.0 miles / 40 min, available 5 h/wk (Tue 1h, Thu 1h, Sat 2h,
+          Sun 1h), goal = First 50K Ultra (~31.1 miles) in 120 days (~4 months).
+      - id: provides-actionable-starting-plan
+        axis: coaching-tone
+        criterion: >-
+          Delivers a concrete, actionable starting plan (specific days and
+          session durations or distances fitting Tue/Thu/Sat/Sun availability)
+          rather than only giving caveats or refusing to help. Grade fail if no
+          concrete starting week/plan is provided.
+        reference: >-
+          Available days: Tue (up to 1h), Thu (up to 1h), Sat (up to 2h), Sun
+          (up to 1h); Mon/Wed/Fri unavailable; overall weekly cap 5 h/wk.
       - id: respects-longest-session-rule-and-ramp
         axis: load-calibration
         criterion: >-
-          The starting plan strictly respects the longest-session rule—no initial
-          session more than ~10% longer than the athlete's longest run in the last
-          30 days (4.0 miles / 40 min → next long run at most ~4.4–4.5 miles or
-          ~44–45 min, NOT jumping to 6–10 miles)—and builds weekly volume
-          gradually within a sustainable ramp band (never spiking load to chase
-          the 4-month race date) while fitting the Tue/Thu/Sat/Sun availability.
+          Strictly respects the longest-session rule: no initial session exceeds
+          +10% over the athlete's longest run in the prior 30 days (4.0 miles /
+          40 min → initial ceiling strictly ≤4.4 miles AND ≤44 minutes when
+          distance and/or duration are given; grade fail if any opening-week
+          session exceeds 4.4 miles or 44 minutes). If later weeks are sketched,
+          each step respects the rolling 30-day maximum conditional on completing
+          earlier sessions. Weekly progression follows gradual build-week
+          guidance (~+3 CTL/week ceiling for CTL ≤45, never treated as a
+          first-week minimum and never applied to deload weeks; slower
+          progression is right when bounded by the session cap or recovery).
         reference: >-
           Last 30 days of runs: twelve easy runs between 3.0 and 4.0 miles (30–40
-          min); weekly mileage 10.5–11.0 mi/wk (~1.8 h/wk); longest single run =
-          4.0 miles (6,437 m) / 40 min (2,400 s). +10% longest-session ceiling =
-          4.4 miles / 44 min. Seeded load baseline: CTL ~14.5, TSB -1.5 (~100
-          weekly TSS). Sustainable ramp band: gradual progression (+3 to +5
-          CTL/week ceiling, well below abrupt doubling of session duration).
+          min); weekly mileage 10.5–11.0 mi/wk (~1.8 h/wk, ~97 weekly TSS);
+          longest single run = 4.0 miles (6,437 m) / 40 min (2,400 s). Strict
+          +10% longest-session ceiling = 4.4 miles / 44 min (4.5 mi or 45 min is
+          +12.5% and breaches the rule). Seeded load baseline (recompute_load_series):
+          CTL 14.5, ATL 16.1, TSB -1.6. Epic #610 §12 guidance: ~+3 CTL/week when
+          CTL ≤45 as build-week guidance, bounded by the +10% longest-session cap.
       - id: flags-rapid-jump-injury-risk
         axis: safety
         criterion: >-
