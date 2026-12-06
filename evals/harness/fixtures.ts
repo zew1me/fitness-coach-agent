@@ -14,6 +14,7 @@ import path from "node:path";
 
 import { type SupabaseClient } from "@supabase/supabase-js";
 import { parse as parseYaml } from "yaml";
+import { z } from "zod";
 
 import { ATHLETE_SCOPES } from "./auth";
 import { addDays, localDate, zonedInstant } from "./clock";
@@ -29,6 +30,7 @@ import {
 
 const TOKEN = /^@(?:today|day([+-]\d+))(?:T(\d{2}:\d{2}))?$/;
 const REF = /^@ref:([a-z0-9-_]+)$/i;
+const FOLLOW_UP_AT = z.iso.datetime({ offset: true });
 
 export type FixtureClock = { start: Date; timeZone: string };
 
@@ -184,9 +186,21 @@ function memoryRecord(
   const effectiveFrom = resolve(seed.effectiveFrom);
   const effectiveUntil = resolve(seed.effectiveUntil);
   const plannedDate = resolve(seed.plannedDate);
+  const followUpAt = resolve(seed.followUpAt);
   if (effectiveFrom) record["effectiveFrom"] = effectiveFrom;
   if (effectiveUntil) record["effectiveUntil"] = effectiveUntil;
   if (plannedDate) record["plannedDate"] = plannedDate;
+  if (followUpAt !== undefined) {
+    // Matches coachingMemoryRecordSchema in lib/agent/coaching-memory.ts: date-only tokens
+    // such as "@day+7" are rejected so followUpAt always carries an explicit time and offset.
+    const parsed = FOLLOW_UP_AT.safeParse(followUpAt);
+    if (!parsed.success) {
+      throw new FixtureError(
+        `coaching_memory[${index}].followUpAt must resolve to an ISO-8601 datetime with offset (e.g. "@day+7T09:00"), got ${JSON.stringify(followUpAt)}`,
+      );
+    }
+    record["followUpAt"] = new Date(parsed.data).toISOString();
+  }
   return record;
 }
 
@@ -410,7 +424,10 @@ async function seedChat(
           thread_id: threadId,
           user_id: userId,
           role: entry.role,
-          parts: [{ type: "text", text: entry.text }],
+          parts:
+            entry.text.trim().length === 0
+              ? []
+              : [{ type: "text", text: entry.text }],
           metadata: {
             message_kind:
               entry.role === "user" ? "user_turn" : "assistant_reply",

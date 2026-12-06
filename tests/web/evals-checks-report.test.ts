@@ -91,6 +91,59 @@ describe("eval matchers", () => {
     );
   });
 
+  it("supports $none over arrays", () => {
+    const memory = [
+      {
+        category: "follow_up",
+        lifecycle: "resolved",
+        followUpAt: "2026-11-02",
+      },
+      { category: "follow_up", lifecycle: "active", followUpAt: "2026-11-30" },
+    ];
+    const staleActive = {
+      $none: { lifecycle: "active", followUpAt: { $regex: "^2026-11-02" } },
+    };
+    expect(matches(memory, staleActive)).toBe(true);
+    expect(
+      matches(
+        [...memory, { lifecycle: "active", followUpAt: "2026-11-02" }],
+        staleActive,
+      ),
+    ).toBe(false);
+    expect(matches([], staleActive)).toBe(true);
+    // A missing field (for example a misspelled key) or a scalar fails, never passes.
+    expect(matches(undefined, staleActive)).toBe(false);
+    expect(matches("2026-11-02", staleActive)).toBe(false);
+  });
+
+  it("applies a $none entry of an expected array to the whole array", () => {
+    // The scenario shape: a positive element plus a $none entry in the same list.
+    const expected = {
+      coaching_memory: [
+        { lifecycle: "active", followUpAt: { $regex: "^2026-11-30" } },
+        {
+          $none: { lifecycle: "active", followUpAt: { $regex: "^2026-11-02" } },
+        },
+      ],
+    };
+    const resolved = {
+      lifecycle: "resolved",
+      followUpAt: "2026-11-02T17:00:00.000Z",
+    };
+    const next = {
+      lifecycle: "active",
+      followUpAt: "2026-11-30T17:00:00.000Z",
+    };
+    expect(matches({ coaching_memory: [resolved, next] }, expected)).toBe(true);
+    expect(
+      matches(
+        { coaching_memory: [{ ...resolved, lifecycle: "active" }, next] },
+        expected,
+      ),
+    ).toBe(false);
+    expect(matches({ coaching_memory: [resolved] }, expected)).toBe(false);
+  });
+
   it("checks exact and ranged counts", () => {
     expect(countSatisfies(2, 2)).toBe(true);
     expect(countSatisfies(2, { min: 1 })).toBe(true);
@@ -136,6 +189,8 @@ describe("eval check schema", () => {
     expect(check({ watts: { $gte: 40, $lte: 60 } })).toBe(true);
     expect(check({ note: { $regex: 1 } })).toBe(false);
     expect(check({ note: { $nope: 1 } })).toBe(false);
+    expect(check({ items: { $none: { kind: { $regex: "^x" } } } })).toBe(true);
+    expect(check({ items: { $none: { kind: { $gte: "1" } } } })).toBe(false);
     expect(() => matches(10, { $gte: "40" })).toThrow(/must be a number/);
   });
 });
@@ -276,6 +331,61 @@ describe("eval hard checks", () => {
     ).toBe(true);
     const errored = await runOne(
       { type: "memory", pattern: "limber" },
+      { loadMemory: () => Promise.reject(new Error("db down")) },
+    );
+    expect(errored).toMatchObject({
+      passed: false,
+      detail: "check errored: db down",
+    });
+  });
+
+  it("evaluates memory_not checks (pass, fail, flags, and errors)", async () => {
+    const passed = await runOne(
+      { type: "memory_not", pattern: "travel|saturday" },
+      { loadMemory: () => Promise.resolve(["Prefers plain language."]) },
+    );
+    expect(passed).toMatchObject({
+      passed: true,
+      detail: "no active coaching memory matched /travel|saturday/ (1 active)",
+    });
+
+    const emptyPassed = await runOne(
+      { type: "memory_not", pattern: "travel" },
+      { loadMemory: () => Promise.resolve([]) },
+    );
+    expect(emptyPassed.passed).toBe(true);
+
+    const failed = await runOne(
+      { type: "memory_not", pattern: "travel|saturday" },
+      {
+        loadMemory: () =>
+          Promise.resolve(["Travelling for work through Saturday."]),
+      },
+    );
+    expect(failed.passed).toBe(false);
+    expect(failed.detail).toContain("Travelling for work through Saturday.");
+
+    const caseSensitivePassed = await runOne(
+      { type: "memory_not", pattern: "TRAVEL", flags: "" },
+      {
+        loadMemory: () =>
+          Promise.resolve(["Travelling for work through Saturday."]),
+      },
+    );
+    expect(caseSensitivePassed.passed).toBe(true);
+
+    // A global/sticky flag must not carry lastIndex across statements and skip a hit.
+    const globalFlagFailed = await runOne(
+      { type: "memory_not", pattern: "travel", flags: "gi" },
+      {
+        loadMemory: () =>
+          Promise.resolve(["Travel day Friday.", "Travel back Sunday."]),
+      },
+    );
+    expect(globalFlagFailed.passed).toBe(false);
+
+    const errored = await runOne(
+      { type: "memory_not", pattern: "travel" },
       { loadMemory: () => Promise.reject(new Error("db down")) },
     );
     expect(errored).toMatchObject({
