@@ -128,8 +128,9 @@ fixture. Never set `user_id`; the harness supplies it.
 - **References:** give a row `key: name` and refer to its generated id elsewhere with
   `"@ref:name"`.
 - **Provenance:** committed fixtures are `synthetic`, or a small `pseudonymized` /
-  `verbatim-consented` sample. Real athlete data belongs in the private store (#612) and
-  a scenario that needs it declares `requires: [private_data]`.
+  `verbatim-consented` sample. Real athlete data belongs in the [private fixture
+  store](#private-fixture-store) and a scenario that needs it declares
+  `requires: [private_data]`.
 - **Compacted history:** a real compaction item is opaque, encrypted model output and
   cannot be synthesized. `data-heavy-competitor-compacted` instead stores only the
   athlete's messages in `model_state_items`, matching what compaction keeps verbatim,
@@ -170,6 +171,87 @@ cache so the summary diffs against the previous run, writes `summary.md` to the 
 summary, and uploads the run directory as an artifact. It needs the repository secrets
 `OPENAI_API_KEY` and `TAVILY_API_KEY`.
 
+## Private fixture store
+
+Long-trend athlete data (wellness series, bulk FIT/zip files) is real and this repo is
+public, so it lives in private R2 buckets and is pulled into the gitignored
+`.evals-private/` directory (#612). Never commit that directory or paste its contents into
+an issue or PR.
+
+Two buckets hold the same data to begin with and may diverge. Their names deliberately
+avoid the customer-facing `preview`/`prod` environment names, because evals never target
+those environments:
+
+| Track       | Bucket                          | Use                                                         |
+| ----------- | ------------------------------- | ----------------------------------------------------------- |
+| `stable`    | `coach-eval-fixtures-stable`    | What evals normally run against.                            |
+| `candidate` | `coach-eval-fixtures-candidate` | Where dataset changes are tried before promoting to stable. |
+
+Each track has a **read-only** token and a **write** token. The write tokens stay on the
+maintainer's machine. The buckets have no public URL and no custom domain.
+
+```bash
+bun run eval:private -- pull                  # stable -> .evals-private/ (read-only credentials)
+bun run eval:private -- pull --track candidate
+bun run eval:private -- push --track candidate # .evals-private/ -> candidate (write credentials)
+bun run eval:private -- push --track both
+bun run eval:private -- promote               # candidate -> stable
+bun run eval:private -- list --track stable   # what the manifest says is there
+```
+
+Objects live under `EVAL_PRIVATE_PREFIX` (for example `v1/`), plus a `manifest.json` that
+records every file's size and SHA-256 and is uploaded after them. A reader never lists the
+bucket: it trusts the manifest and verifies every file against it, so a push that dies before
+the manifest is written does not change what a pull installs.
+
+Two limits, accepted on purpose for a store with one maintainer:
+
+- **Files are overwritten in place.** If a push fails after overwriting some files, the old
+  manifest no longer matches their bytes, and `pull` fails its checksum check (loudly, installing
+  nothing) until you run `push` again. Immutable per-generation keys would remove that window but
+  need a new layout, garbage collection and changes to `pull` and `promote`.
+- **Files you drop are deleted after the manifest is committed.** If a delete fails, `push` exits
+  non-zero, the new files are already live, and the leftovers stay listed under `pending_delete` in
+  the manifest. The next `push` retries them, and a file you add back is not deleted.
+
+### When the data is missing
+
+Scenarios that declare `requires: [private_data]` are **skipped with a reason** unless
+`EVAL_PRIVATE_PREFIX` is set and `.evals-private/.manifest.json` exists. That marker is
+written last by `pull` and `push`, so a half-downloaded directory does not count.
+
+`pull` separates "no access" from "broken":
+
+- No credentials configured at all (forks, contributors): prints a skip notice and exits 0.
+- Credentials present but the pull cannot finish (auth, network, checksum, a missing
+  object): exits non-zero and leaves any previous `.evals-private/` untouched.
+
+`pull` refuses to replace a `.evals-private/` that this tool did not create, because it may
+hold fixtures you have not pushed yet. Move it aside, push it, or pass `--force`.
+
+### Credentials
+
+`bun run setup:eval-fixtures` creates the buckets and tokens (see
+[BOOTSTRAP.md](../BOOTSTRAP.md#private-eval-fixture-store)). The tool reads them from the
+shell or from the file named by `PRIVATE_FIXTURES_ENV_FILE` (default `.env.evals-private`
+in the repo root; a linked worktree should point it at one file rather than copying it):
+
+```text
+PRIVATE_FIXTURES_R2_ACCOUNT_ID
+PRIVATE_FIXTURES_R2_<TRACK>_BUCKET
+PRIVATE_FIXTURES_R2_<TRACK>_<READ|WRITE>_ACCESS_KEY_ID
+PRIVATE_FIXTURES_R2_<TRACK>_<READ|WRITE>_SECRET_ACCESS_KEY
+EVAL_PRIVATE_PREFIX
+```
+
+These are named `PRIVATE_FIXTURES_*`, not `EVAL_*`, on purpose: the eval harness loads every
+`EVAL_*` key from its env file into the eval process, and storage credentials must never
+reach an eval run: the env-file allowlist excludes them, and `bun run eval` also removes any
+`PRIVATE_FIXTURES_*` that are exported in the shell before it does anything else. Only `EVAL_PRIVATE_PREFIX`, which is not a secret, is shared.
+
+Not wired into CI yet: the nightly workflow, pre-commit and pre-push do not pull or run
+anything from the store.
+
 ## Layout
 
 | Path                   | What                                                                |
@@ -178,5 +260,6 @@ summary, and uploads the run directory as an artifact. It needs the repository s
 | `evals/harness/`       | Schema, fixtures, clock, auth, backend, turn, checks, judge, report |
 | `evals/scenarios/`     | Scenario YAML, one directory per golden set                         |
 | `evals/fixtures/`      | Synthetic athlete fixtures                                          |
+| `evals/private/`       | Private fixture store: pull, push, promote, list (`eval:private`)   |
 | `tools/eval-backend/`  | Runs the FastAPI app under a shifted clock, loopback Supabase only  |
 | `tests/web/evals-*.ts` | Harness unit tests                                                  |

@@ -7,9 +7,14 @@ import httpx
 _CF_BASE = "https://api.cloudflare.com/client/v4"
 
 # Permission group names for bucket-scoped R2 object access.
-_R2_PERMISSION_NAMES = {
-    "Workers R2 Storage Bucket Item Write",
-    "Workers R2 Storage Bucket Item Read",
+_R2_READ_PERMISSION = "Workers R2 Storage Bucket Item Read"
+_R2_WRITE_PERMISSION = "Workers R2 Storage Bucket Item Write"
+_R2_PERMISSION_NAMES = {_R2_WRITE_PERMISSION, _R2_READ_PERMISSION}
+# Object access levels for tokens minted by `ensure_named_r2_token`. Read-only tokens are
+# what CI and contributors get; write tokens stay on the maintainer's machine.
+_R2_ACCESS_PERMISSIONS = {
+    "read": {_R2_READ_PERMISSION},
+    "write": _R2_PERMISSION_NAMES,
 }
 
 
@@ -47,7 +52,10 @@ class CloudflareClient:
 
     def ensure_bucket(self, env: str) -> str:
         """Create the R2 bucket for this env if it doesn't exist. Returns bucket name."""
-        name = f"fitness-coach-agent-{env}"
+        return self.ensure_bucket_named(f"fitness-coach-agent-{env}")
+
+    def ensure_bucket_named(self, name: str) -> str:
+        """Create the R2 bucket ``name`` if it doesn't exist. Returns the bucket name."""
         acct = self._account_id
 
         data = self._get(f"/accounts/{acct}/r2/buckets")
@@ -94,7 +102,9 @@ class CloudflareClient:
         )
         print("  CORS configured.")
 
-    def _get_r2_permission_group_ids(self) -> list[dict]:
+    def _get_r2_permission_group_ids(
+        self, names: set[str] | frozenset[str] = frozenset(_R2_PERMISSION_NAMES)
+    ) -> list[dict]:
         """Fetch R2 permission group IDs from the Cloudflare IAM API.
 
         Permission group IDs are not hardcoded — they are fetched at runtime
@@ -102,8 +112,8 @@ class CloudflareClient:
         """
         data = self._get("/user/tokens/permission_groups")
         groups = data.get("result", [])
-        matched = [g for g in groups if g.get("name") in _R2_PERMISSION_NAMES]
-        if not matched:
+        matched = [g for g in groups if g.get("name") in names]
+        if len({g.get("name") for g in matched}) != len(names):
             available = [g.get("name") for g in groups if "r2" in g.get("name", "").lower()]
             raise RuntimeError(
                 f"Could not find R2 permission groups. Available R2 groups: {available}. "
@@ -119,7 +129,6 @@ class CloudflareClient:
         If existing_secret is provided (from state file), the existing token is
         verified and the cached secret is returned without creating a new one.
         """
-        acct = self._account_id
         token_name = f"fitness-coach-agent-{env}"
 
         # Check if a user token with this name already exists. R2 S3 credentials
@@ -144,8 +153,15 @@ class CloudflareClient:
             print(f"  [dry-run] Would create R2 token {token_name!r}.")
             return {"access_key_id": "dry-run-key", "secret_access_key": "dry-run-secret"}
 
+        return self._mint_bucket_token(bucket_name, token_name, _R2_PERMISSION_NAMES)
+
+    def _mint_bucket_token(
+        self, bucket_name: str, token_name: str, permission_names: set[str]
+    ) -> dict:
+        """Create a bucket-scoped user token and derive its R2 S3 credentials."""
+        acct = self._account_id
         print("  Fetching R2 permission group IDs…")
-        permission_groups = self._get_r2_permission_group_ids()
+        permission_groups = self._get_r2_permission_group_ids(frozenset(permission_names))
 
         print(f"  Creating R2 API token {token_name!r} scoped to {bucket_name!r}…")
         # Bucket resource identifier format required by Cloudflare R2 token API
@@ -174,6 +190,88 @@ class CloudflareClient:
         secret_access_key = hashlib.sha256(token_value.encode("utf-8")).hexdigest()
         print(f"  Created R2 token {token_name!r}.")
         return {"access_key_id": access_key_id, "secret_access_key": secret_access_key}
+
+    def ensure_named_r2_token(
+        self,
+        bucket_name: str,
+        token_name: str,
+        access: str,
+        *,
+        cached: dict | None = None,
+        rotate: bool = False,
+    ) -> dict:
+        """Create a bucket-scoped R2 token with ``access`` ("read" or "write").
+
+        Unlike ``ensure_r2_token`` this never deletes a token as a side effect: Cloudflare
+        shows a token's secret only once, so a same-named token with no cached secret is an
+        error unless ``rotate`` is set. Rotating breaks whatever still uses the old token.
+        ``cached`` holds the ``access_key_id`` and ``secret_access_key`` saved when the token
+        was created. They are reused only if that id equals the live token's id; after a
+        rotation elsewhere the secret no longer authenticates.
+        """
+        if access not in _R2_ACCESS_PERMISSIONS:
+            raise ValueError(f"access must be one of {sorted(_R2_ACCESS_PERMISSIONS)}")
+        tokens = self._get("/user/tokens").get("result", [])
+        existing_token = next((t for t in tokens if t.get("name") == token_name), None)
+
+        cached = cached or {}
+        existing_secret = cached.get("secret_access_key", "")
+        if existing_token and existing_secret and not rotate:
+            if cached.get("access_key_id", "") != existing_token.get("id"):
+                raise RuntimeError(
+                    f"R2 token {token_name!r} was replaced since this machine cached its "
+                    "secret (the token id changed, probably by --rotate elsewhere), so the "
+                    "cached secret no longer matches. Copy the current credentials into "
+                    "this checkout's state file, or rerun with --rotate to replace the token."
+                )
+            print(f"  R2 token {token_name!r} already exists (reusing cached secret).")
+            return {
+                "access_key_id": existing_token.get("id", ""),
+                "secret_access_key": existing_secret,
+            }
+        if existing_token and not rotate:
+            raise RuntimeError(
+                f"R2 token {token_name!r} exists but its secret is not cached locally, and "
+                "Cloudflare only shows a secret at creation. Rerun with --rotate to replace "
+                "it; anything still using the old token loses access."
+            )
+        if self._dry_run:
+            verb = "replace" if existing_token else "create"
+            print(f"  [dry-run] Would {verb} R2 token {token_name!r} ({access}).")
+            return {"access_key_id": "dry-run-key", "secret_access_key": "dry-run-secret"}
+        if existing_token:
+            print(f"  Rotating R2 token {token_name!r}: deleting the old token first…")
+            self._delete(f"/user/tokens/{existing_token['id']}")
+        return self._mint_bucket_token(bucket_name, token_name, _R2_ACCESS_PERMISSIONS[access])
+
+    def ensure_private_bucket(self, bucket_name: str) -> None:
+        """Make sure nothing exposes the bucket publicly.
+
+        Disables the managed r2.dev URL if it is on. Custom domains are never removed
+        automatically; they fail loudly so a human decides.
+        """
+        base = f"/accounts/{self._account_id}/r2/buckets/{bucket_name}/domains"
+        try:
+            managed = self._get(f"{base}/managed").get("result", {}) or {}
+        except httpx.HTTPStatusError as exc:
+            if self._dry_run and exc.response.status_code == httpx.codes.NOT_FOUND:
+                print(f"  [dry-run] Bucket {bucket_name!r} does not exist yet; nothing to check.")
+                return
+            raise
+        if managed.get("enabled"):
+            print(f"  Public r2.dev URL is enabled on {bucket_name!r}; disabling it.")
+            if self._dry_run:
+                print("  [dry-run] Would disable the public dev URL.")
+            else:
+                self._put(f"{base}/managed", {"enabled": False})
+        custom = (self._get(f"{base}/custom").get("result", {}) or {}).get("domains", [])
+        if custom:
+            names = [d.get("domain") for d in custom]
+            raise RuntimeError(
+                f"Bucket {bucket_name!r} has custom domains {names}. It must stay private; "
+                "remove them in the Cloudflare dashboard, then rerun."
+            )
+        print(f"  Bucket {bucket_name!r} is private (no public URL, no custom domain).")
 
     def ensure_public_access(self, bucket_name: str) -> str:
         """Enable the bucket's Cloudflare-managed r2.dev public dev URL and return it.

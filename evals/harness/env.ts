@@ -19,6 +19,28 @@ const ALLOWED_ENV_KEYS = /^(OPENAI_[A-Z0-9_]+|TAVILY_API_KEY|EVAL_[A-Z0-9_]+)$/;
 
 export class UnsafeTargetError extends Error {}
 
+const PRIVATE_FIXTURES_KEY = /^PRIVATE_FIXTURES_/;
+
+/**
+ * Removes the private fixture store's credentials from the eval process (#612).
+ *
+ * `--no-env-file` and the env-file allowlist keep them out of files, but a maintainer who
+ * exports them in the shell would still hand them to the runner, and to anything it
+ * executes. Scenarios only read the pulled `.evals-private/` directory, never R2, so the
+ * runner has no use for them. Returns the names removed.
+ */
+export function scrubPrivateFixtureCredentials(
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  const names = Object.keys(env).filter((name) =>
+    PRIVATE_FIXTURES_KEY.test(name),
+  );
+  for (const name of names) {
+    delete env[name];
+  }
+  return names;
+}
+
 export function isLoopbackUrl(url: string): boolean {
   let hostname: string;
   try {

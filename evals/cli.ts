@@ -16,6 +16,7 @@ import { installShiftedClock } from "./harness/clock";
 import {
   evalBackendEnv,
   loadAllowedEnvFile,
+  scrubPrivateFixtureCredentials,
   UnsafeTargetError,
   type EvalBackendEnv,
 } from "./harness/env";
@@ -225,6 +226,8 @@ async function writeRun(run: RunResult, outDir: string): Promise<void> {
 }
 
 async function main(): Promise<number> {
+  // First, before anything reads or spawns with the environment (#612).
+  scrubPrivateFixtureCredentials();
   const options = parseOptions();
   if (options === null) {
     print(HELP);
