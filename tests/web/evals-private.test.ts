@@ -262,6 +262,31 @@ describe("push and pull", () => {
     ).toEqual([]);
   });
 
+  it("waits for in-flight downloads before cleaning up, so nothing recreates staging", async () => {
+    const { store } = await pushed({ "a.fit": "A", "b.fit": "B" });
+    const dest = path.join(root, "dest");
+    // b fails at once while a is still downloading; a must not be able to write into a
+    // staging directory that cleanup has already removed.
+    const slow: ObjectStore = {
+      delete: (key) => store.delete(key),
+      get: async (key) => {
+        if (key.endsWith("b.fit")) throw new Error("b failed");
+        if (key.endsWith("a.fit")) await new Promise((r) => setTimeout(r, 80));
+        return store.get(key);
+      },
+      put: (key, data) => store.put(key, data),
+    };
+
+    await expect(
+      pullStore({ destDir: dest, prefix: "v1/", store: slow }),
+    ).rejects.toThrow(/b failed/);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    expect(
+      (await readdir(root)).filter((name) => name.startsWith("dest")),
+    ).toEqual([]);
+  });
+
   it("propagates a network failure instead of reporting success", async () => {
     const { store } = await pushed({ "a.fit": "A" });
     store.failGetFor = "a.fit";

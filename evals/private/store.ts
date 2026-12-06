@@ -135,6 +135,11 @@ function verifyEntry(entry: ManifestEntry, data: Uint8Array): void {
   }
 }
 
+/**
+ * Runs `fn` over `items` with at most `limit` in flight. After the first failure no new
+ * item is started, and the failure is rethrown only once every in-flight call has
+ * settled, so callers can clean up without a straggler recreating what they removed.
+ */
 async function mapPool<T, R>(
   items: T[],
   limit: number,
@@ -142,18 +147,24 @@ async function mapPool<T, R>(
 ): Promise<R[]> {
   const results = new Array<R>(items.length);
   let next = 0;
+  const errors: unknown[] = [];
   async function worker(): Promise<void> {
-    while (next < items.length) {
+    while (errors.length === 0 && next < items.length) {
       const index = next++;
-      // Workers share one cursor, so each item is handled exactly once; the await keeps
-      // the number of in-flight requests at `limit`.
-      // react-doctor-disable-next-line react-doctor/async-await-in-loop
-      results[index] = await fn(items[index] as T);
+      try {
+        // Workers share one cursor, so each item is handled exactly once; the await keeps
+        // the number of in-flight requests at `limit`.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
+        results[index] = await fn(items[index] as T);
+      } catch (error) {
+        errors.push(error);
+      }
     }
   }
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, worker),
   );
+  if (errors.length > 0) throw errors[0];
   return results;
 }
 
