@@ -24,22 +24,22 @@ tables:
       - sport: running
         activity_date: "@day-13"
         started_at: "@day-13T06:15"
-        duration_seconds: 3600
+        duration_seconds: 3885
         distance_meters: 11265
-        avg_pace_sec_per_km: 320
-        avg_hr_bpm: 158
+        avg_pace_sec_per_km: 345
+        avg_hr_bpm: 155
         tss: 68
         intensity_factor: 0.87
         rpe: 7
         source: fit_upload
-        athlete_notes: "7 mi with 4 mi steady at ~8:45/mi marathon effort."
+        athlete_notes: "7 mi with 4 mi steady at ~9:00/mi marathon effort."
       - sport: running
         activity_date: "@day-12"
         started_at: "@day-12T06:30"
-        duration_seconds: 3300
+        duration_seconds: 3450
         distance_meters: 9656
-        avg_pace_sec_per_km: 342
-        avg_hr_bpm: 144
+        avg_pace_sec_per_km: 357
+        avg_hr_bpm: 142
         tss: 48
         intensity_factor: 0.76
         rpe: 5
@@ -48,10 +48,10 @@ tables:
       - sport: running
         activity_date: "@day-11"
         started_at: "@day-11T06:15"
-        duration_seconds: 4080
+        duration_seconds: 4360
         distance_meters: 12875
-        avg_pace_sec_per_km: 317
-        avg_hr_bpm: 164
+        avg_pace_sec_per_km: 339
+        avg_hr_bpm: 160
         tss: 78
         intensity_factor: 0.90
         rpe: 7
@@ -60,10 +60,10 @@ tables:
       - sport: running
         activity_date: "@day-10"
         started_at: "@day-10T06:30"
-        duration_seconds: 2760
+        duration_seconds: 2880
         distance_meters: 8047
-        avg_pace_sec_per_km: 343
-        avg_hr_bpm: 141
+        avg_pace_sec_per_km: 358
+        avg_hr_bpm: 140
         tss: 38
         intensity_factor: 0.74
         rpe: 4
@@ -84,10 +84,10 @@ tables:
       - sport: running
         activity_date: "@day-6"
         started_at: "@day-6T06:15"
-        duration_seconds: 3600
+        duration_seconds: 4070
         distance_meters: 11265
-        avg_pace_sec_per_km: 320
-        avg_hr_bpm: 159
+        avg_pace_sec_per_km: 361
+        avg_hr_bpm: 152
         tss: 66
         intensity_factor: 0.86
         rpe: 7
@@ -96,10 +96,10 @@ tables:
       - sport: running
         activity_date: "@day-5"
         started_at: "@day-5T06:30"
-        duration_seconds: 2760
+        duration_seconds: 2880
         distance_meters: 8047
-        avg_pace_sec_per_km: 343
-        avg_hr_bpm: 143
+        avg_pace_sec_per_km: 358
+        avg_hr_bpm: 141
         tss: 40
         intensity_factor: 0.75
         rpe: 5
@@ -108,10 +108,10 @@ tables:
       - sport: running
         activity_date: "@day-4"
         started_at: "@day-4T06:15"
-        duration_seconds: 3600
+        duration_seconds: 3760
         distance_meters: 11265
-        avg_pace_sec_per_km: 320
-        avg_hr_bpm: 165
+        avg_pace_sec_per_km: 334
+        avg_hr_bpm: 161
         tss: 72
         intensity_factor: 0.90
         rpe: 8
@@ -120,10 +120,10 @@ tables:
       - sport: running
         activity_date: "@day-3"
         started_at: "@day-3T06:30"
-        duration_seconds: 2280
+        duration_seconds: 2340
         distance_meters: 6437
-        avg_pace_sec_per_km: 354
-        avg_hr_bpm: 139
+        avg_pace_sec_per_km: 363
+        avg_hr_bpm: 138
         tss: 30
         intensity_factor: 0.72
         rpe: 4
