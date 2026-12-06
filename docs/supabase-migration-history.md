@@ -37,6 +37,7 @@
 - `20261118061831_coach_data_changes.sql` — transactional, server-only activity/recovery change notices and per-conversation successful-reply receipts (#591)
 - `20261126074815_activity_source_content_identity.sql` — accepts exact byte hashes for recorded upload evidence (#397 Phase 2a)
 - `20261129231921_activity_sources_backfill_file_identity.sql` — makes backfill verification and replay compatible with Phase 2a file hashes (#533, #397)
+- `20261206030000_activity_sources_contract.sql` — contract step: revokes direct `activities` INSERT from every application role, drops the legacy-insert capture trigger, and drops the completed backfill's RPCs, progress table and keyset index (#533 PR C)
 
 `20261011183239` requires PostgreSQL 15+ (the local configuration uses 17). It retains the
 aggregate snapshot with the newest `created_at`, breaking ties by descending `id`, and removes
@@ -814,6 +815,10 @@ If `completed_at` is set, use the read-only status check. Only re-run `run` to r
 holes, and only after the [recovery checks](activity-sources-backfill.md#interruption-and-recovery)
 allow it. Local test results do not satisfy either hosted environment's gate.
 
+**Update (2026-12-06):** The gate was evaluated with durable `pg_stat_statements` evidence and
+PR C was written; see
+[20261206030000](#20261206030000--activity-sources-contract-step-2026-12-06).
+
 ## 20261106120000 — drop legacy chat `content` column and `chat_attachments` (2026-11-06)
 
 **File:** `supabase/migrations/20261106120000_drop_legacy_chat_content_and_attachments.sql`
@@ -1020,3 +1025,74 @@ reported zero holes, live-source errors, capture errors, and rerun conflicts in 
 and two clean passes. This is migration-history reconciliation: do not reapply, repair the
 migration history, or run backfill RPCs on these completed projects. PR C remains blocked on
 independent telemetry and writer-deployment gates.
+
+## 20261206030000 — activity sources contract step (2026-12-06)
+
+**File:** `supabase/migrations/20261206030000_activity_sources_contract.sql`
+
+**Change:** In this order:
+
+1. Revokes INSERT on `public.activities` from `public`, `anon`, `authenticated` and
+   `service_role`. UPDATE and DELETE are unchanged. `create_activity_with_source` is
+   `SECURITY DEFINER` and owned by `postgres`, so it still inserts.
+2. Drops the `activities_capture_legacy_source` trigger and its function.
+3. Drops `activity_sources_backfill_preflight()`, `activity_sources_backfill_batch(integer)`,
+   `activity_sources_backfill_verify()`, the `activity_sources_backfill_progress` table and
+   the backfill-only `activities_backfill_keyset_idx` index. The functions are dropped
+   explicitly because PL/pgSQL bodies are not dependency-tracked.
+
+The RPC still sets the transaction-local `app.activity_source_bootstrap` marker. Nothing
+reads it any more, so it is harmless.
+
+**Why (#533 PR C, #397 Phase 1):** Phase 1's invariant is that every activity has exactly
+one live source. Until now it relied on a trigger that silently patched up direct inserts.
+After this migration the shadow writer is the only insert path, so any writer that was missed
+fails with `42501` instead of writing an activity that has no source. The operator CLI
+`tools/activity-sources-backfill/` and its DB tests are removed in the same change.
+[The runbook](activity-sources-backfill.md) is kept as a historical record.
+
+**Security note:** This only removes privileges. Application roles now reach `activities`
+inserts solely through the service-role-only RPC. The RLS role matrix asserts that
+`service_role` is denied a direct insert and can create an activity, with its source,
+through the RPC.
+
+**Gate evidence (read-only, collected 2026-12-06 ~03:00 UTC):** No hosted write, RPC call or
+test insert was made. The runbook asked for a different telemetry route; it is replaced as
+explained below.
+
+| Evidence                                                   | Preview (`psbteexygkspyotkyflc`)                       | Production (`ejogxwyxmjbnnlvxzmji`)                    |
+| ---------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------ |
+| Backfill complete, two clean passes                        | yes (2026-11-04; rechecked hash-aware on 2026-12-06)   | yes (2026-11-04; rechecked hash-aware on 2026-12-06)   |
+| Holes (activities with no source)                          | 0 of 61                                                | 0 of 223                                               |
+| `pg_stat_statements` window (`stats_reset`, `dealloc`)     | since 2026-10-15 17:32 UTC, 0 evicted, `track=top`     | since 2026-10-14 16:02 UTC, 0 evicted, `track=top`     |
+| Direct `INSERT INTO activities` calls (any role) in window | 4 = activities created 10-19, 10-22, 10-29 (pre-#534)  | 37 = activities created 10-18, 10-28, 10-29 (pre-#534) |
+| Activities created after #534 vs RPC calls                 | 7 created; 12 RPC calls (includes rejected/duplicates) | 43 created; 43 RPC calls                               |
+| `DELETE`/`TRUNCATE`/`COPY` on `activities` in window       | none                                                   | none                                                   |
+| Functions that insert into `activities`                    | only `create_activity_with_source`                     | only `create_activity_with_source`                     |
+| INSERT holders on `activities`                             | `service_role`, `postgres`                             | `service_role`, `postgres`                             |
+| RPC `prosecdef` / owner                                    | true / `postgres`                                      | true / `postgres`                                      |
+
+Every direct insert recorded since the statistics reset is accounted for by an activity
+created before the RPC writer shipped in #534. With no deletes, no truncates and no evicted
+statements, a later direct insert could not hide behind those counts. The counts are taken
+inside the database, so they cover every writer, not just the Vercel app.
+
+**Writer deployment:** Production on Vercel serves `694d6cd`. All 26 distinct preview
+deployment commits from the last 30 days contain #534 (`16b542b`). In this repository, every
+insert path (`create_activity` and `create_intervals_activity` in
+`backend/repos/supabase_repo.py`) goes through the RPC. The Garmin sidecar and coach CLI
+upload through the API.
+
+**Substituted telemetry:** Hosted `postgres_logs` returned no rows before 2026-12-05, so it
+keeps about a day of history. That is not enough to reconstruct the runbook's multi-day,
+LOG-line zero-capture window after the fact, so the window was replaced by the durable
+`pg_stat_statements` evidence above. On 2026-12-05 the log stream did carry `LOG`-severity
+entries (checkpoint lines), with zero trigger captures. `log_min_messages` is `warning` in
+both projects; `LOG` ranks above `WARNING`, so the trigger line would have been emitted.
+
+**All environments:** Merging to `main` lets the Supabase GitHub integration apply this to
+both projects; both default branches track `main`. Before merging, re-run the hole check and
+the direct-insert count to confirm they still match. Deploy no application code that
+inserts into `activities` directly; none exists. Rollback is to re-grant INSERT to
+`service_role` and re-create the trigger from `20261027190000`. The backfill objects are not
+needed again: shadow-written rows always have a source.

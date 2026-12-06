@@ -83,7 +83,6 @@ SERVER_ONLY_TABLES = (
     "chat_model_states",
     "intervals_connections",
     "agent_emails",
-    "activity_sources_backfill_progress",
     "coach_data_changes",
 )
 
@@ -208,6 +207,10 @@ _INSERTS: dict[str, InsertBuilder] = {
     ),
 }
 
+# Tables no application role may insert into directly, not even ``service_role``: an activity
+# is created only through ``create_activity_with_source`` so it always has its source (#533).
+RPC_ONLY_INSERT_TABLES = frozenset({"activities"})
+
 # Tables whose seeded row is already the athlete's only permitted row (a unique ``user_id``),
 # so the "athlete can insert their own row" check has nothing fresh to insert.
 _ONE_ROW_PER_ATHLETE = frozenset({"athlete_profiles", "schedule_availability", "chat_threads"})
@@ -242,7 +245,13 @@ def _seed(cursor: Cursor[Any], athlete: Athlete) -> None:
             continue  # seeded above with the ids the relationship checks need
         statement, params = _INSERTS[table](user, athlete, 1)
         cursor.execute(statement, params)
-    # The activities insert trigger already wrote this athlete's activity_sources row.
+    # Seeded as the owner, so no shadow writer ran: give the activity its bootstrap source.
+    cursor.execute(
+        "insert into public.activity_sources"
+        " select s.* from public.activities a"
+        " cross join lateral public.activity_bootstrap_source(a) s where a.user_id = %s",
+        (user,),
+    )
     cursor.execute(
         "insert into public.load_rebuild_pending (user_id, pending_from)"
         " values (%s, '2026-07-01') on conflict do nothing",
@@ -714,5 +723,28 @@ def test_service_role_writes_any_athletes_rows(matrix: Matrix, table: str) -> No
 
     matrix.become("service_role")
     assert matrix.attempt(touch, (matrix.other.user_id,)) == other_rows
-    if table not in _ONE_ROW_PER_ATHLETE:
+    if table in RPC_ONLY_INSERT_TABLES:
+        assert isinstance(matrix.attempt(statement, params), pg_errors.InsufficientPrivilege)
+    elif table not in _ONE_ROW_PER_ATHLETE:
         assert matrix.attempt(statement, params) == 1
+
+
+def test_service_role_creates_activities_only_through_the_shadow_writer(matrix: Matrix) -> None:
+    matrix.become("service_role")
+    outcome = matrix.attempt(
+        sql.SQL(
+            "select public.create_activity_with_source(%s, jsonb_build_object("
+            "'user_id', %s::text, 'sport', 'running', 'activity_date', '2026-07-06',"
+            " 'source', 'manual'), '{}'::jsonb)"
+        ),
+        (matrix.other.user_id, matrix.other.user_id),
+    )
+    assert outcome == 1, outcome
+    matrix.become(None)
+    matrix.cursor.execute(
+        "select count(*) from public.activities a where a.user_id = %s and not exists"
+        " (select 1 from public.activity_sources s"
+        "  where s.activity_id = a.id and s.retired_at is null)",
+        (matrix.other.user_id,),
+    )
+    assert matrix.cursor.fetchone() == (0,)

@@ -1,5 +1,12 @@
 # Activity-source backfill operator runbook
 
+> **Historical.** The backfill completed in both hosted environments. #533 PR C
+> (`20261206030000_activity_sources_contract.sql`) dropped the backfill RPCs, the progress table
+> and the legacy-insert trigger, and removed the `tools/activity-sources-backfill/` CLI. The
+> commands and queries below no longer run against a migrated database. This page is kept for
+> the record of how the gate was evaluated; see
+> [migration history](supabase-migration-history.md#20261206030000--activity-sources-contract-step-2026-12-06).
+
 Issue #533, Phase 1 / PR B of [the materialization design](ACTIVITY_MATERIALIZATION_DESIGN.md).
 This tool captures historical inputs; it does **not** merge activities, recompute load, download
 files, change presentation, or perform the gated PR C contract step.
