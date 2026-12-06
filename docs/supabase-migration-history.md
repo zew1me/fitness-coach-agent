@@ -1011,8 +1011,12 @@ reproduce the hashed case. This explains the historical flags without rerunning 
 transaction/locking behavior are unchanged. A compatible digest is not proof of the original
 bytes or of which writer inserted the row.
 
-**All environments:** Rehearse on disposable data with legacy and writer-hashed sources; then
-review and approve preview and production separately. Use the updated
+**Hosted status (2026-12-06 UTC):** Shared preview and production already record this version,
+and their deployed batch and verifier bodies exactly matched the migration in #605. The old
+status query flagged 11 capture errors and 11 rerun conflicts in production; the hash-aware
 [read-only status query](activity-sources-backfill.md#read-only-status-check-completed-environments)
-before and after each apply and compare the completion marker. Do not run backfill RPCs against
-completed environments. PR C remains blocked on independent telemetry and writer-deployment gates.
+reported zero holes, live-source errors, capture errors, and rerun conflicts in both projects
+(61 preview and 223 production activities). Both retained their November 4 completion markers
+and two clean passes. This is migration-history reconciliation: do not reapply, repair the
+migration history, or run backfill RPCs on these completed projects. PR C remains blocked on
+independent telemetry and writer-deployment gates.

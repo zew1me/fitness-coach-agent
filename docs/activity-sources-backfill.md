@@ -177,6 +177,11 @@ diagnostic found three canonical hashes on supported file sources with no other 
 comparison mismatch. This explains the flags under the old rules; the diagnostic did not rehash
 original files. Shared preview was complete and clean but did not exercise the hashed case.
 
+A 2026-12-06 read-only recheck found 11 production rows flagged by the old rules and zero
+errors under the hash-aware rules. Both hosted projects already had `20261129231921` installed
+and retained their original completion markers. No row repair or hosted backfill rerun is needed.
+See the [migration history](supabase-migration-history.md#20261129231921--backfill-compatibility-with-exact-file-identity-2026-11-29).
+
 For legacy-capture telemetry, query the project's `postgres_logs` with an **explicit**
 `iso_timestamp_start`/`iso_timestamp_end` (each query covers at most 24 hours; repeat per day
 of the observation window). Include the total `postgres_logs` row count as a stream-health
