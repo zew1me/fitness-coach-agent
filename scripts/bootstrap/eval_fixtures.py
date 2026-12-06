@@ -122,7 +122,10 @@ def provision_track(
             bucket,
             token_name(track, access),
             access,
-            existing_secret=state.get(f"{access}_secret_access_key", ""),
+            cached={
+                "access_key_id": state.get(f"{access}_access_key_id", ""),
+                "secret_access_key": state.get(f"{access}_secret_access_key", ""),
+            },
             rotate=rotate,
         )
         state[f"{access}_access_key_id"] = creds["access_key_id"]

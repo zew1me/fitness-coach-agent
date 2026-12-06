@@ -147,10 +147,30 @@ def test_existing_token_with_cached_secret_is_reused_without_writes() -> None:
     http = FakeHTTP(tokens=[{"id": "old-id", "name": "coach-eval-fixtures-stable-read"}])
 
     creds = _client(http).ensure_named_r2_token(
-        "b", "coach-eval-fixtures-stable-read", "read", existing_secret="cached"
+        "b",
+        "coach-eval-fixtures-stable-read",
+        "read",
+        cached={"access_key_id": "old-id", "secret_access_key": "cached"},
     )
 
     assert creds == {"access_key_id": "old-id", "secret_access_key": "cached"}
+    assert http.writes() == []
+
+
+@pytest.mark.parametrize("cached_key_id", ["", "replaced-id"])
+def test_cached_secret_is_not_paired_with_a_token_it_does_not_belong_to(cached_key_id) -> None:
+    # Another checkout ran --rotate: the token name is unchanged but its id (and secret)
+    # are new, so this checkout's cached secret no longer authenticates.
+    http = FakeHTTP(tokens=[{"id": "new-id", "name": "coach-eval-fixtures-stable-read"}])
+
+    with pytest.raises(RuntimeError, match="--rotate"):
+        _client(http).ensure_named_r2_token(
+            "b",
+            "coach-eval-fixtures-stable-read",
+            "read",
+            cached={"access_key_id": cached_key_id, "secret_access_key": "stale"},
+        )
+
     assert http.writes() == []
 
 
@@ -158,7 +178,11 @@ def test_rotate_deletes_the_old_token_then_mints_a_replacement() -> None:
     http = FakeHTTP(tokens=[{"id": "old-id", "name": "coach-eval-fixtures-stable-read"}])
 
     creds = _client(http).ensure_named_r2_token(
-        "b", "coach-eval-fixtures-stable-read", "read", existing_secret="cached", rotate=True
+        "b",
+        "coach-eval-fixtures-stable-read",
+        "read",
+        cached={"access_key_id": "old-id", "secret_access_key": "cached"},
+        rotate=True,
     )
 
     assert [c[0] for c in http.writes()] == ["DELETE", "POST"]
@@ -257,7 +281,9 @@ def test_second_run_reuses_cached_secrets(monkeypatch, tmp_path) -> None:
     save_state(
         "eval-fixtures-stable",
         {
+            "read_access_key_id": "r-id",
             "read_secret_access_key": "r-secret",
+            "write_access_key_id": "w-id",
             "write_secret_access_key": "w-secret",
         },
     )

@@ -197,7 +197,7 @@ class CloudflareClient:
         token_name: str,
         access: str,
         *,
-        existing_secret: str = "",
+        cached: dict | None = None,
         rotate: bool = False,
     ) -> dict:
         """Create a bucket-scoped R2 token with ``access`` ("read" or "write").
@@ -205,13 +205,25 @@ class CloudflareClient:
         Unlike ``ensure_r2_token`` this never deletes a token as a side effect: Cloudflare
         shows a token's secret only once, so a same-named token with no cached secret is an
         error unless ``rotate`` is set. Rotating breaks whatever still uses the old token.
+        ``cached`` holds the ``access_key_id`` and ``secret_access_key`` saved when the token
+        was created. They are reused only if that id equals the live token's id; after a
+        rotation elsewhere the secret no longer authenticates.
         """
         if access not in _R2_ACCESS_PERMISSIONS:
             raise ValueError(f"access must be one of {sorted(_R2_ACCESS_PERMISSIONS)}")
         tokens = self._get("/user/tokens").get("result", [])
         existing_token = next((t for t in tokens if t.get("name") == token_name), None)
 
+        cached = cached or {}
+        existing_secret = cached.get("secret_access_key", "")
         if existing_token and existing_secret and not rotate:
+            if cached.get("access_key_id", "") != existing_token.get("id"):
+                raise RuntimeError(
+                    f"R2 token {token_name!r} was replaced since this machine cached its "
+                    "secret (the token id changed, probably by --rotate elsewhere), so the "
+                    "cached secret no longer matches. Copy the current credentials into "
+                    "this checkout's state file, or rerun with --rotate to replace the token."
+                )
             print(f"  R2 token {token_name!r} already exists (reusing cached secret).")
             return {
                 "access_key_id": existing_token.get("id", ""),
