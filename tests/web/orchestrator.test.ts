@@ -2378,4 +2378,77 @@ describe("streamCoachTurn aborts during delegation and specialists", () => {
       consecutiveFailures: 1,
     });
   });
+
+  it("strips stored input_image payloads before delegation planning", async () => {
+    let state = {
+      thread_id: "thread-1",
+      version: 1,
+      items: [
+        {
+          type: "message",
+          role: "user",
+          content: [
+            { type: "input_text", text: "Check screenshot" },
+            {
+              type: "input_image",
+              image: "http://127.0.0.1:9000/users/u1/chart.png",
+            },
+          ],
+        },
+      ] as unknown[],
+      coaching_memory: [],
+      compaction_metadata: {},
+    };
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "http://localhost/api/chat/model-state/lease") {
+        if (init?.method === "POST") {
+          return Promise.resolve(
+            new Response(JSON.stringify(state), { status: 200 }),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      }
+      if (url === "http://localhost/api/chat/model-state") {
+        if (init?.method === "PUT") {
+          const body = JSON.parse(String(init.body)) as { items: unknown[] };
+          state = { ...state, items: body.items, version: state.version + 1 };
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(state), { status: 200 }),
+        );
+      }
+      if (url === "http://localhost/api/chat/messages?limit=100") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ messages: [], next_cursor: null }), {
+            status: 200,
+          }),
+        );
+      }
+      if (url === "http://localhost/api/chat/messages") {
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch to ${url}`));
+    }) as unknown as typeof fetch;
+
+    const response = streamCoachTurn({
+      accessToken: "token-1",
+      acquiredLease: { thread_id: "thread-1" },
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      leaseId: "lease-1",
+      messages: messages(),
+      useDurableSession: true,
+    });
+    await response.text();
+
+    const plannerArgs = vi.mocked(planSpecialistDelegation).mock.calls[0]?.[0];
+    expect(plannerArgs?.durableContext).toBeDefined();
+    const serialized = JSON.stringify(plannerArgs?.durableContext);
+    expect(serialized).toContain("Check screenshot");
+    expect(serialized).not.toContain("input_image");
+    expect(serialized).not.toContain(
+      "http://127.0.0.1:9000/users/u1/chart.png",
+    );
+  });
 });

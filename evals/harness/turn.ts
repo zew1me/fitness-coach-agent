@@ -195,6 +195,9 @@ async function buildAttachmentParts(
   return await Promise.all(
     attachments.map(async (attachment) => {
       const bytes = await readEvalAsset(repoRoot, attachment.path);
+      // .zip activity archives are extracted locally by the FastAPI backend; note
+      // that image members nested inside a .zip would be handed to cloud vision by
+      // loopback URL and cannot be fetched externally during evals.
       const url = attachment.media_type.startsWith("image/")
         ? `data:${attachment.media_type};base64,${bytes.toString("base64")}`
         : await uploadAttachment(request, attachment, bytes);

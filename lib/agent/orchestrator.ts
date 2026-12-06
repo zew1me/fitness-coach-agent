@@ -712,7 +712,9 @@ async function planDelegation(
   try {
     return await planSpecialistDelegation({
       durableContext: underlyingSession
-        ? await underlyingSession.getItems()
+        ? (await underlyingSession.getItems()).map((item) =>
+            underlyingSession.prepareHistoryItemForModelInput(item),
+          )
         : [],
       latestUserTurn: toAgentInputItems(turn.request.selectedMessages),
       coachingMemory,
