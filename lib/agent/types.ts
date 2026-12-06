@@ -6,6 +6,7 @@ export type AthleteProfileContext = {
   dietary_restrictions?: string[];
   display_name?: string | null;
   hormone_status?: string | null;
+  injuries_rehab?: string[];
   nutrition_notes?: string | null;
   primary_sports: string[];
   user_id: string;
@@ -56,6 +57,11 @@ export type RecoveryLogContext = {
   sleep_score?: number | null;
 };
 
+export type HrvHistoryEntry = {
+  hrv_ms: number;
+  log_date: string;
+};
+
 export type ScheduleContext = {
   weekly_pattern: Record<string, unknown>;
 };
@@ -84,6 +90,7 @@ export type AthleteContextBundle = {
   ctl_ceiling_guidance: CTLCeilingGuidance;
   current_load: LoadSnapshotContext | null;
   goals: GoalContext[];
+  hrv_history?: HrvHistoryEntry[];
   profile: AthleteProfileContext;
   recent_recovery: RecoveryLogContext[];
   schedule: ScheduleContext | null;

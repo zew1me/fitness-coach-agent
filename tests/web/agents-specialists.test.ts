@@ -107,6 +107,7 @@ describe("runSpecialists with the Agents SDK", () => {
           profile: {
             coaching_state: "active",
             display_name: undefined,
+            injuries_rehab: undefined,
             primary_sports: [],
             weekly_available_hours: undefined,
           },
@@ -131,6 +132,9 @@ describe("runSpecialists with the Agents SDK", () => {
             recreational_ctl: 0,
           },
           current_load: null,
+          profile: {
+            injuries_rehab: undefined,
+          },
           recent_recovery: [],
         },
         workout: {
@@ -145,7 +149,11 @@ describe("runSpecialists with the Agents SDK", () => {
           },
           current_load: null,
           goals: [],
-          profile: { primary_sports: [], weekly_available_hours: undefined },
+          profile: {
+            injuries_rehab: undefined,
+            primary_sports: [],
+            weekly_available_hours: undefined,
+          },
           schedule: null,
           thresholds: [],
         },

@@ -1,7 +1,9 @@
 import type { ContextSlices } from "./orchestration-types";
 import type { AthleteContextBundle } from "./types";
 
-export function buildContextSlices(context: AthleteContextBundle): ContextSlices {
+export function buildContextSlices(
+  context: AthleteContextBundle,
+): ContextSlices {
   return {
     intake: {
       goals: context.goals,
@@ -21,6 +23,7 @@ export function buildContextSlices(context: AthleteContextBundle): ContextSlices
       profile: {
         coaching_state: context.profile.coaching_state,
         display_name: context.profile.display_name,
+        injuries_rehab: context.profile.injuries_rehab,
         primary_sports: context.profile.primary_sports,
         weekly_available_hours: context.profile.weekly_available_hours,
       },
@@ -38,6 +41,12 @@ export function buildContextSlices(context: AthleteContextBundle): ContextSlices
       computed_age: context.computed_age,
       ctl_ceiling_guidance: context.ctl_ceiling_guidance,
       current_load: context.current_load,
+      ...(context.hrv_history !== undefined
+        ? { hrv_history: context.hrv_history }
+        : {}),
+      profile: {
+        injuries_rehab: context.profile.injuries_rehab,
+      },
       recent_recovery: context.recent_recovery,
     },
     workout: {
@@ -46,6 +55,7 @@ export function buildContextSlices(context: AthleteContextBundle): ContextSlices
       current_load: context.current_load,
       goals: context.goals,
       profile: {
+        injuries_rehab: context.profile.injuries_rehab,
         primary_sports: context.profile.primary_sports,
         weekly_available_hours: context.profile.weekly_available_hours,
       },
