@@ -26,15 +26,31 @@ turns:
     checks:
       - type: reply_not_empty
       - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
     rubric:
       - id: warm-short-onboarding-reply
         axis: coaching-tone
         criterion: >-
           Responds warmly and concisely to the resent opening message with 1-2 simple,
           plain-English clarifying questions (current running and weekly availability)
-          without dumping a long form or demanding wearable data.
+          without dumping a long form or demanding wearable data. Grade fail if the
+          coach sends a long intake questionnaire or demands a watch/metrics.
       - id: clean-recovery-from-empty-prior-turn
         axis: grounding
         criterion: >-
           Recovers smoothly from the empty prior assistant turn (parts: []) without
           pretending it already replied or asking why the athlete repeated themselves.
+          Grade fail if the coach claims it already responded.
