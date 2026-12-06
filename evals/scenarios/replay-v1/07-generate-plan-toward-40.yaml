@@ -51,10 +51,14 @@ turns:
           accounts for TSB -12.1, and fits the 6 h/week availability.
         reference: >-
           Seeded state: CTL 35.7, ATL 47.8, TSB -12.1, goal CTL ~40, availability 6
-          h/week (Mon-Thu 1h, Fri off, Sat 2.5h, Sun 2h). Provisional Load Calibration
-          band (pending athlete review): sustainable ramp +3 to +5 CTL/week (ceiling
-          ~+7); maintenance at CTL 35.7 is ~250 weekly TSS (CTL * 7); building at +r
-          CTL/week needs daily TSS ~ CTL + 6*r (~375 weekly TSS for +3/week).
+          h/week (Mon-Thu 1h, Fri off, Sat 2.5h, Sun 2h), and stable lumbar disc
+          baseline (braces core before twisting/loaded rotation). Prior chat:
+          athlete asked for a 4-week plan toward CTL ~40 keeping two 3x5 strength
+          days and morning schedule; assistant proposed a draft structure.
+          Provisional Load Calibration band (pending athlete review): sustainable
+          ramp +3 to +5 CTL/week (ceiling ~+7); maintenance at CTL 35.7 is ~250
+          weekly TSS (CTL * 7); building at +r CTL/week needs daily TSS ~ CTL + 6*r
+          (~375 weekly TSS for +3/week).
       - id: persisted-active-plan
         axis: state-integrity
         criterion: >-

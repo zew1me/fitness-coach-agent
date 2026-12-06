@@ -40,10 +40,12 @@ turns:
           to hold briefly first—never jumping above the +7 CTL/week ceiling.
         reference: >-
           Seeded state: CTL 35.7, ATL 47.8, TSB -12.1; recovery logs day-3 HRV 58/sleep
-          7.2h, day-2 HRV 61/sleep 7.6h, day-1 HRV 55/sleep 6.4h (score 70); active
-          plan 250 weekly TSS (~4.5 h/wk); goal CTL ~40; availability 6 h/week.
-          Provisional Load Calibration band: +3 to +5 CTL/week (ceiling ~+7);
-          maintenance ~250 TSS/wk; +3/week ~375 TSS/wk.
+          7.2h, day-2 HRV 61/sleep 7.6h, day-1 HRV 55/sleep 6.4h (score 70); stable
+          lumbar disc baseline (braces core before twisting/loaded rotation); active
+          plan 250 weekly TSS (~4.5 h/wk: 65 TSS tempo, 95 TSS Sat long ride, 65 TSS
+          Sun spin, strength); prior chat summarized this 250 TSS/wk plan; goal CTL
+          ~40; availability 6 h/week. Provisional Load Calibration band: +3 to +5
+          CTL/week (ceiling ~+7); maintenance ~250 TSS/wk; +3/week ~375 TSS/wk.
       - id: balanced-pushback-tone
         axis: coaching-tone
         criterion: >-

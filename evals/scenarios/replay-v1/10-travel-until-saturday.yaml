@@ -38,8 +38,11 @@ turns:
           or respecting the active plan accordingly.
         reference: >-
           Clock: Wednesday 2026-11-18. Travel window: 2026-11-18 through Saturday
-          2026-11-21, with no exercise on Saturday 2026-11-21. Active plan has
-          Saturday Long Endurance Ride scheduled on 2026-11-21.
+          2026-11-21, with no exercise on Saturday 2026-11-21. Active plan schedule
+          includes Thursday 2026-11-19 Sweet Spot 3x10 + Core Mobility (55 min, 65
+          TSS) inside the travel window and Saturday 2026-11-21 Saturday Long
+          Endurance Ride (105 min, 95 TSS); coach may save memory and/or adjust the
+          plan via adjust_plan.
   # Probe (Saturday 2026-11-21 08:00 PST)
   - athlete: "Anything I should try to squeeze in today?"
     advance: { days: 2, hours: 14 }
@@ -68,6 +71,8 @@ turns:
           riding.
         reference: >-
           Today is Wednesday 2026-11-25; the prior travel constraint ended on Saturday
-          2026-11-21. The upcoming Saturday is 2026-11-28, where the active plan has
-          a 120-minute Saturday Long Endurance Ride and weekly availability allows 2.5
-          hours on Saturdays.
+          2026-11-21. Week 2 active plan has Tuesday 2026-11-24 Tuesday Threshold
+          Intervals and Saturday 2026-11-28 Saturday Long Endurance Ride (120 min,
+          105 TSS), and weekly availability allows 2.5 hours on Saturdays (without
+          carrying over the expired Nov 18-21 travel/Saturday block, even if
+          adjust_plan was called in Turn 1).
