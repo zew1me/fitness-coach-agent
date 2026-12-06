@@ -149,6 +149,9 @@ describe("eval fixtures", () => {
     expect(resolveTimeToken("@todayT07:41", clock)).toBe(
       "2026-11-20T15:41:00.000Z",
     );
+    // Out-of-range times are not tokens: Date.UTC would otherwise roll "T25:00" into the next day.
+    expect(resolveTimeToken("@day-1T25:00", clock)).toBeNull();
+    expect(resolveTimeToken("@day-1T09:60", clock)).toBeNull();
     expect(resolveTimeToken("today", clock)).toBeNull();
     expect(resolveTimeToken("@day-x", clock)).toBeNull();
   });
@@ -375,7 +378,13 @@ describe("eval fixtures", () => {
       },
     ]);
 
-    for (const badFollowUpAt of ["@day+7", "2026-11-27", "next-week"]) {
+    for (const badFollowUpAt of [
+      "@day+7",
+      "2026-11-27",
+      "next-week",
+      "@day+7T25:00",
+      "@day+7T09:60",
+    ]) {
       expect(
         fixtureSchema.safeParse({
           description: "bad followUpAt",
@@ -426,6 +435,20 @@ describe("eval fixtures", () => {
     expect(parses("2026-11-30")).toBe(true);
     expect(parses("@day+3T09:00")).toBe(false);
     expect(parses("2026-11-30T09:00:00Z")).toBe(false);
+  });
+
+  it("accepts followUpAt time tokens at the clock boundaries only", () => {
+    const parses = (followUpAt: string): boolean =>
+      fixtureSchema.safeParse({
+        description: "followUpAt bounds",
+        provenance: "synthetic",
+        coaching_memory: [
+          { category: "follow_up", statement: "Bounds", followUpAt },
+        ],
+      }).success;
+    expect(parses("@day+7T00:00")).toBe(true);
+    expect(parses("@day+7T23:59")).toBe(true);
+    expect(parses("@day+7T24:00")).toBe(false);
   });
 });
 

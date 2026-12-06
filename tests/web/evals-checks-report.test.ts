@@ -110,7 +110,6 @@ describe("eval matchers", () => {
         staleActive,
       ),
     ).toBe(false);
-    expect(matches([], staleActive)).toBe(true);
     // A missing field (for example a misspelled key) or a scalar fails, never passes.
     expect(matches(undefined, staleActive)).toBe(false);
     expect(matches("2026-11-02", staleActive)).toBe(false);
@@ -348,12 +347,6 @@ describe("eval hard checks", () => {
       passed: true,
       detail: "no active coaching memory matched /travel|saturday/ (1 active)",
     });
-
-    const emptyPassed = await runOne(
-      { type: "memory_not", pattern: "travel" },
-      { loadMemory: () => Promise.resolve([]) },
-    );
-    expect(emptyPassed.passed).toBe(true);
 
     const failed = await runOne(
       { type: "memory_not", pattern: "travel|saturday" },

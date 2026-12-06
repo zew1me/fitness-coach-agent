@@ -318,7 +318,8 @@ const coachingMemorySeedSchema = z.object({
   // rejected here so `bun run test` catches them; fixtures.ts re-checks the resolved value.
   followUpAt: z
     .union([
-      z.string().regex(/^@(?:today|day[+-]\d+)T\d{2}:\d{2}$/),
+      // Hours and minutes are bounded: Date.UTC silently rolls "T25:00" over to the next day.
+      z.string().regex(/^@(?:today|day[+-]\d+)T(?:[01]\d|2[0-3]):[0-5]\d$/),
       z.iso.datetime({ offset: true }),
     ])
     .optional(),

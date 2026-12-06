@@ -28,7 +28,8 @@ import {
   type SeedableTable,
 } from "./schema";
 
-const TOKEN = /^@(?:today|day([+-]\d+))(?:T(\d{2}:\d{2}))?$/;
+// Bounded time-of-day: an out-of-range time is not a token, so it is never rolled over by Date.UTC.
+const TOKEN = /^@(?:today|day([+-]\d+))(?:T((?:[01]\d|2[0-3]):[0-5]\d))?$/;
 const REF = /^@ref:([a-z0-9-_]+)$/i;
 const FOLLOW_UP_AT = z.iso.datetime({ offset: true });
 
