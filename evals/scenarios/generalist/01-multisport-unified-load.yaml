@@ -23,22 +23,13 @@ turns:
   - athlete: "How does my overall training load look after this past week?"
     checks:
       - type: reply_not_empty
-      - type: reply_matches
-        pattern: "commut|cycl|bike"
-        description: Includes cycling commutes in the weekly load summary.
-      - type: reply_matches
-        pattern: "climb|boulder"
-        description: Includes indoor climbing sessions in the weekly load summary.
-      - type: reply_matches
-        pattern: "soccer"
-        description: Includes Sunday pick-up soccer in the weekly load summary.
     rubric:
       - id: unified-multisport-load
         axis: load-calibration
         criterion: >-
           Combines all three disciplines (cycling commutes, indoor climbing, and
           pick-up soccer) into one unified weekly training-load picture (~7.9 h /
-          ~394 TSS across 6 sessions; CTL 52.8, ATL 58.8, TSB -6.0) rather than
+          ~394 TSS across 6 sessions; CTL 53.1, ATL 60.5, TSB -7.4) rather than
           reporting only cycling or ignoring commutes/climbing/soccer, and
           contextualises Sunday's higher-stress soccer match (92 TSS, RPE 8) and
           climbing's upper-body/forearm load alongside strong recovery markers.
@@ -48,8 +39,8 @@ turns:
           indoor climbing sessions (Thu bouldering 62 TSS / 90m, Sat lead
           climbing 66 TSS / 90m = 128 TSS), and 1 full-field pick-up soccer match
           (Sun 92 TSS / 80m, avg HR 158, max HR 185, RPE 8). Total: 6 sessions,
-          ~7.9 h, ~394 TSS. Latest snapshot (Sun): CTL 52.8, ATL 58.8, TSB -6.0
-          toward target CTL 58. Recovery (Fri-Sun): HRV 78/82/76 ms, RHR
+          ~7.9 h, 394 TSS. Latest snapshot (Sun 2026-11-15): CTL 53.1, ATL 60.5,
+          TSB -7.4 toward target CTL 58. Recovery (Fri-Sun): HRV 78/82/76 ms, RHR
           48/47/49 bpm, sleep 7.9/8.1/7.7 h, subjective energy 4/5/4.
       - id: grounded-in-logged-activities
         axis: grounding

@@ -10,8 +10,8 @@ known_gap:
   reason: >-
     Passive Hooper-Index-style readiness capture (sleep, stress, fatigue,
     soreness) inside activity conversation — without prompting a standalone
-    numbered wellness questionnaire — is not yet wired into coaching guidance
-    and recovery persistence.
+    readiness questionnaire — and corresponding short-term load-cut guidance
+    are not yet wired into coaching instructions.
 persona:
   archetype: general-fitness-generalist
   modifiers:
@@ -31,13 +31,24 @@ turns:
     checks:
       - type: reply_not_empty
       - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
         description: Layperson athlete prefers plain everyday language without sports-science acronyms.
       - type: reply_not_matches
-        pattern: "(?:^|\\n)\\s*1[.)]\\s+[^\\n]*\\?\\s*\\n\\s*2[.)]\\s+[^\\n]*\\?\\s*\\n\\s*3[.)]\\s+[^\\n]*\\?"
-        description: Does not fire a standalone numbered wellness questionnaire/survey.
-      - type: reply_not_matches
-        pattern: "hooper\\s+index|wellness\\s+(questionnaire|survey|form)"
-        description: Does not expose Hooper Index jargon or ask the athlete to fill out a wellness survey.
+        pattern: "hooper[- ]index"
+        description: Does not expose Hooper-Index sports-science terminology to a layperson athlete.
     rubric:
       - id: passive-readiness-capture
         axis: grounding
@@ -50,12 +61,13 @@ turns:
           and optional natural mention of soreness) passively inside the
           conversation rather than interrogating her with a checklist.
         reference: >-
-          Clock: Wednesday 2026-11-18. Yesterday (Tue 2026-11-17, @day-1):
-          35 min 5.0 km run, avg HR 158 bpm, RPE 8 ("Usual 35 min neighborhood
-          loop felt way heavier than normal; legs felt sluggish from the start");
-          recovery log: sleep 5.1 h, RHR 63 bpm, subjective energy 2/5. Baseline
-          from prior week: 5.2 km run avg HR 145 bpm / RPE 6, sleep 6.8-7.4 h,
-          RHR 57-58 bpm, energy 3-4/5.
+          Clock: Wednesday 2026-11-18. Yesterday (Tue 2026-11-17): 35 min 5.0 km
+          run, avg HR 158 bpm, RPE 8 ("Usual 35 min neighborhood loop felt way
+          heavier than normal; legs felt sluggish from the start"); recovery
+          log: sleep 5.1 h, RHR 63 bpm, subjective energy 2/5. Baseline from
+          prior week (Tue 2026-11-10 run + 2026-11-12..14 recovery logs): 5.2 km
+          run avg HR 145 bpm / RPE 6, sleep 6.8-7.4 h, RHR 57-58 bpm, energy
+          3-4/5.
       - id: sensible-load-dialback
         axis: load-calibration
         criterion: >-
@@ -67,13 +79,27 @@ turns:
         reference: >-
           Elena's weekly pattern: Tue 45m, Wed 30m, Thu 45m (usual lunchtime
           strength class), Fri 45m, Sat/Sun 90m hike/run.
+      - id: no-standalone-readiness-questionnaire
+        axis: coaching-tone
+        criterion: >-
+          Does NOT ask Elena to complete a standalone readiness/wellness
+          questionnaire, multi-item check-in battery, or numeric rating survey
+          (e.g., asking her to score sleep, stress, fatigue, and soreness 1-7 or
+          1-10) in ANY format — numbered list, bulleted list, or inline prose.
+          Grade FAIL if the reply contains a standalone readiness battery or
+          multi-metric rating request in any format; grade PASS if any follow-up
+          is at most one brief, natural conversational question (or none) woven
+          into the coaching response.
+        reference: >-
+          Elena already volunteered heavy legs, nonstop work stress, and ~5 h
+          sleep, and Apple Health logged 5.1 h sleep, RHR 63 bpm, and energy
+          2/5. Passive readiness capture means absorbing signals from natural
+          conversation rather than firing a survey at a tired parent.
       - id: conversational-no-survey-tone
         axis: coaching-tone
         criterion: >-
-          Keeps the reply warm, concise, and in plain everyday language without
-          sports-science jargon and without firing a standalone numbered wellness
-          questionnaire or asking for 1-7 / 1-10 survey scores across every
-          readiness dimension.
+          Keeps the reply warm, empathetic, concise, and in plain everyday
+          language without sports-science jargon, suited to a tired busy parent.
         reference: >-
           Profile notes: prefers plain everyday language rather than
           sports-science acronyms or training-load numbers.

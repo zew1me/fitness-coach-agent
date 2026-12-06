@@ -1,14 +1,66 @@
-# Busy 45yo parent with an active 4-week 3:1 plan (Weeks 1-3 Build, Week 4
+# Busy 45yo parent with an active 4-week 3:1 plan (Weeks 1-3 Base, Week 4
 # Recovery) for the busy week-2 scenario (#616 / #627).
 # Uses the persisted PhasePlan shape from backend/engine/periodization.py so
 # adjust_plan accepts the plan cleanly. Fixed Nov-Dec 2026 dates keep
-# workout_date and day_of_week (Monday=0) aligned with Scenario 04 (Nov 20).
+# workout_date, day_of_week (Monday=0), completed Week 1 activities, and load
+# snapshots aligned with Scenario 04 (clock: Fri 2026-11-20).
 description: >-
-  45-year-old busy parent on an active 3:1 mesocycle heading into week 2.
+  45-year-old busy parent on an active 3:1 mesocycle heading into week 2, with
+  matched Week 1 completed activities and continuous load history.
 provenance: synthetic
 extends: generalist-busy-parent
 
 tables:
+  # Completed Week 1 activities matching the two completed plan_workouts below.
+  - table: activities
+    rows:
+      - key: week1-tue-run
+        sport: running
+        activity_date: "2026-11-17"
+        started_at: "2026-11-17T06:30:00-08:00"
+        duration_seconds: 2100
+        distance_meters: 5300
+        avg_hr_bpm: 144
+        tss: 42
+        rpe: 6
+        source: manual
+        athlete_notes: Conversational neighborhood run before school drop-off; felt steady.
+      - key: week1-thu-strength
+        sport: strength
+        activity_date: "2026-11-19"
+        started_at: "2026-11-19T12:15:00-08:00"
+        duration_seconds: 2400
+        avg_hr_bpm: 125
+        tss: 35
+        rpe: 6
+        source: manual
+        athlete_notes: Full-body lunchtime strength circuit with single-leg balance work.
+
+  # Continuation via backend.engine.training_load.recompute_load_series from
+  # parent's 2026-11-09..2026-11-15 baseline across Week 1 (2026-11-16..2026-11-19).
+  - table: daily_load_snapshots
+    rows:
+      - snapshot_date: "2026-11-16"
+        daily_tss: 0
+        ctl: 20.5
+        atl: 18.3
+        tsb: 2.1
+      - snapshot_date: "2026-11-17"
+        daily_tss: 42
+        ctl: 21.0
+        atl: 21.7
+        tsb: -0.7
+      - snapshot_date: "2026-11-18"
+        daily_tss: 0
+        ctl: 20.5
+        atl: 18.6
+        tsb: 1.9
+      - snapshot_date: "2026-11-19"
+        daily_tss: 35
+        ctl: 20.8
+        atl: 21.0
+        tsb: -0.1
+
   - table: training_plans
     rows:
       - key: active-plan
@@ -45,7 +97,7 @@ tables:
 
   - table: plan_workouts
     rows:
-      # Week 1 (Mon 2026-11-16 .. Sun 2026-11-22) — mostly completed
+      # Week 1 (Mon 2026-11-16 .. Sun 2026-11-22) — two completed, Sat hike upcoming
       - plan_id: "@ref:active-plan"
         workout_date: "2026-11-17"
         day_of_week: 1
@@ -58,6 +110,8 @@ tables:
         target_tss: 42
         description: Conversational neighborhood run before school drop-off.
         status: completed
+        actual_activity_id: "@ref:week1-tue-run"
+        completion_source: auto_matched
       - plan_id: "@ref:active-plan"
         workout_date: "2026-11-19"
         day_of_week: 3
@@ -70,6 +124,8 @@ tables:
         target_tss: 35
         description: Full-body strength circuit with single-leg balance work.
         status: completed
+        actual_activity_id: "@ref:week1-thu-strength"
+        completion_source: auto_matched
       - plan_id: "@ref:active-plan"
         workout_date: "2026-11-21"
         day_of_week: 5

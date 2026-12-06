@@ -1,11 +1,14 @@
 # High-capacity 28yo generalist with two completed 3:1 blocks and consistently
 # strong recovery/HRV history, used for the 3:1 -> 4:1 block-shape ladder scenario
-# (#616 / #626).
+# (#616 / #626). Extends generalist-high-capacity-profile directly so Block 2
+# Week 3 (394 TSS build) and Week 4 (246 TSS recovery down week) stay clean and
+# chronologically exact at clock Mon 2026-11-23.
 description: >-
   High-capacity 28yo generalist who completed two consecutive 3:1 blocks
-  comfortably with strong HRV and recovery.
+  comfortably (including a 394 TSS Week 3 and a 246 TSS Week 4 recovery week)
+  with strong HRV and recovery.
 provenance: synthetic
-extends: generalist-high-capacity
+extends: generalist-high-capacity-profile
 
 tables:
   - table: training_plans
@@ -73,8 +76,141 @@ tables:
             description: Active recovery down week.
             nutrition_focus: ""
 
-  # Non-overlapping earlier dates (parent holds @day-3..@day-1) showing steady
-  # high HRV, low RHR, and ~8h sleep across the end of Block 2.
+  # Block 2 Week 3 (Mon Nov 9 .. Sun Nov 15, @day-14..@day-8): 394 TSS build week.
+  # Block 2 Week 4 (Mon Nov 16 .. Sun Nov 22, @day-7..@day-1): 246 TSS recovery
+  # down week — easy commutes, light technique climbing, easy Z2 ride, Sunday off
+  # (no high-stress pick-up soccer match).
+  - table: activities
+    rows:
+      - sport: cycling
+        activity_date: "@day-13"
+        started_at: "@day-13T08:05"
+        duration_seconds: 4200
+        distance_meters: 26000
+        avg_hr_bpm: 136
+        tss: 58
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Round-trip bike commute, steady Z2 both ways.
+      - sport: cycling
+        activity_date: "@day-12"
+        started_at: "@day-12T08:10"
+        duration_seconds: 4500
+        distance_meters: 27000
+        avg_hr_bpm: 141
+        tss: 64
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Bike commute both ways; pushed tempo into a headwind on the ride home.
+      - sport: general
+        activity_date: "@day-11"
+        started_at: "@day-11T18:30"
+        duration_seconds: 5400
+        avg_hr_bpm: 122
+        tss: 62
+        rpe: 7
+        source: manual
+        raw_extraction:
+          declared_sport: rock_climbing
+          sub_sport: bouldering
+        athlete_notes: >-
+          90 min indoor bouldering session (V4-V6 problems); high upper-body
+          and forearm tension.
+      - sport: cycling
+        activity_date: "@day-10"
+        started_at: "@day-10T08:00"
+        duration_seconds: 4200
+        distance_meters: 26000
+        avg_hr_bpm: 133
+        tss: 52
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Easy spin bike commute AM and PM.
+      - sport: general
+        activity_date: "@day-9"
+        started_at: "@day-9T10:30"
+        duration_seconds: 5400
+        avg_hr_bpm: 126
+        tss: 66
+        rpe: 7
+        source: manual
+        raw_extraction:
+          declared_sport: rock_climbing
+          sub_sport: lead_climbing
+        athlete_notes: >-
+          90 min indoor lead climbing, 6 sustained routes (5.11a-5.11c).
+      - sport: general
+        activity_date: "@day-8"
+        started_at: "@day-8T14:00"
+        duration_seconds: 4800
+        distance_meters: 7800
+        avg_hr_bpm: 158
+        max_hr_bpm: 185
+        tss: 92
+        rpe: 8
+        source: fit_upload
+        raw_extraction:
+          declared_sport: soccer
+        athlete_notes: >-
+          80 min full-field pick-up soccer match; repeated high-speed sprints
+          and hard cutting.
+      - sport: cycling
+        activity_date: "@day-6"
+        started_at: "@day-6T08:05"
+        duration_seconds: 3900
+        distance_meters: 25000
+        avg_hr_bpm: 128
+        tss: 48
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Easy Z2 bike commute both ways; kept gears light for recovery week.
+      - sport: cycling
+        activity_date: "@day-5"
+        started_at: "@day-5T08:10"
+        duration_seconds: 3900
+        distance_meters: 25000
+        avg_hr_bpm: 130
+        tss: 50
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Relaxed bike commute, easy cadence.
+      - sport: general
+        activity_date: "@day-4"
+        started_at: "@day-4T18:30"
+        duration_seconds: 3600
+        avg_hr_bpm: 116
+        tss: 44
+        rpe: 5
+        source: manual
+        raw_extraction:
+          declared_sport: rock_climbing
+          sub_sport: bouldering
+        athlete_notes: >-
+          Light 60 min technique bouldering (V2-V3) plus mobility; kept forearm
+          load low for recovery week.
+      - sport: cycling
+        activity_date: "@day-3"
+        started_at: "@day-3T08:00"
+        duration_seconds: 3600
+        distance_meters: 24000
+        avg_hr_bpm: 126
+        tss: 44
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Easy recovery spin commute AM and PM.
+      - sport: cycling
+        activity_date: "@day-2"
+        started_at: "@day-2T09:30"
+        duration_seconds: 4800
+        distance_meters: 32000
+        avg_hr_bpm: 131
+        tss: 60
+        rpe: 4
+        source: fit_upload
+        athlete_notes: >-
+          Easy Z2 endurance ride; skipped heavy lead climbing and Sunday soccer
+          to absorb Block 2.
+
   - table: recovery_logs
     rows:
       - log_date: "@day-14"
@@ -85,59 +221,149 @@ tables:
         subjective_energy: 5
         source: garmin_api
       - log_date: "@day-10"
-        hrv_ms: 80
+        hrv_ms: 78
         resting_hr_bpm: 48
-        sleep_score: 88
-        sleep_duration_hours: 8.0
+        sleep_score: 86
+        sleep_duration_hours: 7.9
         subjective_energy: 4
         source: garmin_api
-      - log_date: "@day-7"
+      - log_date: "@day-9"
+        hrv_ms: 82
+        resting_hr_bpm: 47
+        sleep_score: 89
+        sleep_duration_hours: 8.1
+        subjective_energy: 5
+        source: garmin_api
+      - log_date: "@day-8"
+        hrv_ms: 76
+        resting_hr_bpm: 49
+        sleep_score: 84
+        sleep_duration_hours: 7.7
+        subjective_energy: 4
+        source: garmin_api
+      - log_date: "@day-5"
+        hrv_ms: 80
+        resting_hr_bpm: 47
+        sleep_score: 88
+        sleep_duration_hours: 8.0
+        subjective_energy: 5
+        source: garmin_api
+      - log_date: "@day-3"
+        hrv_ms: 81
+        resting_hr_bpm: 47
+        sleep_score: 89
+        sleep_duration_hours: 8.1
+        subjective_energy: 5
+        source: garmin_api
+      - log_date: "@day-2"
         hrv_ms: 83
         resting_hr_bpm: 47
         sleep_score: 90
         sleep_duration_hours: 8.2
         subjective_energy: 5
         source: garmin_api
-      - log_date: "@day-5"
-        hrv_ms: 77
-        resting_hr_bpm: 48
-        sleep_score: 85
-        sleep_duration_hours: 7.8
-        subjective_energy: 4
+      - log_date: "@day-1"
+        hrv_ms: 84
+        resting_hr_bpm: 46
+        sleep_score: 91
+        sleep_duration_hours: 8.2
+        subjective_energy: 5
         source: garmin_api
 
+  # Computed via backend.engine.training_load.recompute_load_series from
+  # initial_ctl=52.3235, initial_atl=57.3733 across Block 2 Weeks 3-4 (@day-14..@day-1).
   - table: daily_load_snapshots
     rows:
       - snapshot_date: "@day-14"
-        daily_tss: 74
-        ctl: 48.2
-        atl: 53.0
-        tsb: -4.8
+        daily_tss: 0
+        ctl: 51.1
+        atl: 49.2
+        tsb: 1.9
+      - snapshot_date: "@day-13"
+        daily_tss: 58
+        ctl: 51.2
+        atl: 50.4
+        tsb: 0.8
+      - snapshot_date: "@day-12"
+        daily_tss: 64
+        ctl: 51.5
+        atl: 52.4
+        tsb: -0.8
+      - snapshot_date: "@day-11"
+        daily_tss: 62
+        ctl: 51.8
+        atl: 53.8
+        tsb: -2.0
+      - snapshot_date: "@day-10"
+        daily_tss: 52
+        ctl: 51.8
+        atl: 53.5
+        tsb: -1.7
+      - snapshot_date: "@day-9"
+        daily_tss: 66
+        ctl: 52.1
+        atl: 55.3
+        tsb: -3.1
+      - snapshot_date: "@day-8"
+        daily_tss: 92
+        ctl: 53.1
+        atl: 60.5
+        tsb: -7.4
       - snapshot_date: "@day-7"
-        daily_tss: 80
-        ctl: 50.6
-        atl: 54.4
-        tsb: -3.8
+        daily_tss: 0
+        ctl: 51.8
+        atl: 51.9
+        tsb: -0.1
+      - snapshot_date: "@day-6"
+        daily_tss: 48
+        ctl: 51.7
+        atl: 51.3
+        tsb: 0.4
+      - snapshot_date: "@day-5"
+        daily_tss: 50
+        ctl: 51.7
+        atl: 51.1
+        tsb: 0.6
+      - snapshot_date: "@day-4"
+        daily_tss: 44
+        ctl: 51.5
+        atl: 50.1
+        tsb: 1.4
+      - snapshot_date: "@day-3"
+        daily_tss: 44
+        ctl: 51.3
+        atl: 49.2
+        tsb: 2.1
+      - snapshot_date: "@day-2"
+        daily_tss: 60
+        ctl: 51.5
+        atl: 50.8
+        tsb: 0.8
+      - snapshot_date: "@day-1"
+        daily_tss: 0
+        ctl: 50.3
+        atl: 43.5
+        tsb: 6.8
 
 chat_history:
   - role: user
     text: >-
       Just wrapped week 3 of my second 3:1 block. Felt strong the whole way
-      through — HRV stayed around 78-83 ms and sleep averaged almost 8 hours.
-    at: "@day-7T18:00"
+      through — HRV stayed around 76-82 ms and sleep averaged almost 8 hours.
+    at: "@day-8T18:00"
   - role: assistant
     text: >-
-      Strong execution on Block 2 — absorbing ~390 weekly TSS with HRV steady in
+      Strong execution on Block 2 — absorbing ~394 weekly TSS with HRV steady in
       the high 70s to low 80s and RHR under 50 bpm shows solid recovery headroom.
       Take your planned down week smoothly and we can review how to shape the
       next block once you finish it.
-    at: "@day-7T18:01"
+    at: "@day-8T18:01"
 
 coaching_memory:
   - category: outcome
     statement: >-
       Completed two consecutive 3:1 multi-sport blocks (~360 and ~390 weekly
-      TSS) comfortably with stable HRV (76-83 ms), RHR 47-49 bpm, and high
-      subjective energy through week 3 of both blocks.
+      TSS) comfortably with stable HRV (76-84 ms), RHR 46-49 bpm, and high
+      subjective energy through week 3 and recovery week 4 of both blocks.
     confidence: 0.95
     effectiveFrom: "@day-56"

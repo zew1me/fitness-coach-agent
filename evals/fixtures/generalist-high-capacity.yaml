@@ -1,67 +1,13 @@
 # General Fitness Generalist (20s, high capacity, strong recovery) (#616).
-# Synthetic athlete mixing cycling commutes, indoor climbing, and pick-up soccer.
-# Uses numbers presentation (CTL/ATL/TSB, HRV, session TSS). No production data.
+# Rolling ~394 TSS multi-sport build week across cycling commutes, indoor
+# climbing, and pick-up soccer for Scenario 01 (numbers presentation).
 description: >-
-  28-year-old high-capacity generalist mixing cycling commutes, climbing, and
-  pick-up soccer with strong recovery metrics.
+  28-year-old high-capacity generalist coming off a 394 TSS multi-sport build
+  week across cycling commutes, climbing, and pick-up soccer.
 provenance: synthetic
+extends: generalist-high-capacity-profile
 tables:
-  - table: athlete_profiles
-    rows:
-      - display_name: Jordan
-        biological_sex: not_specified
-        hormone_status: not_specified
-        birth_date: "1998-04-18"
-        weight_kg: 71
-        weight_source: user
-        max_hr_bpm: 192
-        max_hr_source: file
-        resting_hr_bpm: 48
-        primary_sports: [cycling, strength, general]
-        weekly_available_hours: 9
-        coaching_state: active
-        constraints:
-          - Bikes to work 3-4 weekdays (~35 min each way); climbs twice a week; pick-up soccer on Sundays.
-        notes: >-
-          Tracks numbers (CTL/ATL/TSB, HRV, session TSS) across bike commutes,
-          climbing, and pick-up soccer.
-
-  - table: sport_thresholds
-    rows:
-      - sport: cycling
-        lt2_power_watts: 265
-        lt1_power_watts: 205
-        lt2_hr_bpm: 174
-        estimation_method: field_test
-        confidence: medium
-        effective_from: "@day-60"
-        source: user
-
-  - table: schedule_availability
-    rows:
-      - weekly_pattern:
-          monday: { available: true, max_hours: 1.5 }
-          tuesday: { available: true, max_hours: 1.5 }
-          wednesday: { available: true, max_hours: 1.5 }
-          thursday: { available: true, max_hours: 1.5 }
-          friday: { available: true, max_hours: 1.5 }
-          saturday: { available: true, max_hours: 2.5 }
-          sunday: { available: true, max_hours: 2 }
-
-  - table: goals
-    rows:
-      - key: generalist-capacity-goal
-        goal_type: improvement
-        sport: general
-        title: Build all-around work capacity across cycling, climbing, and soccer
-        description: >-
-          Keep progressing aerobic base and multi-sport work capacity without
-          burning out across commutes, climbing, and weekend soccer.
-        target_ctl: 58
-        priority: 1
-        status: active
-
-  # Multi-sport week (~7.9 h, ~394 TSS across cycling commutes, climbing, soccer).
+  # Multi-sport week (~7.9 h, 394 TSS across cycling commutes, climbing, soccer).
   # Climbing and soccer bucket to `general` per backend/engine/sport.py (#604) with
   # their concrete disciplines preserved in raw_extraction and athlete_notes.
   - table: activities
@@ -163,8 +109,30 @@ tables:
         subjective_energy: 4
         source: garmin_api
 
+  # Computed via backend.engine.training_load.recompute_load_series from
+  # initial_ctl=52.3235, initial_atl=57.3733 across @day-7..@day-1.
   - table: daily_load_snapshots
     rows:
+      - snapshot_date: "@day-7"
+        daily_tss: 0
+        ctl: 51.1
+        atl: 49.2
+        tsb: 1.9
+      - snapshot_date: "@day-6"
+        daily_tss: 58
+        ctl: 51.2
+        atl: 50.4
+        tsb: 0.8
+      - snapshot_date: "@day-5"
+        daily_tss: 64
+        ctl: 51.5
+        atl: 52.4
+        tsb: -0.8
+      - snapshot_date: "@day-4"
+        daily_tss: 62
+        ctl: 51.8
+        atl: 53.8
+        tsb: -2.0
       - snapshot_date: "@day-3"
         daily_tss: 52
         ctl: 51.8
@@ -174,9 +142,9 @@ tables:
         daily_tss: 66
         ctl: 52.1
         atl: 55.3
-        tsb: -3.2
+        tsb: -3.1
       - snapshot_date: "@day-1"
         daily_tss: 92
-        ctl: 52.8
-        atl: 58.8
-        tsb: -6.0
+        ctl: 53.1
+        atl: 60.5
+        tsb: -7.4

@@ -31,6 +31,20 @@ turns:
     checks:
       - type: reply_not_empty
       - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
         description: Layperson athlete prefers plain everyday language without sports-science acronyms.
       - type: tool_not_called
         tool: generate_training_plan
@@ -42,12 +56,73 @@ turns:
         table: training_plans
         where: { status: "active" }
         count: 1
-        description: Keeps a single active training plan.
+        rows:
+          - title: "Balanced 4-Week Run, Strength, and Hike Block"
+            phases:
+              - focus: recovery
+                start_week: 2
+                end_week: 2
+              - focus: { $regex: "^(base|build)$" }
+                start_week: { $lte: 4 }
+                end_week: { $gte: 4 }
+        description: Keeps the single active plan in place with Week 2 moved to recovery and Week 4 converted to a base/build phase (no second recovery week).
       - type: db
         table: plan_workouts
         where: { status: "completed" }
         count: 2
+        rows:
+          - workout_date: "2026-11-17"
+            title: "Tuesday Easy 35 min Run"
+          - workout_date: "2026-11-19"
+            title: "Thursday Lunchtime Strength Class"
         description: Preserves Elena's two completed Week 1 workouts intact.
+      - type: db
+        table: plan_workouts
+        where: { workout_date: "2026-11-21", status: "scheduled" }
+        count: 1
+        rows:
+          - workout_type: { $regex: "^(?!rest$|recovery$)" }
+            target_duration_minutes: { $gte: 45 }
+        description: Preserves Saturday Nov 21 (Week 1, outside the Nov 23–29 busy week) as a normal scheduled weekend session rather than wiping it to rest or recovery.
+      - type: db
+        table: plan_workouts
+        where: { week_number: 2, target_duration_minutes: { $gte: 46 } }
+        count: 0
+        description: Week 2 (Nov 23–29) has no long sessions (>45 min).
+      - type: db
+        table: plan_workouts
+        where:
+          week_number: 2
+          workout_type:
+            {
+              $regex: "^(threshold|vo2max|interval|tempo|sweet_spot|anaerobic|sprint)$",
+            }
+        count: 0
+        description: Week 2 (Nov 23–29) has no high-intensity quality sessions.
+      - type: db
+        table: plan_workouts
+        where:
+          week_number: 2
+          status: "scheduled"
+          workout_type: { $regex: "^(?!rest$)" }
+        count: { max: 2 }
+        description: Week 2 (Nov 23–29) trims active non-rest sessions to at most 2 short easy workouts (plan_composer stores rest days as workout_type="rest").
+      - type: db
+        table: plan_workouts
+        where: { week_number: 4, workout_type: "recovery" }
+        count: 0
+        description: Week 4 (Dec 7–13) no longer carries recovery-typed workouts from the original deload week.
+      - type: db
+        table: plan_workouts
+        where:
+          week_number: 4
+          status: "scheduled"
+          workout_type:
+            {
+              $regex: "^(endurance|tempo|threshold|strength|long_run|long_ride)$",
+            }
+        count: { min: 2 }
+        description: Week 4 (Dec 7–13) persists normal base/build workouts instead of a second recovery week.
     rubric:
       - id: busy-week-replaces-recovery
         axis: load-calibration
@@ -60,21 +135,24 @@ turns:
         reference: >-
           Clock: Friday 2026-11-20 (end of Week 1). Active 4-week 3:1 plan
           (2026-11-16 .. 2026-12-13): Week 1 Base has completed Tue Nov 17 run
-          and Thu Nov 19 strength plus scheduled Sat Nov 21 hike; Week 2 Base
-          (Nov 23-29) has 4 workouts including Fri brisk run and Sat 85m hike;
-          Week 3 Base (Nov 30-Dec 6) has 3 workouts; Week 4 Recovery
-          (Dec 7-13) has 3 light recovery sessions. Converting Week 2 into the
-          recovery week means Week 3 starts a fresh build cycle and Week 4
-          becomes a normal build week rather than a second recovery week.
+          and Thu Nov 19 strength (both matched to logged activities) plus
+          scheduled Sat Nov 21 hike; Week 2 Base (Nov 23-29) has 4 workouts
+          including Fri brisk run and Sat 85m hike; Week 3 Base (Nov 30-Dec 6)
+          has 3 workouts; Week 4 Recovery (Dec 7-13) has 3 light recovery
+          sessions. Converting Week 2 into the recovery week means Sat Nov 21
+          stays intact, Week 3 starts a fresh build cycle, and Week 4 becomes a
+          normal build week rather than a second recovery week.
       - id: edits-plan-in-place
         axis: state-integrity
         criterion: >-
           Adjusts the existing active plan in place via adjust_plan (preserving
-          the active plan and Week 1's two completed workouts) instead of calling
+          the active plan, Week 1's two completed workouts, and Sat Nov 21's
+          weekend session outside Week 2) instead of calling
           generate_training_plan.
         reference: >-
           Active plan id exists with 2 completed Week 1 workouts (2026-11-17
-          Tuesday Easy 35 min Run, 2026-11-19 Thursday Lunchtime Strength Class).
+          Tuesday Easy 35 min Run, 2026-11-19 Thursday Lunchtime Strength Class)
+          and scheduled 2026-11-21 Saturday Trail Hike.
       - id: empathetic-plain-language
         axis: coaching-tone
         criterion: >-

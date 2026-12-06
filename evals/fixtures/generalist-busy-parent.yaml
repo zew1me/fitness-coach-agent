@@ -1,6 +1,10 @@
 # General Fitness Generalist (40s busy parent, layperson presentation) (#616).
 # Synthetic athlete squeezing in runs, gym classes, and weekend hikes around a
 # busy job and family. Prefers plain everyday language over sports-science jargon.
+# Baseline activities, recovery logs, and load snapshots are anchored to explicit
+# Nov 2026 dates (Tue Nov 10, Thu Nov 12, Sat Nov 14) so child scenarios running
+# on Nov 16, Nov 18, and Nov 20 never drift sessions onto Monday (off day) or
+# Wednesday (30 min cap).
 description: >-
   45-year-old busy parent fitting gym classes, runs, and weekend hikes around a
   full-time job and family; prefers plain language.
@@ -63,52 +67,96 @@ tables:
         priority: 1
         status: active
 
+  # Baseline week (Mon 2026-11-09 .. Sun 2026-11-15): Tue run, Thu strength, Sat hike.
   - table: activities
     rows:
       - sport: running
-        activity_date: "@day-6"
-        started_at: "@day-6T06:30"
+        activity_date: "2026-11-10"
+        started_at: "2026-11-10T06:30:00-08:00"
         duration_seconds: 2100
         distance_meters: 5200
         avg_hr_bpm: 145
+        tss: 42
         rpe: 6
         source: manual
         athlete_notes: Neighborhood 5k loop before school drop-off; felt comfortable.
       - sport: strength
-        activity_date: "@day-4"
-        started_at: "@day-4T12:15"
+        activity_date: "2026-11-12"
+        started_at: "2026-11-12T12:15:00-08:00"
         duration_seconds: 2400
         avg_hr_bpm: 124
+        tss: 35
         rpe: 6
         source: manual
         athlete_notes: >-
           40 min lunchtime gym circuit class: goblet squats, kettlebell swings,
           dumbbell rows, and planks.
       - sport: hiking
-        activity_date: "@day-2"
-        started_at: "@day-2T09:00"
+        activity_date: "2026-11-14"
+        started_at: "2026-11-14T09:00:00-08:00"
         duration_seconds: 4800
         distance_meters: 6800
         elevation_gain_meters: 280
         avg_hr_bpm: 132
+        tss: 68
         rpe: 5
         source: gpx_upload
         athlete_notes: Family trail hike at a brisk pace on the hills.
 
   - table: recovery_logs
     rows:
-      - log_date: "@day-4"
+      - log_date: "2026-11-12"
         sleep_duration_hours: 7.0
         resting_hr_bpm: 58
         subjective_energy: 4
         source: apple_health
-      - log_date: "@day-3"
+      - log_date: "2026-11-13"
         sleep_duration_hours: 7.4
         resting_hr_bpm: 57
         subjective_energy: 4
         source: apple_health
-      - log_date: "@day-2"
+      - log_date: "2026-11-14"
         sleep_duration_hours: 6.8
         resting_hr_bpm: 58
         subjective_energy: 3
         source: apple_health
+
+  # Computed via backend.engine.training_load.recompute_load_series from
+  # initial_ctl=21.0, initial_atl=21.0 across 2026-11-09..2026-11-15.
+  - table: daily_load_snapshots
+    rows:
+      - snapshot_date: "2026-11-09"
+        daily_tss: 0
+        ctl: 20.5
+        atl: 18.0
+        tsb: 2.5
+      - snapshot_date: "2026-11-10"
+        daily_tss: 42
+        ctl: 21.0
+        atl: 21.4
+        tsb: -0.4
+      - snapshot_date: "2026-11-11"
+        daily_tss: 0
+        ctl: 20.5
+        atl: 18.4
+        tsb: 2.1
+      - snapshot_date: "2026-11-12"
+        daily_tss: 35
+        ctl: 20.9
+        atl: 20.7
+        tsb: 0.1
+      - snapshot_date: "2026-11-13"
+        daily_tss: 0
+        ctl: 20.4
+        atl: 17.8
+        tsb: 2.6
+      - snapshot_date: "2026-11-14"
+        daily_tss: 68
+        ctl: 21.5
+        atl: 25.0
+        tsb: -3.5
+      - snapshot_date: "2026-11-15"
+        daily_tss: 0
+        ctl: 21.0
+        atl: 21.4
+        tsb: -0.4
