@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { scrubPrivateFixtureCredentials } from "../../evals/harness/env";
 import { runCli, type CliDeps } from "../../evals/private/commands";
 import {
+  loadPrivateEnv,
   parsePrivateEnv,
   resolveCredentials,
 } from "../../evals/private/credentials";
@@ -433,6 +434,15 @@ describe("credentials", () => {
     );
   });
 
+  it("treats a missing credentials file as absent but an unreadable one as an error", async () => {
+    const shell = { EVAL_PRIVATE_PREFIX: "v1/" };
+    expect(await loadPrivateEnv(path.join(root, "absent.env"), shell)).toEqual(
+      shell,
+    );
+    // A directory where the file should be fails with EISDIR, not ENOENT.
+    await expect(loadPrivateEnv(root, shell)).rejects.toThrow(/cannot read/);
+  });
+
   it("reads only the allowlisted keys from an env file", () => {
     expect(
       parsePrivateEnv(
@@ -511,6 +521,13 @@ describe("cli", () => {
     const second = harness(credentialsEnv, buckets);
     expect(await runCli(["pull"], second.deps)).toBe(1);
     expect(second.err.join("\n")).toMatch(/network down/);
+  });
+
+  it("fails, not skips, when the credentials file exists but cannot be read", async () => {
+    const { deps, err, out } = harness({ PRIVATE_FIXTURES_ENV_FILE: root });
+    expect(await runCli(["pull"], deps)).toBe(1);
+    expect(err.join("\n")).toMatch(/cannot read/);
+    expect(out.join("\n")).not.toMatch(/skipped/);
   });
 
   it("fails, not skips, when credentials are present but the prefix is not", async () => {

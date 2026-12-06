@@ -36,7 +36,6 @@ export function scrubPrivateFixtureCredentials(
     PRIVATE_FIXTURES_KEY.test(name),
   );
   for (const name of names) {
-     
     delete env[name];
   }
   return names;

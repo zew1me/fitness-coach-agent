@@ -100,8 +100,15 @@ export async function loadPrivateEnv(
   let text = "";
   try {
     text = await readFile(file, "utf8");
-  } catch {
+  } catch (error) {
     // A missing file is normal: CI and forks pass nothing, contributors may have none.
+    // Anything else (permissions, a directory, I/O) means credentials may exist but cannot
+    // be read; treating that as "no credentials" would make `pull` skip and exit 0.
+    if ((error as { code?: string }).code !== "ENOENT") {
+      throw new PrivateStoreError(
+        `cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
   return { ...parsePrivateEnv(text), ...shell };
 }
