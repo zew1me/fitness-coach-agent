@@ -5,6 +5,7 @@ import {
   readFile,
   rm,
   symlink,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import os, { tmpdir } from "node:os";
@@ -666,6 +667,27 @@ describe("cli", () => {
       expect(await runCli(["pull", "--force", "--dir", dir], deps)).toBe(2);
       expect(err.join("\n")).toMatch(/--dir must be/);
       expect(created).toEqual([]);
+    }
+  });
+
+  it("refuses a --dir that reaches the repository through a symlink", async () => {
+    await mkdir(path.join(root, "src"));
+    const link = path.join(os.tmpdir(), `eval-link-${path.basename(root)}`);
+    await symlink(root, link);
+    try {
+      for (const dir of [
+        link,
+        path.join(link, "src"),
+        path.join(link, "new"),
+      ]) {
+        const { deps, err, created } = harness(credentialsEnv);
+        expect(await runCli(["pull", "--force", "--dir", dir], deps)).toBe(2);
+        expect(err.join("\n")).toMatch(/--dir must be/);
+        expect(created).toEqual([]);
+      }
+      expect(await readdir(path.join(root, "src"))).toEqual([]);
+    } finally {
+      await unlink(link);
     }
   });
 

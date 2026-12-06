@@ -5,6 +5,7 @@
  * contributors never have them, so that is a skip, not an error); 1 when anything fails,
  * including a `pull` that has credentials but cannot complete; 2 for a usage error.
  */
+import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -156,28 +157,58 @@ function isWithin(parent: string, child: string): boolean {
 }
 
 /**
+ * Resolves symlinks in the longest existing prefix of `target`, so a destination that does
+ * not exist yet is still judged by where its existing ancestors really are.
+ */
+async function resolveExisting(target: string): Promise<string> {
+  const pending: string[] = [];
+  let current = path.resolve(target);
+  for (;;) {
+    try {
+      // The caller validates the resolved result against the allowed locations.
+      // react-doctor-disable-next-line react-doctor/path-traversal-risk
+      const real = await realpath(current);
+      return path.join(real, ...pending.reverse());
+    } catch (error) {
+      const parent = path.dirname(current);
+      if (
+        (error as { code?: string }).code !== "ENOENT" ||
+        parent === current
+      ) {
+        throw error;
+      }
+      pending.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
  * `pull` deletes its destination before swapping the download in, so `--dir` is limited
  * to places that are safe to delete: `.evals-private/` itself, or somewhere under the
  * system temp directory (for checking a pull in isolation). It must never be the
  * repository, anything inside it (such as `.git`), an ancestor of it, a home directory,
- * or the filesystem root.
+ * or the filesystem root. Every path is compared after resolving symlinks, so a link under
+ * the temp directory that points into the repository cannot get past the check.
  */
-function resolvePullDestination(
+async function resolvePullDestination(
   repoRoot: string,
   requested: string | undefined,
-): string {
+): Promise<string> {
   const defaultDir = path.resolve(repoRoot, ".evals-private");
   if (requested === undefined) return defaultDir;
   // The destination is validated against the allowed locations just below.
   // react-doctor-disable-next-line react-doctor/path-traversal-risk
   const destination = path.resolve(repoRoot, requested);
   if (destination === defaultDir) return destination;
-  const root = path.resolve(repoRoot);
+  const [root, temp, real] = await Promise.all([
+    resolveExisting(repoRoot),
+    resolveExisting(tmpdir()),
+    resolveExisting(destination),
+  ]);
   const touchesRepo =
-    destination === root ||
-    isWithin(root, destination) ||
-    isWithin(destination, root);
-  if (touchesRepo || !isWithin(path.resolve(tmpdir()), destination)) {
+    real === root || isWithin(root, real) || isWithin(real, root);
+  if (touchesRepo || !isWithin(temp, real)) {
     throw new UsageError(
       `--dir must be ${defaultDir} or a folder under ${tmpdir()} that does not contain or sit inside the repository, not ${destination}`,
     );
@@ -195,7 +226,7 @@ async function pull({ deps, env, parsed }: Context): Promise<number> {
     return 0;
   }
   const prefix = prefixFor({ deps, env, parsed });
-  const destDir = resolvePullDestination(deps.repoRoot, parsed.dir);
+  const destDir = await resolvePullDestination(deps.repoRoot, parsed.dir);
   const result = await pullStore({
     destDir,
     force: parsed.force,
