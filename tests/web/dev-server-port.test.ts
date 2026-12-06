@@ -2,11 +2,16 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+// Internal Next.js module (no public export): imported only here, as the
+// source of truth the mirrored NEXT_RESERVED_PORTS copy is checked against.
+import { KNOWN_RESERVED_PORTS } from "next/dist/lib/helpers/get-reserved-port";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
   DEFAULT_DEV_SERVER_PORT,
+  NEXT_RESERVED_PORTS,
   resolveDevServer,
+  worktreePortFromHash,
 } from "../ui/helpers/dev-server-port";
 
 const linked = (): boolean => true;
@@ -111,6 +116,45 @@ describe("resolveDevServer", () => {
       ).toThrow(/PLAYWRIGHT_PORT/);
     },
   );
+});
+
+describe("Next.js reserved ports", () => {
+  it("mirrors the installed Next.js reserved-port list exactly", () => {
+    // Fails after a Next.js upgrade that changes the list: update
+    // NEXT_RESERVED_PORTS (and its version comment) to match.
+    const installed = Object.keys(KNOWN_RESERVED_PORTS)
+      .map(Number)
+      .sort((a, b) => a - b);
+    expect([...NEXT_RESERVED_PORTS].sort((a, b) => a - b)).toEqual(installed);
+  });
+
+  it("moves a hash landing on a reserved port (3659, apple-sasl) to the next free one", () => {
+    // 3100 + 559 = 3659, the port a worktree named fitness-coach-agent-215 hit.
+    expect(NEXT_RESERVED_PORTS.has(3659)).toBe(true);
+    expect(worktreePortFromHash(559)).toBe(3660);
+    expect(worktreePortFromHash(559 + 900 * 7)).toBe(3660);
+  });
+
+  it("leaves non-reserved ports untouched", () => {
+    expect(worktreePortFromHash(0)).toBe(3100);
+    expect(worktreePortFromHash(558)).toBe(3658);
+    expect(worktreePortFromHash(899)).toBe(3999);
+    expect(worktreePortFromHash(900)).toBe(3100);
+  });
+
+  it("never yields a reserved port for any hash in the range", () => {
+    for (let hash = 0; hash < 900; hash += 1) {
+      const port = worktreePortFromHash(hash);
+      expect(NEXT_RESERVED_PORTS.has(port)).toBe(false);
+      expect(worktreePortFromHash(hash)).toBe(port);
+    }
+  });
+
+  it("rejects a reserved PLAYWRIGHT_PORT with a clear message", () => {
+    expect(() =>
+      resolveDevServer({ override: "3659", rootDir: "/repo" }),
+    ).toThrow(/PLAYWRIGHT_PORT 3659 is reserved by Next\.js/);
+  });
 });
 
 describe("resolveDevServer linked-worktree detection", () => {
