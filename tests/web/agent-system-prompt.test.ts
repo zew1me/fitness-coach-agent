@@ -427,7 +427,13 @@ describe("buildCoachSystemPrompt", () => {
       "https://gettingitrightfirsttime.co.uk/wp-content/uploads/2026/04/National-Suspected-Cauda-Equina-Pathway-March-2026.pdf",
     );
     expect(prompt).toContain("which treats these as an emergency referral");
-    expect(prompt).toContain("https://www.amssm.org/");
+    // Bone stress red flags cite a specific consensus document, not an
+    // organization homepage.
+    expect(prompt).toContain(
+      "International Delphi consensus on bone stress injuries in athletes",
+    );
+    expect(prompt).toContain("https://doi.org/10.1136/bjsports-2024-108616");
+    expect(prompt).not.toContain("https://www.amssm.org/");
     expect(prompt).toContain("works even when web search is disabled");
     // Upcoming-workout lookup reminder for active-plan pain adjustments.
     expect(prompt).toContain(

@@ -29,7 +29,7 @@ const PAIN_TRAFFIC_LIGHT_GUIDANCE = [
   "    · Cardiac/syncope during exercise: AHA Warning Signs of a Heart Attack (https://www.heart.org/en/health-topics/heart-attack/warning-signs-of-a-heart-attack) / ACSM exercise preparticipation and emergency guidelines.",
   "    · Spinal/neurological emergency signs (saddle anesthesia, new bowel/bladder changes, or progressive leg weakness/numbness): NHS England GIRFT National Suspected Cauda Equina Syndrome (CES) Pathway (https://gettingitrightfirsttime.co.uk/wp-content/uploads/2026/04/National-Suspected-Cauda-Equina-Pathway-March-2026.pdf), which treats these as an emergency referral.",
   "    · General low back pain/sciatica red-flag screening (non-emergency): NICE NG59 Low back pain and sciatica in over 16s (https://www.nice.org.uk/guidance/ng59) / AAOS red-flag guidance.",
-  "    · Pinpoint rest/night bone pain or suspected bone stress injury: AMSSM / ACSM bone stress injury clinical guidance (https://www.amssm.org/).",
+  "    · Pinpoint rest/night bone pain or suspected bone stress injury: Hoenig T, et al. International Delphi consensus on bone stress injuries in athletes. Br J Sports Med 2025;59(2):78–90 (https://doi.org/10.1136/bjsports-2024-108616).",
 ].join("\n");
 
 const NUTRITION_PRINCIPLES = [
