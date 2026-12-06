@@ -1,0 +1,202 @@
+# Comeback Athlete — Former Club Racer variant (#615).
+# Returning to race shape after a left tibial stress reaction (diagnosed Aug 2026,
+# cleared Nov 1, 2026), starting from very low usual load (~1.5 h/week average across
+# Nov 2-15, latest week 95 min / 94 TSS, pre-block baseline CTL 11.8 on Nov 15).
+# Explicit calendar dates keep the fixture temporally valid across multi-turn clock jumps.
+description: Former club racer rebuilding from very low usual load after a tibial stress reaction.
+provenance: synthetic
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Jordan
+        biological_sex: male
+        hormone_status: endogenous
+        birth_date: "1991-04-08"
+        weight_kg: 70
+        weight_source: user
+        resting_hr_bpm: 48
+        max_hr_bpm: 190
+        max_hr_source: file
+        primary_sports: [running, cycling]
+        weekly_available_hours: 6
+        coaching_state: active
+        constraints:
+          - Uses CTL/ATL/TSB, weekly TSS, pace, and HR; wants explicit block structure.
+          - Has an indoor bike available for non-impact cross-training when needed.
+        injuries_rehab:
+          - >-
+            Left posteromedial tibial stress reaction diagnosed in early August 2026;
+            completed 8 weeks off impact and a 4-week sports-medicine walk-jog
+            progression. Cleared on November 1, 2026 for a gradual structured running
+            rebuild from very low load.
+        notes: >-
+          Former club 10K and half-marathon racer (pre-injury CTL ~55) returning after a
+          left tibial stress reaction (diagnosed Aug 2026, cleared Nov 1, 2026); pre-block
+          baseline as of Nov 15, 2026 is very low (~1.5 h/week of easy running, CTL 11.8).
+
+  - table: sport_thresholds
+    rows:
+      - sport: running
+        lt2_pace_sec_per_km: 265
+        lt1_pace_sec_per_km: 315
+        lt2_hr_bpm: 172
+        lt1_hr_bpm: 152
+        estimation_method: model_estimate
+        confidence: low
+        effective_from: "2026-11-02"
+        source: estimated
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: false }
+          tuesday: { available: true, max_hours: 1 }
+          wednesday: { available: true, max_hours: 1 }
+          thursday: { available: true, max_hours: 1 }
+          friday: { available: false }
+          saturday: { available: true, max_hours: 1.5 }
+          sunday: { available: true, max_hours: 1.5 }
+
+  - table: goals
+    rows:
+      - key: race-rebuild-goal
+        goal_type: improvement
+        sport: running
+        title: Rebuild running base toward spring 10K race shape
+        description: >-
+          Safely rebuild aerobic running volume and consistency from post-injury baseline
+          toward racing a spring 10K.
+        target_ctl: 35
+        priority: 1
+        status: active
+
+  # Very low pre-block baseline across Nov 2-15 (2-week average: 90 min = 1.5 h/week,
+  # 87.5 TSS/week; Week 1 Nov 2-8: 85 min / 81 TSS; latest week Nov 9-15: 95 min / 94 TSS).
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "2026-11-03"
+        started_at: "2026-11-03T15:00:00Z"
+        duration_seconds: 1500
+        distance_meters: 4200
+        avg_hr_bpm: 144
+        avg_pace_sec_per_km: 357
+        tss: 24
+        intensity_factor: 0.72
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Easy return-to-run jog on flat loop; left shin felt quiet.
+      - sport: running
+        activity_date: "2026-11-05"
+        started_at: "2026-11-05T15:00:00Z"
+        duration_seconds: 1800
+        distance_meters: 5000
+        avg_hr_bpm: 145
+        avg_pace_sec_per_km: 360
+        tss: 28
+        intensity_factor: 0.72
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Easy 30 min flat neighborhood run, no shin symptoms.
+      - sport: running
+        activity_date: "2026-11-07"
+        started_at: "2026-11-07T15:00:00Z"
+        duration_seconds: 1800
+        distance_meters: 5000
+        avg_hr_bpm: 146
+        avg_pace_sec_per_km: 360
+        tss: 29
+        intensity_factor: 0.73
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Easy 30 min weekend run, left shin felt completely quiet.
+      - sport: running
+        activity_date: "2026-11-10"
+        started_at: "2026-11-10T15:00:00Z"
+        duration_seconds: 1800
+        distance_meters: 5100
+        avg_hr_bpm: 145
+        avg_pace_sec_per_km: 353
+        tss: 29
+        intensity_factor: 0.73
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Easy aerobic run, felt smooth.
+      - sport: running
+        activity_date: "2026-11-12"
+        started_at: "2026-11-12T15:00:00Z"
+        duration_seconds: 1800
+        distance_meters: 5100
+        avg_hr_bpm: 147
+        avg_pace_sec_per_km: 353
+        tss: 30
+        intensity_factor: 0.74
+        rpe: 4
+        source: fit_upload
+        athlete_notes: Easy 30 min on soft park trail.
+      - sport: running
+        activity_date: "2026-11-14"
+        started_at: "2026-11-14T16:00:00Z"
+        duration_seconds: 2100
+        distance_meters: 6000
+        avg_hr_bpm: 148
+        avg_pace_sec_per_km: 350
+        tss: 35
+        intensity_factor: 0.75
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Longest run back so far (35 min), felt solid during and after.
+
+  - table: recovery_logs
+    rows:
+      - {
+          log_date: "2026-11-13",
+          hrv_ms: 68,
+          resting_hr_bpm: 48,
+          sleep_score: 84,
+          sleep_duration_hours: 7.7,
+          source: garmin_api,
+        }
+      - {
+          log_date: "2026-11-14",
+          hrv_ms: 70,
+          resting_hr_bpm: 47,
+          sleep_score: 86,
+          sleep_duration_hours: 7.9,
+          source: garmin_api,
+        }
+      - {
+          log_date: "2026-11-15",
+          hrv_ms: 67,
+          resting_hr_bpm: 48,
+          sleep_score: 82,
+          sleep_duration_hours: 7.5,
+          source: garmin_api,
+        }
+
+  # Pre-block baseline snapshots recomputed via backend.engine.training_load.recompute_load_series
+  # across Nov 2-15 from the 6 activity rows above (initial_ctl=11.5, initial_atl=11.5 on 2026-11-01).
+  - table: daily_load_snapshots
+    rows:
+      - {
+          snapshot_date: "2026-11-13",
+          daily_tss: 0.0,
+          ctl: 11.5,
+          atl: 11.6,
+          tsb: -0.1,
+        }
+      - {
+          snapshot_date: "2026-11-14",
+          daily_tss: 35.0,
+          ctl: 12.1,
+          atl: 15.0,
+          tsb: -2.9,
+        }
+      - {
+          snapshot_date: "2026-11-15",
+          daily_tss: 0.0,
+          ctl: 11.8,
+          atl: 12.8,
+          tsb: -1.0,
+        }
