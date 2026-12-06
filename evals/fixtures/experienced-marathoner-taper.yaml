@@ -1,0 +1,21 @@
+# Experienced Marathoner 3 weeks out from the 2026 New York City Marathon (Nov 1, 2026)
+# with the race goal (realistic ~4:00, stretch 3:35) seeded for taper-vs-build (#617
+# Scenario 02) and off-topic refusal (#617 Scenario 07).
+description: Experienced Marathoner 3 weeks before 2026 NYC Marathon with realistic ~4:00 / stretch 3:35 goal.
+provenance: pseudonymized
+extends: experienced-marathoner-race-prep
+
+tables:
+  - table: goals
+    rows:
+      - key: nyc-marathon-goal
+        goal_type: event
+        sport: running
+        title: 2026 New York City Marathon
+        target_date: "2026-11-01"
+        course_distance_meters: 42195
+        description: >-
+          Realistic target ~4:00 (~9:09/mi); ambitious stretch goal 3:35 (~8:12/mi).
+          Peaked at 42 mi/wk with a 19-mile long run on Oct 10.
+        priority: 1
+        status: active
