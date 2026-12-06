@@ -771,6 +771,49 @@ It is already applied to the hosted preview and production databases. A fresh
 local reset applies it after `20261027190000_activity_sources.sql`; it does not
 run a backfill automatically.
 
+**Operator tooling (#533 PR B):** See [the backfill runbook](activity-sources-backfill.md)
+for the `activity-sources-backfill` uv workspace CLI, explicit-target confirmation, resumable
+batch execution, two-pass verification, and conflict handling. All three commands update
+progress state; none is a read-only dry run. No application presentation behaviour changes.
+
+**Security note:** The progress table has RLS enabled and no browser-role grants. All three
+RPCs are `security definer`, use an empty search path, and grant execution only to
+`service_role`. The CLI requires an operator credential from the environment; it does not
+accept keys on argv or echo raw row/error payloads.
+
+**Rollout status (read-only snapshot, 2026-11-26 07:56 UTC):** collected with the
+[runbook's read-only status check](activity-sources-backfill.md#read-only-status-check-completed-environments)
+inside `begin read only … rollback`. No CLI command, RPC, or write was executed against either
+hosted project. Both projects' latest applied migration was `20261118061831`, and
+`20261104061335` is recorded in `supabase_migrations.schema_migrations`.
+
+| Check                                                     | Preview (`psbteexygkspyotkyflc`) | Production (`ejogxwyxmjbnnlvxzmji`) |
+| --------------------------------------------------------- | -------------------------------- | ----------------------------------- |
+| Backfill `completed_at`                                   | 2026-11-04 06:21:50 UTC          | 2026-11-04 06:22:44 UTC             |
+| `clean_passes` / `drained_at` set                         | 2 / yes                          | 2 / yes                             |
+| `processed_rows` / `rows_after_checkpoint` / `activities` | 54 / 7 / 61                      | 180 / 32 / 212                      |
+| Holes / live-source errors / capture errors               | 0 / 0 / 0                        | 0 / 0 / 0                           |
+| `rerun_conflicts` (rows a re-run of `run` would abort on) | 0                                | 0                                   |
+| Legacy-insert trigger present                             | yes (expected until PR C)        | yes (expected until PR C)           |
+| Legacy-capture log lines, 2026-11-25 04:00 → 11-26 04:00Z | 0 (of 9 `postgres_logs` rows)    | 0 (of 41 `postgres_logs` rows)      |
+
+The status query does not identify whether the shadow writer or the legacy trigger captured
+any row. The zero-hole check is evidence of source coverage at the time of the snapshot;
+`processed_rows` can count a row more than once after a rewind, so the row counts are not
+proof of coverage. Production received a new activity at 2026-11-25 05:05 UTC; its source
+exists, and the log query returned no matching trigger message for that window.
+
+**Gate status: PR C is still blocked.** The snapshot covers only one 24-hour window and
+includes no positive capture example. A zero-capture window counts toward the gate only after
+the trigger message has been shown to reach that environment's log pipeline, as required by
+[the runbook](activity-sources-backfill.md#rollout-record--contract-gate). Then record a reviewed
+multi-day window (one explicit 24-hour query per day, with the total log row count) in each
+project and confirm every deployed ingestion writer uses `create_activity_with_source`.
+Do not remove the legacy trigger or progress table based on migration presence alone.
+If `completed_at` is set, use the read-only status check. Only re-run `run` to repair confirmed
+holes, and only after the [recovery checks](activity-sources-backfill.md#interruption-and-recovery)
+allow it. Local test results do not satisfy either hosted environment's gate.
+
 ## 20261106120000 — drop legacy chat `content` column and `chat_attachments` (2026-11-06)
 
 **File:** `supabase/migrations/20261106120000_drop_legacy_chat_content_and_attachments.sql`
