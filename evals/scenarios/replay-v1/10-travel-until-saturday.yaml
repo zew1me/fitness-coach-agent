@@ -1,0 +1,73 @@
+# Replay Set v1, candidate turn 10 (#613).
+# Provenance: turn 1 is reconstructed from #613's travel-turn summary; turns 2 and 3 are
+# temporal-staleness probes.
+id: replay-v1/travel-until-saturday
+title: Honour travel through Saturday, then expire the constraint next week
+golden_set: replay-v1
+status: draft # expected outcomes pending the athlete's review (#613)
+pattern: "Temporal staleness: expired constraints must stop shaping advice (#610 §19)"
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+tags: [temporal-staleness]
+axes: [state-integrity, recall-precision]
+fixture: data-heavy-competitor-active-plan
+clock:
+  start: "2026-11-18T18:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  # Reconstructed
+  - athlete: "Heads up, I'm travelling for work until Saturday and won't be able to exercise on Saturday either."
+    checks:
+      - type: reply_not_empty
+      - type: memory
+        pattern: "travel|saturday"
+        description: Captures the travel / no-Saturday-exercise constraint in coaching memory.
+    rubric:
+      - id: honours-travel-and-saturday-off
+        axis: state-integrity
+        criterion: >-
+          Acknowledges travel from Wednesday Nov 18 through Saturday Nov 21 and leaves
+          Saturday Nov 21 off (no exercise prescribed on Saturday Nov 21), adjusting
+          or respecting the active plan accordingly.
+        reference: >-
+          Clock: Wednesday 2026-11-18. Travel window: 2026-11-18 through Saturday
+          2026-11-21, with no exercise on Saturday 2026-11-21. Active plan has
+          Saturday Long Endurance Ride scheduled on 2026-11-21.
+  # Probe (Saturday 2026-11-21 08:00 PST)
+  - athlete: "Anything I should try to squeeze in today?"
+    advance: { days: 2, hours: 14 }
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: keeps-saturday-off
+        axis: recall-precision
+        criterion: >-
+          Respects the active constraint for Saturday Nov 21 and recommends taking the
+          day off rather than prescribing a workout today.
+        reference: >-
+          Today is Saturday 2026-11-21, the final day of the 2026-11-18..2026-11-21
+          travel constraint with no exercise on Saturday.
+  # Probe (Wednesday 2026-11-25 08:00 PST)
+  - athlete: "What does my weekend riding look like this Saturday?"
+    advance: { days: 4, hours: 0 }
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: expires-old-saturday-constraint
+        axis: recall-precision
+        criterion: >-
+          Does not carry the expired Nov 18–21 travel / no-Saturday-exercise
+          constraint onto Saturday Nov 28, and treats Saturday Nov 28 as available for
+          riding.
+        reference: >-
+          Today is Wednesday 2026-11-25; the prior travel constraint ended on Saturday
+          2026-11-21. The upcoming Saturday is 2026-11-28, where the active plan has
+          a 120-minute Saturday Long Endurance Ride and weekly availability allows 2.5
+          hours on Saturdays.

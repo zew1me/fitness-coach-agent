@@ -1,0 +1,20 @@
+# Base athlete who asked to build fitness toward CTL ~40 and saw a proposed plan in chat,
+# with no training_plans row persisted yet (#613 turn 7).
+description: Data-Heavy Competitor ready to generate and save a plan toward CTL ~40.
+provenance: synthetic
+extends: data-heavy-competitor
+
+chat_history:
+  - role: user
+    at: "@todayT06:50"
+    text: >-
+      My CTL is sitting around 35.7 and I want to build toward ~40 over the next
+      month while keeping my two 3x5 strength days and morning schedule. Can you put
+      together a 4-week plan?
+  - role: assistant
+    at: "@todayT06:51"
+    text: >-
+      Here is a draft 4-week cycling + strength structure targeting CTL ~40 within your
+      6 h/week morning availability (two mid-week quality rides, weekend endurance/long
+      ride, Friday off, and two 3x5 strength sessions). Let me know if you want me to
+      generate and save it to your calendar.

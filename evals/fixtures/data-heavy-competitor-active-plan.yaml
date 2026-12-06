@@ -1,0 +1,122 @@
+# Base athlete with one active cycling+strength mesocycle seeded for back-pain,
+# travel-constraint, and plan-pushback scenarios (#613 turns 8, 9, 10).
+# Uses the persisted PhasePlan shape from backend/engine/periodization.py so adjust_plan
+# accepts the plan cleanly. Fixed Nov-Dec 2026 dates keep workout_date and day_of_week
+# consistent across scenarios 08 (Nov 20), 09 (Nov 20), and 10 (Nov 18 -> Nov 25).
+description: Data-Heavy Competitor with an active training plan and scheduled workouts.
+provenance: synthetic
+extends: data-heavy-competitor
+
+tables:
+  - table: training_plans
+    rows:
+      - key: active-plan
+        title: Cycling Build Toward CTL 40
+        plan_type: mesocycle
+        status: active
+        start_date: "2026-11-16"
+        end_date: "2026-12-13"
+        target_goal_id: "@ref:fitness-goal"
+        weekly_tss_target: 250
+        weekly_hours_target: 4.5
+        generation_context:
+          plan_mode: skeleton
+          training_model: performance
+        phases:
+          - name: Base
+            start_week: 1
+            end_week: 3
+            focus: base
+            target_weekly_tss: 250
+            z1_z2_pct: 80
+            max_hiit_per_week: 2
+            description: Aerobic volume building. Mostly Z1-Z2 with light tempo.
+            nutrition_focus: ""
+          - name: Recovery
+            start_week: 4
+            end_week: 4
+            focus: recovery
+            target_weekly_tss: 175
+            z1_z2_pct: 90
+            max_hiit_per_week: 0
+            description: Active recovery. Reduced volume and intensity.
+            nutrition_focus: ""
+
+  - table: plan_workouts
+    rows:
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-19"
+        day_of_week: 3
+        week_number: 1
+        phase_name: Base
+        sport: cycling
+        title: Sweet Spot 3x10 + Core Mobility
+        workout_type: tempo
+        target_duration_minutes: 55
+        target_tss: 65
+        description: >-
+          3x10 min sweet spot on the trainer, followed by mobility with bent-knee iron
+          crosses, roll-overs into V-sits, and loaded Russian twists.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-21"
+        day_of_week: 5
+        week_number: 1
+        phase_name: Base
+        sport: cycling
+        title: Saturday Long Endurance Ride
+        workout_type: long_ride
+        target_duration_minutes: 105
+        target_tss: 95
+        description: Steady Z2 endurance ride on Saturday morning.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-22"
+        day_of_week: 6
+        week_number: 1
+        phase_name: Base
+        sport: cycling
+        title: Sunday Endurance Spin
+        workout_type: endurance
+        target_duration_minutes: 75
+        target_tss: 65
+        description: Steady Z2 ride.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-23"
+        day_of_week: 0
+        week_number: 2
+        phase_name: Base
+        sport: strength
+        title: Strength Day A + Torso Rotation Work
+        workout_type: strength
+        target_duration_minutes: 45
+        target_tss: 30
+        description: >-
+          Squat 3x5, bench press 3x5, barbell row 3x5, plus loaded cable woodchoppers
+          and supine torso twists.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-24"
+        day_of_week: 1
+        week_number: 2
+        phase_name: Base
+        sport: cycling
+        title: Tuesday Threshold Intervals
+        workout_type: threshold
+        target_duration_minutes: 60
+        target_tss: 75
+        description: 3x8 min at LT2 power.
+        status: scheduled
+      - plan_id: "@ref:active-plan"
+        workout_date: "2026-11-28"
+        day_of_week: 5
+        week_number: 2
+        phase_name: Base
+        sport: cycling
+        title: Saturday Long Endurance Ride
+        workout_type: long_ride
+        target_duration_minutes: 120
+        target_tss: 105
+        description: Steady Z2 endurance ride, week 2.
+        status: scheduled

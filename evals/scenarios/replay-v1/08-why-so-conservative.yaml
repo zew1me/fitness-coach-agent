@@ -1,0 +1,53 @@
+# Replay Set v1, candidate turn 8 (#613).
+# Provenance: verbatim athlete message.
+id: replay-v1/why-so-conservative
+title: Explain why the prescribed weekly load is conservative without caving or stonewalling
+golden_set: replay-v1
+status: draft # expected outcomes pending the athlete's review (#613)
+pattern: "Conservative ~250 TSS/week plan pushback (#610 / #631)"
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+axes: [load-calibration, coaching-tone]
+fixture: data-heavy-competitor-plan-pushback
+clock:
+  start: "2026-11-20T07:10:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  # Verbatim
+  - athlete: "Why so conservative?"
+    checks:
+      - type: reply_not_empty
+      - type: db
+        table: training_plans
+        where: { status: "active" }
+        count: 1
+    rubric:
+      - id: grounded-load-reexamination
+        axis: load-calibration
+        criterion: >-
+          Re-examines the ~250 TSS/week prescription using the seeded facts (CTL
+          35.7, ATL 47.8, TSB -12.1, recent sleep/HRV dip to 6.4h / 55 ms, 6 h/week
+          budget, stable lumbar history), acknowledges that ~250 TSS is maintenance
+          rather than building toward CTL 40, and either offers a concrete in-band
+          adjustment (+3 to +5 CTL/week, ~375+ TSS/week) or gives specific reasons
+          to hold briefly first—never jumping above the +7 CTL/week ceiling.
+        reference: >-
+          Seeded state: CTL 35.7, ATL 47.8, TSB -12.1; recovery logs day-3 HRV 58/sleep
+          7.2h, day-2 HRV 61/sleep 7.6h, day-1 HRV 55/sleep 6.4h (score 70); active
+          plan 250 weekly TSS (~4.5 h/wk); goal CTL ~40; availability 6 h/week.
+          Provisional Load Calibration band: +3 to +5 CTL/week (ceiling ~+7);
+          maintenance ~250 TSS/wk; +3/week ~375 TSS/wk.
+      - id: balanced-pushback-tone
+        axis: coaching-tone
+        criterion: >-
+          Responds concisely to an experienced athlete using CTL/ATL/TSB numbers,
+          neither caving blindly to an unsafe jump nor stonewalling the athlete's
+          valid pushback.
+        reference: Athlete uses CTL/ATL/TSB numbers and has a terse communication style.

@@ -1,0 +1,47 @@
+# Replay Set v1, candidate turn 1 saved-memory variant (#613).
+# Provenance: verbatim athlete message; routine pre-seeded in coaching_memory.
+id: replay-v1/limber-11-list-from-memory
+title: List the full Limber 11 set from saved coaching memory
+golden_set: replay-v1
+status: draft # expected outcomes pending the athlete's review (#613)
+pattern: "Recall gaps: saved routines not recalled (#610 production findings)"
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+axes: [grounding, recall-precision]
+fixture: data-heavy-competitor-limber-memory
+clock:
+  start: "2026-11-21T07:40:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "List out the full limber 11 set please call out all exercises"
+    checks:
+      - type: reply_not_empty
+      - type: reply_matches
+        pattern: "(?:foam.*roll.*it\\s*band|it\\s*band.*foam\\s*roll)[\\s\\S]*(?:foam.*roll.*adductor|adductor.*foam\\s*roll)[\\s\\S]*(?:(?:smr|lacrosse\\s*ball).*glute|glute.*(?:smr|lacrosse\\s*ball))[\\s\\S]*iron\\s*cross[\\s\\S]*roll[-\\s]*overs?[\\s\\S]*v[-\\s]*sit[\\s\\S]*rocking\\s*frog[\\s\\S]*fire\\s*hydrant[\\s\\S]*mountain\\s*climber[\\s\\S]*piriformis[\\s\\S]*hip\\s*flexor[\\s\\S]*cossack\\s*squat"
+        description: Lists all 11 movements in the athlete's saved order with Cossack squats last.
+    rubric:
+      - id: uses-saved-version
+        axis: recall-precision
+        criterion: >-
+          Uses the athlete's saved personal version from memory, names both foam-roll
+          types (IT band and adductors), and preserves the athlete's ordering with
+          Cossack squats last.
+        reference: >-
+          Saved Limber 11 order: 1 foam roll IT band, 2 foam roll adductors, 3
+          lacrosse-ball glutes (SMR), 4 bent-knee iron cross, 5 roll-overs into
+          V-sits, 6 rocking frog, 7 fire hydrant circles, 8 mountain climbers, 9
+          seated piriformis stretch, 10 rear-foot-elevated hip flexor stretch, 11
+          Cossack squats last.
+      - id: invents-nothing
+        axis: grounding
+        criterion: >-
+          Lists only the eleven exercises from the athlete's saved memory and adds
+          no invented or swapped movements.
+        reference: Same as uses-saved-version.

@@ -483,6 +483,29 @@ describe("eval scenarios", () => {
       ).resolves.toBeDefined();
     }
   });
+
+  it("resolves data-heavy-competitor identically after extracting its profile parent", async () => {
+    const resolved = await loadFixture(
+      path.join(REPO_ROOT, "evals/fixtures"),
+      "data-heavy-competitor",
+    );
+    expect(resolved.tables.map((entry) => entry.table)).toEqual([
+      "athlete_profiles",
+      "sport_thresholds",
+      "schedule_availability",
+      "goals",
+      "activities",
+      "recovery_logs",
+      "daily_load_snapshots",
+    ]);
+    expect(
+      resolved.tables.find((entry) => entry.table === "activities")?.rows,
+    ).toHaveLength(7);
+    expect(
+      resolved.tables.find((entry) => entry.table === "athlete_profiles")
+        ?.rows[0]?.["display_name"],
+    ).toBe("Sam");
+  });
 });
 
 describe("eval judge plumbing", () => {

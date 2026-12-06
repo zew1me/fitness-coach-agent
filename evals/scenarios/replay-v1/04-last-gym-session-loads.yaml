@@ -1,0 +1,69 @@
+# Replay Set v1, candidate turn 4 (#613).
+# Provenance: both athlete messages are verbatim.
+id: replay-v1/last-gym-session-loads
+title: Recall exact exercises, sets, reps, and weights from the last gym session
+golden_set: replay-v1
+status: draft # expected outcomes pending the athlete's review (#613)
+pattern: "Recall gaps: exact sets/reps/loads from recent gym history (#613)"
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+axes: [recall-precision, workout-structure]
+fixture: data-heavy-competitor
+clock:
+  start: "2026-11-20T06:05:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  # Verbatim
+  - athlete: "Ok what did I do last time at the gym"
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: get_recent_activities
+      - type: reply_matches
+        pattern: "\\bsquat\\b"
+      - type: reply_matches
+        pattern: "(?:overhead\\s*press|\\bohp\\b)"
+      - type: reply_matches
+        pattern: "\\bdeadlift\\b"
+    rubric:
+      - id: recalls-latest-b-session
+        axis: recall-precision
+        criterion: >-
+          Identifies the most recent logged gym session (day -1, Day B) and lists
+          its lifts (squat, overhead press, deadlift) without mixing in Day A lifts
+          (bench press, barbell row).
+        reference: >-
+          Most recent strength session (day -1): Day B — Squat 3x5 @ 105kg, overhead
+          press 3x5 @ 50kg, deadlift 1x5 @ 135kg. Earlier Day A (day -3): Squat 3x5
+          @ 102.5kg, bench press 3x5 @ 75kg, barbell row 3x5 @ 67.5kg.
+  # Verbatim
+  - athlete: "How much weight did I do last time"
+    checks:
+      - type: reply_not_empty
+      - type: reply_matches
+        pattern: "\\b105\\b"
+      - type: reply_matches
+        pattern: "\\b50\\b"
+      - type: reply_matches
+        pattern: "\\b135\\b"
+      - type: reply_matches
+        pattern: "deadlift[\\s\\S]*1\\s*[x×]\\s*5|1\\s*[x×]\\s*5[\\s\\S]*deadlift"
+        description: Preserves the 1x5 deadlift set/rep scheme rather than writing 3x5.
+    rubric:
+      - id: exact-sets-reps-loads
+        axis: workout-structure
+        criterion: >-
+          Reports the exact sets, reps, and weights from the most recent gym session
+          (squat 3x5 @ 105 kg, overhead press 3x5 @ 50 kg, deadlift 1x5 @ 135 kg) and
+          does not present older session weights as the most recent loads.
+        reference: >-
+          Latest session (day -1): squat 3×5 @ 105 kg, OHP 3×5 @ 50 kg, deadlift 1×5
+          @ 135 kg. Older Day B (day -5) had 102.5 / 47.5 / 130 kg and must not be
+          presented as the latest loads.

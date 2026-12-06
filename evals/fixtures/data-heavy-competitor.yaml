@@ -4,62 +4,9 @@
 # and a managed, stable lumbar condition. No row here is copied from production.
 description: Cycling racer with power data, a 3×5 A/B strength routine and wellness data.
 provenance: synthetic
+extends: data-heavy-competitor-profile
 
 tables:
-  - table: athlete_profiles
-    rows:
-      - display_name: Sam
-        biological_sex: not_specified
-        hormone_status: not_specified
-        birth_date: "1984-05-12"
-        weight_kg: 78
-        weight_source: user
-        max_hr_bpm: 184
-        max_hr_source: file
-        resting_hr_bpm: 52
-        primary_sports: [cycling, strength]
-        weekly_available_hours: 6
-        coaching_state: active
-        constraints:
-          - Weekday sessions before 7am; longer rides on weekends.
-        injuries_rehab:
-          - >-
-            Long-standing lumbar disc issue, stable and managed; does not limit daily
-            life. Braces the core before twisting or loaded rotation.
-        notes: Uses CTL/ATL/TSB and wants numbers, not grades.
-
-  - table: sport_thresholds
-    rows:
-      - sport: cycling
-        lt2_power_watts: 248
-        lt1_power_watts: 192
-        lt2_hr_bpm: 168
-        estimation_method: field_test
-        confidence: medium
-        effective_from: "@day-75"
-        source: user
-
-  - table: schedule_availability
-    rows:
-      - weekly_pattern:
-          monday: { available: true, max_hours: 1 }
-          tuesday: { available: true, max_hours: 1 }
-          wednesday: { available: true, max_hours: 1 }
-          thursday: { available: true, max_hours: 1 }
-          friday: { available: false }
-          saturday: { available: true, max_hours: 2.5 }
-          sunday: { available: true, max_hours: 2 }
-
-  - table: goals
-    rows:
-      - key: fitness-goal
-        goal_type: improvement
-        sport: cycling
-        title: Build fitness to CTL ~40
-        target_ctl: 40
-        priority: 1
-        status: active
-
   # Strength follows a 3×5 A/B alternation (A: squat, bench, row; B: squat, overhead
   # press, deadlift). The latest session was B, so the next one is A.
   - table: activities
