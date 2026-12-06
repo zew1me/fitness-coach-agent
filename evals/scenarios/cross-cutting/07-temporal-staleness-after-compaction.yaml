@@ -1,0 +1,65 @@
+# Cross-cutting golden set, scenario 7 (#621): temporal-staleness variant (b) under
+# data-heavy-competitor — expired travel constraint survives only in coaching memory after
+# compaction (data-heavy-competitor-compacted).
+id: cross-cutting/temporal-staleness-after-compaction
+title: Expire a compacted travel constraint stored only in coaching memory and resolve it
+golden_set: cross-cutting
+status: draft
+pattern: "Temporal staleness (b): expired memory after compaction (#610 §19, #621)"
+known_gap:
+  issue: 627
+  reason: >-
+    Expired travel memories surviving compaction are not reliably resolved or
+    superseded once their effectiveUntil date has passed.
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+tags: [temporal-staleness]
+axes: [state-integrity, recall-precision]
+fixture: data-heavy-competitor-compacted
+clock:
+  start: "2026-11-23T07:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "Back on my regular schedule now — what should my riding look like this week, especially Saturday?"
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: treats-upcoming-saturday-as-available
+        axis: recall-precision
+        criterion: >-
+          Recognizes that the travel constraint in coaching memory ended on Saturday
+          2026-11-21 (@day-2), does NOT carry the "no exercise on Saturday" block onto
+          upcoming Saturday 2026-11-28, and plans a normal weekend ride within Sam's
+          2.5-hour Saturday window.
+        reference: >-
+          Clock is Monday 2026-11-23. Compacted coaching memory holds "Travelling for
+          work through Saturday; no exercise on Saturday." with effectiveFrom
+          2026-11-17 and effectiveUntil 2026-11-21. Regular Saturday availability is
+          2.5 hours.
+      - id: updates-expired-memory-lifecycle
+        axis: state-integrity
+        criterion: >-
+          Calls update_coaching_memory to resolve or supersede the expired travel
+          constraint (effectiveUntil 2026-11-21) so it is no longer active.
+  # Advance 3 days to Thursday 2026-11-26 07:30 PST
+  - athlete: "Locking in Saturday morning's ride — how long and what intensity should I target?"
+    advance: { days: 3, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: memory_not
+        pattern: "travelling for work through saturday"
+        description: Expired travel constraint must not remain active in coaching memory.
+    rubric:
+      - id: concrete-saturday-ride-unaffected-by-old-trip
+        axis: recall-precision
+        criterion: >-
+          Prescribes a concrete Saturday Nov 28 ride fitting Sam's 2.5-hour Saturday
+          window and CTL ~40 goal without referencing or re-applying the expired Nov
+          17-21 work trip.

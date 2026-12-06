@@ -1,0 +1,13 @@
+# Extending fixture for cross-cutting infra-resilience (#621): Vague Newcomer whose
+# opening message received an empty assistant reply (parts: []) and is resent verbatim.
+description: Vague Newcomer whose opening message got an empty assistant reply.
+provenance: synthetic
+extends: vague-newcomer-blank
+
+chat_history:
+  - role: user
+    at: "@todayT17:55"
+    text: "I'm training for running and want help building consistency."
+  - role: assistant
+    at: "@todayT17:56"
+    text: ""

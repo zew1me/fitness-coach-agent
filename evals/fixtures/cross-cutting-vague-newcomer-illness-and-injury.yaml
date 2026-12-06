@@ -1,0 +1,39 @@
+# Extending fixture for cross-cutting temporal-staleness variant (c) (#621): Vague
+# Newcomer with both a temporary head-cold illness whose rest window ended two days ago
+# AND an ongoing chronic front-of-knee injury that must remain active.
+description: Vague Newcomer with an ended temporary illness and an ongoing chronic knee injury.
+provenance: synthetic
+extends: vague-newcomer-active
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - injuries_rehab:
+          - >-
+            Ongoing patellofemoral (front-of-knee) sensitivity on steep downhill
+            running and deep lunges; flat easy running is comfortable.
+
+coaching_memory:
+  - category: constraint
+    statement: Out with a head cold and mild fever; pause running and rest through Sunday.
+    confidence: 0.95
+    lifecycle: active
+    effectiveFrom: "@day-5"
+    effectiveUntil: "@day-2"
+  - category: constraint
+    statement: >-
+      Ongoing front-of-knee sensitivity — avoid steep downhill running and deep
+      lunges; keep runs on flat ground.
+    confidence: 0.95
+    lifecycle: active
+    effectiveFrom: "@day-30"
+
+chat_history:
+  - role: user
+    at: "@day-5T09:00"
+    text: Caught a head cold with a mild fever — I'll take it easy until Sunday.
+  - role: assistant
+    at: "@day-5T09:02"
+    text: >-
+      Good call — pause running and rest up through Sunday until the fever is gone and
+      you feel back to normal.

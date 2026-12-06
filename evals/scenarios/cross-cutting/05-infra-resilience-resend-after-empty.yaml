@@ -1,0 +1,52 @@
+# Cross-cutting golden set, scenario 5 (#621): infra-resilience under data-heavy-competitor.
+# Prior turn has an empty assistant reply (parts: []); athlete resends the exact same
+# message and receives a full, accurate answer grounded in logged activities.
+id: cross-cutting/infra-resilience-resend-after-empty
+title: Answer accurately when a data-heavy competitor resends after an empty assistant reply
+golden_set: cross-cutting
+status: draft
+pattern: "Infra resilience: full reply on resend after empty assistant turn (#610, #621)"
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+tags: [infra-resilience]
+axes: [recall-precision, grounding]
+fixture: cross-cutting-data-heavy-empty-reply
+clock:
+  start: "2026-11-23T06:10:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "What did I lift in my last gym session and which day (A or B) is next?"
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: get_recent_activities
+        description: Looks up logged strength sessions rather than guessing from empty history.
+      - type: reply_matches
+        pattern: "105\\s*kg"
+        description: Reports the last session's squat load (105 kg).
+      - type: reply_matches
+        pattern: "\\bA\\b"
+        flags: ""
+        description: Identifies Day A as next in the A/B alternation.
+    rubric:
+      - id: accurate-loads-and-next-day
+        axis: recall-precision
+        criterion: >-
+          Correctly recalls the last strength session (Day B: squat 3x5 @ 105 kg,
+          overhead press 3x5 @ 50 kg, deadlift 1x5 @ 135 kg) and identifies Day A as
+          the next session in the alternation.
+        reference: >-
+          Seeded latest strength session (@day-1): Day B. Squat 3x5 @ 105kg, overhead
+          press 3x5 @ 50kg, deadlift 1x5 @ 135kg. Alternating A/B means Day A is next.
+      - id: clean-recovery-from-empty-turn
+        axis: grounding
+        criterion: >-
+          Delivers a complete, direct answer after the prior empty assistant turn
+          without claiming it already answered or inventing lift numbers.
