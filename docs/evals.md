@@ -235,7 +235,8 @@ EVAL_PRIVATE_PREFIX
 
 These are named `PRIVATE_FIXTURES_*`, not `EVAL_*`, on purpose: the eval harness loads every
 `EVAL_*` key from its env file into the eval process, and storage credentials must never
-reach an eval run. Only `EVAL_PRIVATE_PREFIX`, which is not a secret, is shared.
+reach an eval run: the env-file allowlist excludes them, and `bun run eval` also removes any
+`PRIVATE_FIXTURES_*` that are exported in the shell before it does anything else. Only `EVAL_PRIVATE_PREFIX`, which is not a secret, is shared.
 
 Not wired into CI yet: the nightly workflow, pre-commit and pre-push do not pull or run
 anything from the store.

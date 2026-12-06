@@ -12,6 +12,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { scrubPrivateFixtureCredentials } from "../../evals/harness/env";
 import { runCli, type CliDeps } from "../../evals/private/commands";
 import {
   parsePrivateEnv,
@@ -632,5 +633,27 @@ describe("cli", () => {
     await runCli(["pull"], deps);
     // The store is empty, so the failure message names the prefix that was used.
     expect(err.join("\n")).toContain("from-shell/");
+  });
+});
+
+describe("eval runner isolation", () => {
+  it("removes PRIVATE_FIXTURES_* from the process environment and nothing else", () => {
+    const env: Record<string, string | undefined> = {
+      EVAL_PRIVATE_PREFIX: "v1/",
+      OPENAI_API_KEY: "sk-keep",
+      PRIVATE_FIXTURES_R2_ACCOUNT_ID: "acct",
+      PRIVATE_FIXTURES_R2_STABLE_READ_SECRET_ACCESS_KEY: "secret",
+    };
+
+    const removed = scrubPrivateFixtureCredentials(env);
+
+    expect(removed.sort()).toEqual([
+      "PRIVATE_FIXTURES_R2_ACCOUNT_ID",
+      "PRIVATE_FIXTURES_R2_STABLE_READ_SECRET_ACCESS_KEY",
+    ]);
+    expect(env).toEqual({
+      EVAL_PRIVATE_PREFIX: "v1/",
+      OPENAI_API_KEY: "sk-keep",
+    });
   });
 });
