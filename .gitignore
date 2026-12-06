@@ -93,6 +93,9 @@ test-results/
 # Coach eval run results (bun run eval) and the private eval fixture store (#612).
 .evals/
 .evals-private/
+# pull stages into, and backs up to, siblings of .evals-private/ (.pull-*, .bak-*); an
+# interrupted pull can leave private athlete data in them.
+.evals-private.*
 .dev/garage/data/*
 .dev/garage/meta/*
 preview
