@@ -126,6 +126,7 @@ def test_lost_response_stops_and_new_invocation_resumes(mocked_rpc):
     failed = RUNNER.invoke(cli.app, [*ARGS, "run"])
     assert failed.exit_code == 1
     assert "commit status is unknown" in failed.output
+    assert "Check read-only status" in failed.output
     assert SECRET not in failed.output
     assert len(requests) == 2  # no blind resend
     _enqueue(pending, PREFLIGHT, DRAINED, FIRST_PASS, COMPLETE)
@@ -134,12 +135,24 @@ def test_lost_response_stops_and_new_invocation_resumes(mocked_rpc):
     assert len(requests) == 6
 
 
+def test_lost_final_verify_response_does_not_suggest_rerunning(mocked_rpc):
+    pending, requests = mocked_rpc
+    _enqueue(pending, PREFLIGHT, DRAINED, FIRST_PASS)
+    pending.append(httpx.ReadTimeout("response lost after final verify"))
+    result = RUNNER.invoke(cli.app, [*ARGS, "run"])
+    assert result.exit_code == 1
+    assert "verify RPC transport failure; commit status is unknown" in result.output
+    assert "Check read-only status" in result.output
+    assert "Rerun" not in result.output
+    assert len(requests) == 4
+
+
 def test_batch_budget_bounds_run_without_erasing_checkpoint(mocked_rpc):
     pending, requests = mocked_rpc
     _enqueue(pending, PREFLIGHT, {"processed": 1, "drained": False})
     result = RUNNER.invoke(cli.app, [*ARGS, "run", "--max-batches", "1"])
     assert result.exit_code == 1
-    assert "Batch limit reached" in result.output
+    assert "Batch limit reached; check read-only status" in result.output
     assert len(requests) == 2
 
 
@@ -183,6 +196,8 @@ def test_verify_does_not_report_incomplete_or_inconsistent_as_success(mocked_rpc
     _enqueue(pending, body)
     result = RUNNER.invoke(cli.app, [*ARGS, "verify"])
     assert result.exit_code == 1
+    if body == FIRST_PASS:
+        assert "check the runbook's read-only status" in result.output
 
 
 def test_verify_complete_and_preflight_commands(mocked_rpc):
