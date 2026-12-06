@@ -267,6 +267,33 @@ def test_provision_track_saves_each_secret_to_state_and_never_enables_public_acc
     assert not any(c[0] == "PUT" for c in http.calls)
 
 
+def test_provision_track_creates_a_missing_state_directory_before_minting(
+    monkeypatch, tmp_path
+) -> None:
+    state_dir = tmp_path / "durable" / "state"
+    monkeypatch.setenv("BOOTSTRAP_STATE_DIR", str(state_dir))
+
+    eval_fixtures.provision_track(_client(FakeHTTP()), "stable", rotate=False, dry_run=False)
+
+    assert (state_dir / ".state.eval-fixtures-stable.json").exists()
+
+
+def test_provision_track_stops_before_any_cloudflare_write_if_state_cannot_be_saved(
+    monkeypatch, tmp_path
+) -> None:
+    # A file where the directory should be: the secret could never be stored, and a token
+    # minted anyway could not be shown again.
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("x")
+    monkeypatch.setenv("BOOTSTRAP_STATE_DIR", str(blocker))
+    http = FakeHTTP()
+
+    with pytest.raises(OSError, match="not-a-directory"):
+        eval_fixtures.provision_track(_client(http), "stable", rotate=False, dry_run=False)
+
+    assert http.writes() == []
+
+
 def test_provision_track_dry_run_writes_no_state(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("BOOTSTRAP_STATE_DIR", str(tmp_path))
 

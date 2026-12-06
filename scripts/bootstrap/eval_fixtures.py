@@ -29,7 +29,12 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 from scripts.bootstrap.cloudflare_client import CloudflareClient
-from scripts.bootstrap.state import load_state, save_state, write_private_file
+from scripts.bootstrap.state import (
+    ensure_state_dir,
+    load_state,
+    save_state,
+    write_private_file,
+)
 
 TRACKS = ("stable", "candidate")
 ACCESS_LEVELS = ("write", "read")
@@ -126,6 +131,8 @@ def provision_track(
 ) -> dict[str, str]:
     """Create the bucket and both tokens for one track. Returns the saved state."""
     print(f"\nTrack {track!r}")
+    if not dry_run:
+        ensure_state_dir()
     state = load_state(state_env(track))
     bucket = cf.ensure_bucket_named(bucket_name(track))
     cf.ensure_private_bucket(bucket)

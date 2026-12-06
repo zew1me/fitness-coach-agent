@@ -17,6 +17,19 @@ def _state_path(env: str) -> Path:
     return Path(state_dir) / f".state.{env}.json"
 
 
+def ensure_state_dir() -> Path:
+    """Create the state directory if needed and confirm it is writable.
+
+    Call this before minting anything whose secret is shown only once: a token created
+    when its secret cannot be stored has to be replaced.
+    """
+    state_dir = _state_path("probe").parent
+    state_dir.mkdir(parents=True, exist_ok=True)
+    if not os.access(state_dir, os.W_OK | os.X_OK):
+        raise PermissionError(f"bootstrap state directory {state_dir} is not writable")
+    return state_dir
+
+
 def load_state(env: str) -> dict:
     path = _state_path(env)
     if path.exists():
