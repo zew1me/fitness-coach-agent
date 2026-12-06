@@ -601,13 +601,24 @@ describe("eval scenario outcome", () => {
     expect(
       missingCapability(["private_data"], { env: {}, privateDataDir: dir }),
     ).toMatch(/#612/);
-    await mkdir(path.join(dir, "store"));
+    const storeDir = path.join(dir, "store");
+    await mkdir(storeDir);
+    const ready = {
+      env: { EVAL_PRIVATE_PREFIX: "p", TAVILY_API_KEY: "k" },
+      privateDataDir: storeDir,
+    };
+    // A directory the pull tool never finished (no marker) is not the store.
+    expect(missingCapability(["private_data"], ready)).toMatch(
+      /eval:private -- pull/,
+    );
+    await writeFile(path.join(storeDir, ".manifest.json"), "{}");
+    expect(missingCapability(["private_data", "tavily"], ready)).toBeNull();
     expect(
-      missingCapability(["private_data", "tavily"], {
-        env: { EVAL_PRIVATE_PREFIX: "p", TAVILY_API_KEY: "k" },
-        privateDataDir: path.join(dir, "store"),
+      missingCapability(["private_data"], {
+        ...ready,
+        env: { TAVILY_API_KEY: "k" },
       }),
-    ).toBeNull();
+    ).toMatch(/EVAL_PRIVATE_PREFIX/);
   });
 
   it("reads only active coaching-memory statements", () => {

@@ -10,6 +10,7 @@ import path from "node:path";
 import { type SupabaseClient } from "@supabase/supabase-js";
 
 import { buildTavilyMcpUrl } from "../../lib/site";
+import { LOCAL_MANIFEST_NAME } from "../private/store";
 
 import { ATHLETE_SCOPES, mintAccessToken } from "./auth";
 import { startBackend, type RunningBackend } from "./backend";
@@ -66,10 +67,12 @@ export function missingCapability(
       capability === "private_data" &&
       !(
         environment.env["EVAL_PRIVATE_PREFIX"] &&
-        existsSync(environment.privateDataDir)
+        // The marker is written last by `eval:private pull|push`, so a directory that
+        // was only partly downloaded, or never came from the store, does not count.
+        existsSync(path.join(environment.privateDataDir, LOCAL_MANIFEST_NAME))
       )
     ) {
-      return `requires the private eval fixture store (#612): set EVAL_PRIVATE_PREFIX and pull it into ${environment.privateDataDir}`;
+      return `requires the private eval fixture store (#612): set EVAL_PRIVATE_PREFIX and run \`bun run eval:private -- pull\` to fill ${environment.privateDataDir}`;
     }
   }
   return null;

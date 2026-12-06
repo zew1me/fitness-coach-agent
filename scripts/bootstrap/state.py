@@ -4,12 +4,16 @@ Stored in scripts/bootstrap/.state.{env}.json (gitignored).
 """
 
 import json
+import os
 import secrets
 from pathlib import Path
 
 
 def _state_path(env: str) -> Path:
-    return Path(f"scripts/bootstrap/.state.{env}.json")
+    # BOOTSTRAP_STATE_DIR lets a linked worktree keep the one-time secrets in a durable
+    # checkout instead of a directory that is deleted with the worktree.
+    state_dir = os.environ.get("BOOTSTRAP_STATE_DIR", "scripts/bootstrap")
+    return Path(state_dir) / f".state.{env}.json"
 
 
 def load_state(env: str) -> dict:

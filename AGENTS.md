@@ -30,6 +30,7 @@ bun run cpd      # jscpd copy-paste detection over app/ components/ lib/ api/ ba
 bun run knip     # unused files, exports and dependencies
 bun run react-doctor  # React Doctor: React correctness, a11y and security diagnostics
 bun run eval     # golden coach scenarios against local Supabase + real models (docs/evals.md)
+bun run eval:private -- pull   # fetch private eval fixtures into .evals-private/ (docs/evals.md)
 
 # Python backend and uv workspace tools
 uv run pytest                         # all Python and workspace-tool tests
@@ -63,6 +64,16 @@ preview Supabase) read a gitignored `.env.agent`. A human creates it once with
 missing. Keys and their sources are documented in `.env.agent.example`. A linked worktree has its
 own `.env.agent`, so copy it in or set `AGENT_ENV_FILE`. Never point it at the production
 Supabase project.
+
+### Private eval fixtures
+
+Real athlete data for evals lives in private R2 buckets, never in the repo. With credentials in
+the shell or in the file named by `PRIVATE_FIXTURES_ENV_FILE`, `bun run eval:private -- pull`
+fills the gitignored `.evals-private/`; without them it prints a skip notice and exits 0, and
+scenarios that `require` `private_data` are skipped. Never commit `.evals-private/`, paste its
+contents into issues or PRs, or pass `PRIVATE_FIXTURES_*` values to an eval process. Setup and
+rotation: [docs/evals.md](docs/evals.md#private-fixture-store) and
+[BOOTSTRAP.md](BOOTSTRAP.md#private-eval-fixture-store).
 
 ## ast-grep guardrails
 

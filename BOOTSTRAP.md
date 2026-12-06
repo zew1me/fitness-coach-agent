@@ -193,6 +193,39 @@ Each run:
 
 After it completes, run `vercel env ls` to confirm the vars are set, then redeploy.
 
+## Private eval fixture store
+
+Real athlete data for the coach evals (#612) lives in two private R2 buckets, separate from the
+chat-upload buckets above and named so they cannot be mistaken for the customer-facing
+environments:
+
+- `coach-eval-fixtures-stable`: what evals normally run against.
+- `coach-eval-fixtures-candidate`: where dataset changes are tried first, then promoted.
+
+```bash
+bun run setup:eval-fixtures -- --track both --dry-run   # preview
+bun run setup:eval-fixtures -- --track both --write-env-file .env.evals-private
+```
+
+This is a separate entry point from `setup:preview` / `setup:prod`: it never touches Supabase or
+Vercel and never re-mints the chat-upload tokens. Per track it creates the bucket, makes sure
+nothing exposes it publicly (it disables the r2.dev URL if on, and refuses to continue if a custom
+domain exists), and mints two tokens named `coach-eval-fixtures-{track}-read` (Bucket Item Read
+only) and `coach-eval-fixtures-{track}-write`. It needs a **user** `CF_API_TOKEN` with
+Workers R2 Storage:Edit and API Tokens:Edit (see the table above).
+
+Cloudflare shows a token secret once, so secrets are saved to
+`scripts/bootstrap/.state.eval-fixtures-{track}.json` before anything else can fail. Set
+`BOOTSTRAP_STATE_DIR` to keep them in a durable checkout instead of a worktree you will delete.
+`--write-env-file` merges the `PRIVATE_FIXTURES_*` values that `bun run eval:private` reads into
+the file you name (mode 600); they are never printed.
+
+Unlike the chat-upload tokens, a same-named token with no cached secret is an **error** here, not a
+silent delete. To replace one, pass `--rotate`: it deletes the old token and mints a new one, so
+anything still using the old token loses access. Then update wherever the old value was copied.
+
+Using the store (pull, push, promote, skip behaviour): [docs/evals.md](docs/evals.md#private-fixture-store).
+
 ## State files
 
 Generated secrets that are only available at creation time (Supabase DB password, R2 token secret, JWT secret) are persisted to `scripts/bootstrap/.state.{env}.json`. These files are gitignored. Keep them safe. If the state file's R2 secret is lost, re-run the script with the `R2_*` values blank: it replaces the token and captures the new secret. While the state file still holds `r2_access_key_id` and `r2_secret_access_key`, a re-run reuses that pair without checking it against Cloudflare, so to rotate the token, or after deleting it in the Cloudflare dashboard, remove those two keys from the state file first. A pair set in `.env.bootstrap` takes precedence over both and is written back to the state file, so replace it with the new credentials, or blank it if bootstrap should mint the replacement.
