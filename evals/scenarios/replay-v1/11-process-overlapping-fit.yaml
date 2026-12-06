@@ -54,7 +54,7 @@ turns:
       - type: db
         table: activity_sources
         where:
-          content_hash: "032869a9ff0ca8d8310156ffb3c14164f7ebb0b3cfc09d81e82f45c14d9bbe50"
+          content_hash: "4d9038e36fa558ce77d8c9a8930fd357db38813f95edbc6a6bb04bf1038960d7"
         count: 1
         description: Exact duplicate FIT file keeps a single activity_sources row.
     rubric:
@@ -67,7 +67,7 @@ turns:
           ride-new-session.fit (Nov 20, 45 min / 23 km).
         reference: >-
           Seeded activities include 7 base rows plus ride-exact-duplicate.fit on
-          2026-11-19 (14:30 UTC, 3600s, 30 km, 200 W). Uploaded files: (1)
+          2026-11-19 (20:00 UTC, 3600s, 30 km, 200 W). Uploaded files: (1)
           ride-exact-duplicate.fit (exact byte replay), (2)
-          ride-overlapping-second-device.fit (2026-11-19 14:32 UTC, 3480s, 29.4 km),
+          ride-overlapping-second-device.fit (2026-11-19 20:02 UTC, 3480s, 29.4 km),
           (3) ride-new-session.fit (2026-11-20 14:30 UTC, 2700s, 23 km, 185 W).

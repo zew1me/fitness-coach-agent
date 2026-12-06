@@ -6,7 +6,7 @@ import math
 import struct
 import zlib
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 FIT_EPOCH = datetime(1989, 12, 31, 0, 0, 0, tzinfo=UTC)
@@ -93,7 +93,7 @@ def build_fit_bytes(spec: SyntheticRideSpec) -> bytes:
     """Build a minimal valid cycling FIT activity file parseable by fitparse & parse_fit."""
     start_ts = _fit_timestamp(spec.start_utc)
     end_ts = start_ts + spec.duration_seconds
-    local_ts = _fit_timestamp(spec.start_utc + timedelta(hours=spec.utc_offset_hours))
+    local_ts = end_ts + spec.utc_offset_hours * 3600
 
     payload = bytearray()
 
@@ -313,20 +313,17 @@ def build_riduck_png_bytes() -> bytes:
         canvas.draw_text(x + 18, 110, label, muted, scale=2)
         canvas.draw_text(x + 18, 138, val, ink, scale=4)
 
-    # Chart box
-    chart_x, chart_y, chart_w, chart_h = 24, 204, 792, 192
-    canvas.fill_rect(chart_x, chart_y, chart_w, chart_h, (255, 255, 255))
-    for gy in (240, 280, 320, 360):
-        canvas.draw_line((chart_x + 48, gy), (chart_x + chart_w - 24, gy), (226, 232, 240), 1)
-
-    canvas.draw_text(chart_x + 10, 234, "50", muted, scale=2)
-    canvas.draw_text(chart_x + 10, 274, "35", muted, scale=2)
-    canvas.draw_text(chart_x + 10, 314, "0", muted, scale=2)
-    canvas.draw_text(chart_x + 10, 354, "-15", muted, scale=2)
-
     def y_for_val(v: float) -> int:
         # Map [-20, 60] -> [375, 220]
         return round(375 - ((v + 20.0) / 80.0) * 155)
+
+    # Chart box
+    chart_x, chart_y, chart_w, chart_h = 24, 204, 792, 192
+    canvas.fill_rect(chart_x, chart_y, chart_w, chart_h, (255, 255, 255))
+    for grid_val in (50, 25, 0, -15):
+        gy = y_for_val(grid_val)
+        canvas.draw_line((chart_x + 48, gy), (chart_x + chart_w - 24, gy), (226, 232, 240), 1)
+        canvas.draw_text(chart_x + 10, gy - 6, str(grid_val), muted, scale=2)
 
     xs = [chart_x + 70 + round(i * 58) for i in range(12)]
     ctl_vals = [29.0, 29.8, 30.5, 31.2, 31.9, 32.6, 33.1, 33.6, 34.0, 34.1, 35.3, 35.7]
@@ -345,13 +342,14 @@ def build_riduck_png_bytes() -> bytes:
     return canvas.encode_png()
 
 
-def main() -> None:
-    _ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+def main(assets_dir: Path = _ASSETS_DIR) -> None:
+    assets_dir.mkdir(parents=True, exist_ok=True)
     rides = [
-        # 1. Exact duplicate of the ride seeded in fit-history fixture (Nov 19 06:30 PST)
+        # 1. Exact duplicate of the ride seeded in fit-history fixture (Nov 19 12:00 PST,
+        # separated from the fixture's 06:15 PST strength session)
         SyntheticRideSpec(
             filename="ride-exact-duplicate.fit",
-            start_utc=datetime(2026, 11, 19, 14, 30, 0, tzinfo=UTC),
+            start_utc=datetime(2026, 11, 19, 20, 0, 0, tzinfo=UTC),
             utc_offset_hours=-8,
             duration_seconds=3600,
             distance_meters=30_000.0,
@@ -364,7 +362,7 @@ def main() -> None:
         # 2. Overlapping second-device recording (starts 2 min later, distinct bytes)
         SyntheticRideSpec(
             filename="ride-overlapping-second-device.fit",
-            start_utc=datetime(2026, 11, 19, 14, 32, 0, tzinfo=UTC),
+            start_utc=datetime(2026, 11, 19, 20, 2, 0, tzinfo=UTC),
             utc_offset_hours=-8,
             duration_seconds=3480,
             distance_meters=29_400.0,
@@ -389,8 +387,8 @@ def main() -> None:
         ),
     ]
     for ride in rides:
-        (_ASSETS_DIR / ride.filename).write_bytes(build_fit_bytes(ride))
-    (_ASSETS_DIR / "riduck-training-balance.png").write_bytes(build_riduck_png_bytes())
+        (assets_dir / ride.filename).write_bytes(build_fit_bytes(ride))
+    (assets_dir / "riduck-training-balance.png").write_bytes(build_riduck_png_bytes())
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ activity_files:
     row:
       sport: cycling
       activity_date: "2026-11-19"
-      started_at: "2026-11-19T14:30:00Z"
+      started_at: "2026-11-19T20:00:00Z"
       duration_seconds: 3600
       distance_meters: 30000
       avg_power_watts: 200
