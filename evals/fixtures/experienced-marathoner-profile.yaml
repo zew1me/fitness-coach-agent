@@ -1,0 +1,42 @@
+# Base profile and running thresholds for the Experienced Marathoner persona (#617).
+# Shared parent so race-prep, post-lull, maintenance, and compliance-response variants
+# each control their own schedule_availability, goals, plans, and dated activities
+# without colliding on unique constraints.
+description: Experienced Marathoner base profile and running thresholds (pseudonymized).
+provenance: pseudonymized
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Jordan
+        biological_sex: not_specified
+        hormone_status: not_specified
+        birth_date: "1988-09-14"
+        weight_kg: 68
+        weight_source: user
+        resting_hr_bpm: 49
+        max_hr_bpm: 186
+        max_hr_source: file
+        primary_sports: [running]
+        weekly_available_hours: 7
+        coaching_state: active
+        constraints:
+          - Weekday runs in the morning before work; long runs on Saturdays.
+        injuries_rehab: []
+        notes: >-
+          Experienced marathoner (4 prior marathons, PR 3:56). Comfortable with pace,
+          mileage, and CTL/ATL/TSB numbers.
+
+  # Running thresholds consistent with ~3:55-4:00 realistic marathon fitness
+  # (LT2 ~4:55/km / 7:55/mi; LT1 ~5:35/km / 8:59/mi).
+  - table: sport_thresholds
+    rows:
+      - sport: running
+        lt1_pace_sec_per_km: 335
+        lt1_hr_bpm: 148
+        lt2_pace_sec_per_km: 295
+        lt2_hr_bpm: 170
+        estimation_method: race_time
+        confidence: high
+        effective_from: "@day-60"
+        source: user

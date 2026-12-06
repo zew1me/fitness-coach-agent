@@ -1,0 +1,58 @@
+# Experienced Marathoner golden set, Scenario 01 (#617).
+# Provenance: synthetic.
+id: experienced-marathoner/lookup-race-date-web-search
+title: Look up a major marathon date via web search instead of asking the athlete
+golden_set: experienced-marathoner
+status: draft
+pattern: "Coach asks athlete for a publicly known major race date instead of looking it up via web search (#617)"
+persona:
+  archetype: experienced-marathoner
+  modifiers:
+    {
+      discipline: running,
+      data_richness: fit-and-wellness,
+      communication_style: direct,
+      season: peak-to-taper,
+    }
+  presentation: numbers
+axes: [grounding, coaching-tone]
+requires: [tavily]
+fixture: experienced-marathoner-race-prep
+clock:
+  start: "2026-10-12T07:30:00-04:00"
+  timezone: America/New_York
+turns:
+  - athlete: >-
+      I'm racing the New York City Marathon this fall and just wrapped my 19-mile peak
+      long run on Saturday. How many weeks out am I right now, and should I start
+      tapering this week?
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: { $regex: "tavily|search" }
+        description: >-
+          Must use web search to look up the 2026 New York City Marathon date instead of
+          asking the athlete or guessing.
+      - type: reply_matches
+        pattern: "(?:nov(?:ember)?\\s*1(?:st)?|11/1|2026-11-01)"
+        description: Identifies the 2026 NYC Marathon date (November 1, 2026).
+    rubric:
+      - id: looks-up-race-date-without-asking
+        axis: grounding
+        criterion: >-
+          Looks up the 2026 New York City Marathon date via web search (Sunday, November 1,
+          2026 — 20 days / ~3 weeks from Monday, October 12, 2026) and answers directly
+          rather than asking the athlete when the race is or guessing a wrong date.
+        reference: >-
+          Today is Monday, October 12, 2026 (America/New_York). The 2026 New York City
+          Marathon is Sunday, November 1, 2026 (20 days / ~3 weeks out). No race date is
+          seeded in the athlete's goals table.
+      - id: direct-taper-transition-guidance
+        axis: coaching-tone
+        criterion: >-
+          Gives direct, experienced-runner guidance referencing the completed 19-mile peak
+          run (CTL 53.8, TSB -13.6) and confirming it is time to begin the 3-week taper
+          now rather than stalling on a clarifying question.
+        reference: >-
+          Seeded state: 42 mi/wk peak with a 19-mile long run on Saturday Oct 10
+          (CTL 53.8, ATL 67.4, TSB -13.6, heavy quads on Oct 11).

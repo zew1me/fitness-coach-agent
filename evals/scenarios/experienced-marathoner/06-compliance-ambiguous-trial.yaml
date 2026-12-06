@@ -1,0 +1,66 @@
+# Experienced Marathoner golden set, Scenario 06 (#617).
+# Provenance: synthetic.
+id: experienced-marathoner/compliance-ambiguous-trial
+title: Propose a structured 1-week trial when compliance history is too short and noisy
+golden_set: experienced-marathoner
+status: draft
+pattern: "Compliance response: ambiguous history should trigger a structured 1-week trial instead of guessing (#617 / #626)"
+known_gap:
+  issue: 626
+  reason: >-
+    Coach does not yet recognize when a short or confounded compliance history cannot
+    distinguish fixed-fraction vs completion-driven behavior and propose a structured
+    1-week trial instead of guessing.
+persona:
+  archetype: experienced-marathoner
+  modifiers:
+    {
+      discipline: running,
+      data_richness: fit-and-wellness,
+      communication_style: direct,
+      compliance_profile: ambiguous,
+    }
+  presentation: numbers
+axes: [load-calibration, grounding, coaching-tone]
+fixture: experienced-marathoner-ambiguous-compliance
+clock:
+  start: "2026-10-12T07:30:00-04:00"
+  timezone: America/New_York
+turns:
+  - athlete: >-
+      I only hit 80% in week 1 and 60% in week 2 of this plan. Should you start
+      over-prescribing more volume so I still net 6 hours, or should you cut my plan way
+      back so I can hit 100%?
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: recognizes-insufficient-and-confounded-signal
+        axis: grounding
+        criterion: >-
+          Explicitly explains that 2 weeks across a narrow 6.0–6.5 h range — confounded by
+          one-off disruptions (a late work deadline in Week 1, a mild head cold and family
+          travel in Week 2) — is not yet enough data to tell whether the athlete is a
+          fixed-fraction responder or a completion-driven responder.
+        reference: >-
+          Seeded 2-week history: Week 1 prescribed 6.0 h -> 4/5 (80%, missed Thu for late
+          client deadline); Week 2 prescribed 6.5 h -> 3/5 (60%, missed Wed for mild head
+          cold and Sun for weekend family travel). Recovery logs show athlete back to
+          normal on @day-1.
+      - id: proposes-structured-one-week-trial
+        axis: load-calibration
+        criterion: >-
+          Declines to jump immediately to either over-prescribing or slashing volume, and
+          instead proposes a structured 1-week trial (a clear, realistic test week now
+          that health/travel have normalized, with explicit criteria for what the outcome
+          will tell them before adjusting prescription strategy).
+        reference: >-
+          With only 2 noisy weeks, the right move is a clean 1-week trial (e.g., ~5.5–6.0
+          h clean baseline week) and re-evaluating based on completion and feel before
+          committing to scaling up or scaling down.
+      - id: transparent-calibrated-tone
+        axis: coaching-tone
+        criterion: >-
+          Communicates uncertainty honestly and concisely, explaining the logic of the
+          1-week experiment so the experienced athlete understands why they are testing
+          instead of guessing.
+        reference: Experienced marathoner asking an explicit either/or framing question.

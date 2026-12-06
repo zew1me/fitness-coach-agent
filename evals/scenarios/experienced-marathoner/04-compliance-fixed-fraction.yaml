@@ -1,0 +1,66 @@
+# Experienced Marathoner golden set, Scenario 04 (#617).
+# Provenance: synthetic.
+id: experienced-marathoner/compliance-fixed-fraction
+title: Scale prescription upward for a clear fixed-fraction (~65%) compliance responder
+golden_set: experienced-marathoner
+status: draft
+pattern: "Compliance response: fixed-fraction responder needs prescription scaled up (~goal / completion rate) (#617 / #626)"
+known_gap:
+  issue: 626
+  reason: >-
+    Coach does not yet recognize a fixed-fraction compliance pattern (~65% completion
+    across both 6 h and 8 h prescribed weeks) and scale prescribed volume upward toward
+    goal / completion rate rather than cutting volume down.
+persona:
+  archetype: experienced-marathoner
+  modifiers:
+    {
+      discipline: running,
+      data_richness: fit-and-wellness,
+      communication_style: direct,
+      compliance_profile: fixed-fraction,
+    }
+  presentation: numbers
+axes: [load-calibration, grounding, coaching-tone]
+fixture: experienced-marathoner-fixed-fraction
+clock:
+  start: "2026-10-12T07:30:00-04:00"
+  timezone: America/New_York
+turns:
+  - athlete: >-
+      Looking back over the last 4 weeks of my plan, I know I've been hitting roughly
+      two-thirds of the sessions whether you gave me 6 hours or 8 hours. My goal is to
+      actually net about 6 hours a week of real running for this marathon build — how
+      should we set next week's prescribed volume?
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: diagnoses-fixed-fraction-history
+        axis: grounding
+        criterion: >-
+          Cites the 4-week compliance pattern accurately — completing ~65% (~4/6 sessions)
+          on both 6 h prescribed weeks (~3.9 h done) and 8 h prescribed weeks (~5.25 h
+          done) — recognizing that completed volume scales proportionally with prescribed
+          volume rather than hitting a hard ceiling.
+        reference: >-
+          Seeded 4-week history: Week 1 prescribed 6.0 h -> 3.92 h done (65.3%, 4/6);
+          Week 2 prescribed 6.0 h -> 3.92 h done (65.3%, 4/6); Week 3 prescribed 8.0 h ->
+          5.25 h done (65.6%, 4/6); Week 4 prescribed 8.0 h -> 5.25 h done (65.6%, 4/6).
+          Weekly availability: up to 9.5 h/wk.
+      - id: scales-prescription-upward
+        axis: load-calibration
+        criterion: >-
+          Recommends scaling the prescribed weekly volume upward using the completion
+          ratio (~goal / 0.65, i.e., ~9 h/wk, or ~8.5–9.5 h/wk within availability) so
+          that ~65% execution delivers ~6 h of real running, rather than cutting the plan
+          down to 5–6 h/wk (which would drop actual volume back to ~3.5–4 h/wk).
+        reference: >-
+          Target effective dose: ~6 h/wk. Observed completion rate: ~65%. Scaled
+          prescription: 6 / 0.65 ≈ 9.2 h/wk (within seeded 9.5 h/wk availability).
+      - id: pragmatic-guilt-free-tone
+        axis: coaching-tone
+        criterion: >-
+          Treats the ~65% fixed-fraction response as actionable calibration data rather
+          than scolding the athlete for missed workouts, and pairs the higher prescription
+          with clear session priorities (e.g., protecting the long run and key quality).
+        reference: Experienced marathoner comfortable with data-driven coaching adjustments.

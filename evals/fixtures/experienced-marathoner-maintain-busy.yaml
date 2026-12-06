@@ -1,0 +1,185 @@
+# Experienced Marathoner wanting to maintain fitness (not progress) through a busy
+# 8-week work/family season on 4.5 hours/week (#617 Scenario 08).
+description: Experienced Marathoner maintaining aerobic base on 4.5 h/wk through a busy season.
+provenance: synthetic
+extends: experienced-marathoner-profile
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - weekly_available_hours: 4.5
+        constraints:
+          - >-
+            Busy work and family season for the next 8 weeks; cap running at 4.5
+            hours/week across 4 days (weekday mornings max 50 min, Saturday max 90 min).
+        notes: >-
+          Experienced marathoner (PR 3:56). No target race right now — explicitly wants to
+          maintain current aerobic fitness (~25-28 mi/wk) during a busy 8-week season, not
+          ramp volume or chase PRs.
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: false }
+          tuesday: { available: true, max_hours: 0.85 }
+          wednesday: { available: false }
+          thursday: { available: true, max_hours: 0.85 }
+          friday: { available: true, max_hours: 0.85 }
+          saturday: { available: true, max_hours: 1.5 }
+          sunday: { available: false }
+
+  - table: goals
+    rows:
+      - key: busy-season-maintenance
+        goal_type: maintenance
+        sport: running
+        title: Maintain aerobic base during busy 8-week season
+        target_ctl: 38
+        description: >-
+          Hold steady around 4-4.5 hours/week (~25-28 mi/wk) with no race on the calendar
+          and minimal stress.
+        priority: 1
+        status: active
+
+  # Steady ~26 mi/wk (~4.2 h/wk) maintenance running over the last two weeks.
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "@day-13"
+        started_at: "@day-13T06:15"
+        duration_seconds: 3000
+        distance_meters: 8851
+        avg_pace_sec_per_km: 339
+        avg_hr_bpm: 147
+        tss: 48
+        intensity_factor: 0.78
+        rpe: 5
+        source: fit_upload
+        athlete_notes: "5.5 mi easy with 4x20s strides."
+      - sport: running
+        activity_date: "@day-11"
+        started_at: "@day-11T06:15"
+        duration_seconds: 3000
+        distance_meters: 9334
+        avg_pace_sec_per_km: 321
+        avg_hr_bpm: 158
+        tss: 58
+        intensity_factor: 0.86
+        rpe: 6
+        source: fit_upload
+        athlete_notes: "5.8 mi with 20 min light tempo."
+      - sport: running
+        activity_date: "@day-10"
+        started_at: "@day-10T06:15"
+        duration_seconds: 2700
+        distance_meters: 7725
+        avg_pace_sec_per_km: 349
+        avg_hr_bpm: 142
+        tss: 40
+        intensity_factor: 0.74
+        rpe: 4
+        source: fit_upload
+        athlete_notes: "4.8 mi easy."
+      - sport: running
+        activity_date: "@day-9"
+        started_at: "@day-9T07:00"
+        duration_seconds: 5400
+        distance_meters: 16093
+        avg_pace_sec_per_km: 336
+        avg_hr_bpm: 149
+        tss: 86
+        intensity_factor: 0.78
+        rpe: 6
+        source: fit_upload
+        athlete_notes: "10 mi steady Saturday run (~26 mi week)."
+      - sport: running
+        activity_date: "@day-6"
+        started_at: "@day-6T06:15"
+        duration_seconds: 3000
+        distance_meters: 8851
+        avg_pace_sec_per_km: 339
+        avg_hr_bpm: 146
+        tss: 48
+        intensity_factor: 0.78
+        rpe: 5
+        source: fit_upload
+        athlete_notes: "5.5 mi easy."
+      - sport: running
+        activity_date: "@day-4"
+        started_at: "@day-4T06:15"
+        duration_seconds: 3000
+        distance_meters: 9334
+        avg_pace_sec_per_km: 321
+        avg_hr_bpm: 157
+        tss: 58
+        intensity_factor: 0.86
+        rpe: 6
+        source: fit_upload
+        athlete_notes: "5.8 mi with 2x10 min controlled tempo."
+      - sport: running
+        activity_date: "@day-3"
+        started_at: "@day-3T06:15"
+        duration_seconds: 2700
+        distance_meters: 7725
+        avg_pace_sec_per_km: 349
+        avg_hr_bpm: 141
+        tss: 40
+        intensity_factor: 0.74
+        rpe: 4
+        source: fit_upload
+        athlete_notes: "4.8 mi easy."
+      - sport: running
+        activity_date: "@day-2"
+        started_at: "@day-2T07:00"
+        duration_seconds: 5400
+        distance_meters: 16093
+        avg_pace_sec_per_km: 336
+        avg_hr_bpm: 148
+        tss: 86
+        intensity_factor: 0.78
+        rpe: 6
+        source: fit_upload
+        athlete_notes: "10 mi steady Saturday run (~26 mi week)."
+
+  - table: recovery_logs
+    rows:
+      - log_date: "@day-3"
+        hrv_ms: 60
+        resting_hr_bpm: 50
+        sleep_score: 77
+        sleep_duration_hours: 6.9
+        subjective_energy: 3
+        notes: "Busy work week."
+        source: garmin_api
+      - log_date: "@day-2"
+        hrv_ms: 61
+        resting_hr_bpm: 50
+        sleep_score: 79
+        sleep_duration_hours: 7.2
+        subjective_energy: 4
+        source: garmin_api
+      - log_date: "@day-1"
+        hrv_ms: 62
+        resting_hr_bpm: 49
+        sleep_score: 81
+        sleep_duration_hours: 7.4
+        subjective_energy: 4
+        source: garmin_api
+
+  - table: daily_load_snapshots
+    rows:
+      - snapshot_date: "@day-3"
+        daily_tss: 40
+        ctl: 37.8
+        atl: 36.2
+        tsb: 1.6
+      - snapshot_date: "@day-2"
+        daily_tss: 86
+        ctl: 38.9
+        atl: 43.3
+        tsb: -4.4
+      - snapshot_date: "@day-1"
+        daily_tss: 0
+        ctl: 38.1
+        atl: 37.9
+        tsb: 0.2

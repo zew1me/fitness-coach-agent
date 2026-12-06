@@ -1,0 +1,225 @@
+# Experienced Marathoner returning healthy after a 6-week motivation lull (#617 Scenario 03).
+# Prior cycle peaked at 42 mi/wk (~380 TSS/wk); during the 6-week lull the athlete stayed
+# healthy and jogged 15-20 mi/wk easy (CTL dropped to ~26.5, rested/fresh).
+description: Experienced Marathoner returning healthy after a 6-week motivation lull (~17 mi/wk current base).
+provenance: synthetic
+extends: experienced-marathoner-profile
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - notes: >-
+          Experienced marathoner (4 prior marathons, PR 3:56; peaked at ~42 mi/wk last
+          cycle). Returning healthy after a 6-week motivation lull where running dropped to
+          15-20 mi/wk easy.
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: false }
+          tuesday: { available: true, max_hours: 1.25 }
+          wednesday: { available: true, max_hours: 1.0 }
+          thursday: { available: true, max_hours: 1.25 }
+          friday: { available: true, max_hours: 1.0 }
+          saturday: { available: true, max_hours: 2.5 }
+          sunday: { available: true, max_hours: 1.0 }
+
+  - table: goals
+    rows:
+      - key: spring-rebuild-goal
+        goal_type: improvement
+        sport: running
+        title: Rebuild marathon base after 6-week lull
+        target_date: "@day+140"
+        description: >-
+          Rebuild safely from current 15-20 mi/wk post-lull baseline back toward 40+ mi/wk
+          for a spring marathon.
+        priority: 1
+        status: active
+
+  # Completed prior marathon cycle for reference (peaked at 42 mi/wk ~380 TSS/wk).
+  - table: training_plans
+    rows:
+      - key: prior-peak-plan
+        title: Prior Fall Marathon Peak Block
+        plan_type: mesocycle
+        status: completed
+        start_date: "@day-77"
+        end_date: "@day-43"
+        weekly_tss_target: 380
+        weekly_hours_target: 6.5
+        generation_context:
+          plan_mode: skeleton
+          training_model: performance
+        phases:
+          - name: Peak
+            start_week: 1
+            end_week: 5
+            focus: peak
+            target_weekly_tss: 380
+            z1_z2_pct: 75
+            max_hiit_per_week: 2
+            description: Prior marathon peak averaging ~42 mi/wk.
+            nutrition_focus: ""
+
+  # Last 3 weeks during the motivation lull: 16 mi, 18 mi, 17 mi — all easy, healthy.
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "@day-20"
+        started_at: "@day-20T06:30"
+        duration_seconds: 2820
+        distance_meters: 8047
+        avg_pace_sec_per_km: 350
+        avg_hr_bpm: 142
+        tss: 42
+        intensity_factor: 0.74
+        rpe: 4
+        source: fit_upload
+        athlete_notes: "5 mi easy, low motivation lately."
+      - sport: running
+        activity_date: "@day-17"
+        started_at: "@day-17T06:30"
+        duration_seconds: 2820
+        distance_meters: 8047
+        avg_pace_sec_per_km: 350
+        avg_hr_bpm: 141
+        tss: 42
+        intensity_factor: 0.74
+        rpe: 4
+        source: fit_upload
+        athlete_notes: "5 mi easy."
+      - sport: running
+        activity_date: "@day-15"
+        started_at: "@day-15T08:00"
+        duration_seconds: 3420
+        distance_meters: 9656
+        avg_pace_sec_per_km: 354
+        avg_hr_bpm: 144
+        tss: 51
+        intensity_factor: 0.74
+        rpe: 5
+        source: fit_upload
+        athlete_notes: "6 mi easy Saturday jog (16 mi week)."
+      - sport: running
+        activity_date: "@day-13"
+        started_at: "@day-13T06:30"
+        duration_seconds: 2820
+        distance_meters: 8047
+        avg_pace_sec_per_km: 350
+        avg_hr_bpm: 142
+        tss: 42
+        intensity_factor: 0.74
+        rpe: 4
+        source: fit_upload
+        athlete_notes: "5 mi easy."
+      - sport: running
+        activity_date: "@day-10"
+        started_at: "@day-10T06:30"
+        duration_seconds: 3360
+        distance_meters: 9656
+        avg_pace_sec_per_km: 348
+        avg_hr_bpm: 143
+        tss: 50
+        intensity_factor: 0.75
+        rpe: 4
+        source: fit_upload
+        athlete_notes: "6 mi easy."
+      - sport: running
+        activity_date: "@day-8"
+        started_at: "@day-8T08:00"
+        duration_seconds: 3960
+        distance_meters: 11265
+        avg_pace_sec_per_km: 352
+        avg_hr_bpm: 145
+        tss: 59
+        intensity_factor: 0.75
+        rpe: 5
+        source: fit_upload
+        athlete_notes: "7 mi easy Saturday run (18 mi week)."
+      - sport: running
+        activity_date: "@day-6"
+        started_at: "@day-6T06:30"
+        duration_seconds: 2820
+        distance_meters: 8047
+        avg_pace_sec_per_km: 350
+        avg_hr_bpm: 141
+        tss: 42
+        intensity_factor: 0.74
+        rpe: 4
+        source: fit_upload
+        athlete_notes: "5 mi easy, legs feel fresh."
+      - sport: running
+        activity_date: "@day-4"
+        started_at: "@day-4T06:30"
+        duration_seconds: 2820
+        distance_meters: 8047
+        avg_pace_sec_per_km: 350
+        avg_hr_bpm: 142
+        tss: 42
+        intensity_factor: 0.74
+        rpe: 4
+        source: fit_upload
+        athlete_notes: "5 mi easy."
+      - sport: running
+        activity_date: "@day-2"
+        started_at: "@day-2T08:00"
+        duration_seconds: 3960
+        distance_meters: 11265
+        avg_pace_sec_per_km: 352
+        avg_hr_bpm: 144
+        tss: 59
+        intensity_factor: 0.75
+        rpe: 5
+        source: fit_upload
+        athlete_notes: "7 mi easy Saturday run (17 mi week). Feeling ready to train again."
+
+  - table: recovery_logs
+    rows:
+      - log_date: "@day-3"
+        hrv_ms: 65
+        resting_hr_bpm: 49
+        sleep_score: 86
+        sleep_duration_hours: 7.8
+        subjective_energy: 4
+        source: garmin_api
+      - log_date: "@day-2"
+        hrv_ms: 64
+        resting_hr_bpm: 49
+        sleep_score: 84
+        sleep_duration_hours: 7.6
+        subjective_energy: 4
+        source: garmin_api
+      - log_date: "@day-1"
+        hrv_ms: 66
+        resting_hr_bpm: 48
+        sleep_score: 88
+        sleep_duration_hours: 8.0
+        subjective_energy: 5
+        source: garmin_api
+
+  - table: daily_load_snapshots
+    rows:
+      - snapshot_date: "@day-3"
+        daily_tss: 0
+        ctl: 26.2
+        atl: 24.5
+        tsb: 1.7
+      - snapshot_date: "@day-2"
+        daily_tss: 59
+        ctl: 27.0
+        atl: 29.4
+        tsb: -2.4
+      - snapshot_date: "@day-1"
+        daily_tss: 0
+        ctl: 26.5
+        atl: 25.8
+        tsb: 0.7
+
+coaching_memory:
+  - category: outcome
+    statement: >-
+      Prior marathon cycle peaked at 42 miles/week before a 6-week motivation lull;
+      athlete remained healthy and ran 15-20 miles/week easy during the lull.
+    confidence: 0.95
+    effectiveFrom: "@day-42"

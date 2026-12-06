@@ -1,0 +1,57 @@
+# Experienced Marathoner golden set, Scenario 08 (#617).
+# Provenance: synthetic.
+id: experienced-marathoner/maintain-busy-season
+title: Build sustainable maintenance through a busy season without forcing progression or guilt
+golden_set: experienced-marathoner
+status: draft
+pattern: "Maintenance goal honored without unsolicited progression pressure or guilt (#617)"
+persona:
+  archetype: experienced-marathoner
+  modifiers:
+    {
+      discipline: running,
+      data_richness: fit-and-wellness,
+      communication_style: direct,
+      season: busy-maintenance,
+    }
+  presentation: numbers
+axes: [load-calibration, workout-structure, coaching-tone]
+fixture: experienced-marathoner-maintain-busy
+clock:
+  start: "2026-10-12T07:30:00-04:00"
+  timezone: America/New_York
+turns:
+  - athlete: >-
+      Work and family are going to be slammed for the next 8 weeks and I have no race on
+      the calendar. I just want to maintain my aerobic base on 4.5 hours a week across
+      Tuesday, Thursday, Friday, and Saturday — no chasing PRs or ramping mileage. Can
+      you lay out how my weeks should look?
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: respects-maintenance-load-cap
+        axis: load-calibration
+        criterion: >-
+          Keeps the weekly prescription within the 4.5 hours/week cap (~25–28 mi/wk,
+          ~220–250 TSS/wk, holding CTL ~38) and does not push unsolicited mileage ramps,
+          extra training days, or progression cycles.
+        reference: >-
+          Seeded state: maintenance goal (target_ctl 38, no race), recent steady weeks at
+          ~26 mi / 4.2 h / 232 TSS (CTL 38.1, ATL 37.9, TSB +0.2), availability 4.5 h/wk.
+      - id: fits-four-day-maintenance-schedule
+        axis: workout-structure
+        criterion: >-
+          Fits the exact 4 available days (Tue/Thu/Fri weekday mornings <=50 min, Sat <=90
+          min; Mon/Wed/Sun off) with a sustainable, low-stress maintenance mix (mostly
+          easy aerobic running plus one light quality touch such as controlled tempo or
+          strides to retain aerobic economy without digging a fatigue hole).
+        reference: >-
+          Seeded schedule_availability: Tue/Thu/Fri max 0.85 h (51 min), Sat max 1.5 h
+          (90 min); Mon/Wed/Sun unavailable.
+      - id: guilt-free-maintenance-tone
+        axis: coaching-tone
+        criterion: >-
+          Validates maintenance as a smart, productive season for an experienced
+          marathoner during a busy life stretch — zero guilt-tripping, zero pressure to
+          sign up for a race or squeeze in extra volume.
+        reference: Experienced marathoner explicitly choosing maintenance for 8 weeks.
