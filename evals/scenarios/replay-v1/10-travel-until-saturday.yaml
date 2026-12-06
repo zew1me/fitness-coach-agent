@@ -7,7 +7,7 @@ golden_set: replay-v1
 status: draft # expected outcomes pending the athlete's review (#613)
 pattern: "Temporal staleness: expired constraints must stop shaping advice (#610 §19)"
 known_gap:
-  issue: 621
+  issue: 627
   reason: >-
     First run used update_schedule for Saturday Nov 21 only without coaching memory,
     and Turn 3 called get_active_plan without find_plan_workout so it missed the
