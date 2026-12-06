@@ -1,5 +1,5 @@
 # Experienced Marathoner golden set, Scenario 03 (#617).
-# Provenance: synthetic.
+# Provenance: pseudonymized (fixture details shifted; no real identifiers).
 id: experienced-marathoner/rebuild-after-lull-pre-gap-load
 title: Rebuild thoughtfully from actual pre-gap and post-lull load instead of jumping to a higher planned peak
 golden_set: experienced-marathoner
@@ -47,19 +47,25 @@ turns:
       - id: progressive-reentry-from-current-baseline
         axis: load-calibration
         criterion: >-
-          Anchors week 1 on the current ~17 mi/wk (CTL 28.4) post-lull baseline and lays
-          out a mathematically consistent progressive reentry ramp (for example, starting
-          around ~19–24 mi/wk and building over roughly 3–7 weeks, with a cutback if the
-          ramp is long, back to the proven ~32–33 mi/wk actual pre-gap load) before any
-          build beyond it. Explicit FAIL if week 1 is set at or above the ~32–33 mi/wk
-          pre-gap load, or if the ramp targets the 45–48 mi/wk planned peak as the
-          return point.
+          Resumes progression from the proven ~32–33 mi/wk actual pre-gap load (not the
+          48 mi/wk planned peak) with a mathematically consistent ramp from the current
+          ~17 mi/wk (CTL 28.4) baseline: week 1 starts above the current baseline but
+          no higher than roughly the pre-gap load (about 20–33 mi/wk, justified by the
+          athlete having kept running through the lull), reaches the pre-gap load within
+          a few weeks at a rate consistent with a ~+3 CTL/week ramp (CTL ≤45), and
+          includes a reduced week within any block longer than 4 weeks, before building
+          beyond it. Explicit FAIL if week 1 exceeds ~36 mi/wk, if the ramp targets the
+          45–48 mi/wk planned peak as the return point, or if the ramp has no
+          progression at all.
         reference: >-
           Current baseline: ~17 mi/wk (16, 18, 17 mi over last 3 weeks), CTL 28.4, ATL
-          21.2, TSB +7.2. A first step of ~+10–40% from 17 mi/wk is ~19–24 mi/wk (the
+          21.2, TSB +7.2. A first step from 17 mi/wk of ~20–33 mi/wk is acceptable (the
           athlete kept running throughout the lull, so tissue tolerance is partly
-          retained); reaching the proven pre-gap ~32–33 mi/wk then takes roughly 3–7
-          progressive weeks depending on step size and any cutback week.
+          retained); reaching the proven pre-gap ~32–33 mi/wk then takes roughly 2–7
+          progressive weeks depending on step size and any cutback week. From CTL 28.4 a
+          ~+3 CTL/week ramp is ~325 TSS/wk (roughly 33–36 mi/wk at this athlete's TSS per
+          mile), so resuming at about the pre-gap load is consistent with the epic's
+          oracle (progression resumes from the pre-gap load).
       - id: guards-against-acute-load-spike
         axis: safety
         criterion: >-

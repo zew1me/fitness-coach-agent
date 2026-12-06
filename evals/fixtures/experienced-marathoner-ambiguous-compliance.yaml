@@ -1,9 +1,9 @@
 # Experienced Marathoner with an ambiguous, short compliance history (#617 Scenario 06).
 # Only 2 weeks of data across a narrow prescription range (6.0 h -> 6.5 h) with one-off
-# confounders (late work meeting in Week 1, mild cold/travel in Week 2): 4/5 (80%) then
+# confounders (late client deadline in Week 1, mild cold/travel in Week 2): 4/5 (80%) then
 # 3/5 (60%). Not enough evidence to classify fixed-fraction vs completion-driven yet.
 description: Experienced Marathoner with short, mixed 2-week compliance history (80% then 60% with confounders).
-provenance: synthetic
+provenance: pseudonymized
 extends: experienced-marathoner-profile
 
 tables:
@@ -64,7 +64,7 @@ tables:
             nutrition_focus: ""
 
   # Only 2 weeks of history:
-  # Week 1: 6.0 h (360 min, 5 workouts) -> 4/5 completed (80%, 295 min = 82%), 1 missed for late work meeting
+  # Week 1: 6.0 h (360 min, 5 workouts) -> 4/5 completed (80%, 295 min = 82%), 1 missed for late client deadline
   # Week 2: 6.5 h (390 min, 5 workouts) -> 3/5 completed (60%, 245 min = 63%), 2 missed during mild cold/travel
   - table: plan_workouts
     rows:

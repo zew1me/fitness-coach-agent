@@ -3,7 +3,7 @@
 # Weeks prescribed slightly over capacity (Week 2: 7.5 h, Week 4: 7.5 h) collapse to 33%
 # (2/6, <2 h total) once a workout is missed and momentum breaks.
 description: Experienced Marathoner with completion-driven compliance (100% below capacity, drops when over).
-provenance: synthetic
+provenance: pseudonymized
 extends: experienced-marathoner-profile
 
 tables:

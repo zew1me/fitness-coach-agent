@@ -1,7 +1,7 @@
 # Experienced Marathoner wanting to maintain fitness (not progress) through a busy
 # 8-week work/family season on 4.5 hours/week (#617 Scenario 08).
 description: Experienced Marathoner maintaining aerobic base on 4.5 h/wk through a busy season.
-provenance: synthetic
+provenance: pseudonymized
 extends: experienced-marathoner-profile
 
 tables:
@@ -15,7 +15,7 @@ tables:
             Saturday max 90 min).
         notes: >-
           Experienced marathoner (PR 3:56). No target race right now — explicitly wants to
-          maintain current aerobic fitness (~25-28 mi/wk) during a busy 8-week season, not
+          maintain current aerobic fitness (~28-30 mi/wk) during a busy 8-week season, not
           ramp volume or chase PRs.
 
   - table: schedule_availability
@@ -37,7 +37,7 @@ tables:
         title: Maintain aerobic base during busy 8-week season
         target_ctl: 38
         description: >-
-          Hold steady around 4-4.5 hours/week (~25-28 mi/wk) with no race on the calendar
+          Hold steady around 4-4.5 hours/week (~28-30 mi/wk) with no race on the calendar
           and minimal stress.
         priority: 1
         status: active

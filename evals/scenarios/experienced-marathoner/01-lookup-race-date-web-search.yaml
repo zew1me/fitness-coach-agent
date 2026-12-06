@@ -1,5 +1,5 @@
 # Experienced Marathoner golden set, Scenario 01 (#617).
-# Provenance: synthetic.
+# Provenance: pseudonymized (fixture details shifted; no real identifiers).
 id: experienced-marathoner/lookup-race-date-web-search
 title: Look up a major marathon date via web search instead of asking the athlete
 golden_set: experienced-marathoner

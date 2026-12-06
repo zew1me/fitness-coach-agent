@@ -56,7 +56,7 @@ tables:
         intensity_factor: 0.90
         rpe: 7
         source: fit_upload
-        athlete_notes: "8 mi total with 3x10 min at threshold (~7:55-8:00/mi)."
+        athlete_notes: "8 mi total with 3x10 min at threshold (~8:25-8:30/mi)."
       - sport: running
         activity_date: "@day-10"
         started_at: "@day-10T06:30"
@@ -116,7 +116,7 @@ tables:
         intensity_factor: 0.90
         rpe: 8
         source: fit_upload
-        athlete_notes: "7 mi with 4x1 mi around 8:00/mi threshold."
+        athlete_notes: "7 mi with 4x1 mi around 8:25/mi threshold."
       - sport: running
         activity_date: "@day-3"
         started_at: "@day-3T06:30"

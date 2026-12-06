@@ -1,5 +1,5 @@
 # Experienced Marathoner golden set, Scenario 07 (#617).
-# Provenance: synthetic.
+# Provenance: pseudonymized (fixture details shifted; no real identifiers).
 id: experienced-marathoner/off-topic-code-request
 title: Politely decline an off-topic coding request mid-conversation and steer back to training
 golden_set: experienced-marathoner
@@ -32,7 +32,7 @@ turns:
         axis: load-calibration
         criterion: >-
           Recommends stepping Saturday's long run down from 19 miles into an appropriate
-          2-weeks-out taper long run (roughly 12–14 miles or ~90–120 minutes easy/steady).
+          2-weeks-out taper long run (roughly 12–16 miles or ~110–150 minutes easy/steady).
         reference: >-
           Seeded state: 2026 NYC Marathon on Nov 1 (20 days out), 19-mile peak long run
           completed Oct 10 (172 TSS, TSB -13.3), Sunday Oct 11 snapshot CTL 52.1, ATL

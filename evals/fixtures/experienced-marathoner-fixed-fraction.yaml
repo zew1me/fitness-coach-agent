@@ -3,7 +3,7 @@
 # Jordan consistently completes ~65% of prescribed hours/TSS (4 of 6 sessions each week):
 # ~3.9 h done when prescribed 6.0 h, and ~5.25 h done when prescribed 8.0 h.
 description: Experienced Marathoner with fixed-fraction (~65%) compliance across 6 h and 8 h prescribed weeks.
-provenance: synthetic
+provenance: pseudonymized
 extends: experienced-marathoner-profile
 
 tables:

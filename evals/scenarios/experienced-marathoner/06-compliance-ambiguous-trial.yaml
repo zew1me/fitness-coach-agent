@@ -1,5 +1,5 @@
 # Experienced Marathoner golden set, Scenario 06 (#617).
-# Provenance: synthetic.
+# Provenance: pseudonymized (inherits the shared profile; dated activity series are synthetic).
 id: experienced-marathoner/compliance-ambiguous-trial
 title: Propose a structured 1-week trial when compliance history is too short and noisy
 golden_set: experienced-marathoner
@@ -44,7 +44,7 @@ turns:
         axis: grounding
         criterion: >-
           Explicitly explains that 2 weeks across a narrow 6.0–6.5 h range — confounded by
-          one-off disruptions (a late work deadline in Week 1, a mild head cold and family
+          one-off disruptions (a late client deadline in Week 1, a mild head cold and family
           travel in Week 2) — is not yet enough data to tell whether the athlete is a
           fixed-fraction responder or a completion-driven responder.
         reference: >-

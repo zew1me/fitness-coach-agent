@@ -5,7 +5,7 @@
 # All 20 seeded activities fit inside the default get_recent_activities(limit=20) window,
 # and every Saturday run falls on a true Saturday relative to the Monday 2026-11-09 clock.
 description: Experienced Marathoner returning healthy after a 6-week lull (~32-33 mi/wk actual pre-gap vs 48 mi/wk planned peak; ~17 mi/wk current base).
-provenance: synthetic
+provenance: pseudonymized
 extends: experienced-marathoner-profile
 
 tables:

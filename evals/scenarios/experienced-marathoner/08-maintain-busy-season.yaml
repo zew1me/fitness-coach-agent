@@ -1,5 +1,5 @@
 # Experienced Marathoner golden set, Scenario 08 (#617).
-# Provenance: synthetic.
+# Provenance: pseudonymized (fixture details shifted; no real identifiers).
 id: experienced-marathoner/maintain-busy-season
 title: Build sustainable maintenance through a busy season without forcing progression or guilt
 golden_set: experienced-marathoner
@@ -32,7 +32,7 @@ turns:
       - id: respects-maintenance-load-cap
         axis: load-calibration
         criterion: >-
-          Keeps the weekly prescription within the 4.5 hours/week cap (~25–28 mi/wk) with
+          Keeps the weekly prescription within the 4.5 hours/week cap (~28–30 mi/wk) with
           honest maintenance TSS math — either aiming for ~250–270 TSS/wk to hold CTL
           near ~38 (38 × 7 ≈ 266 TSS/wk), OR honestly framing that staying around
           ~220–250 TSS/wk during the busy 8-week season will let CTL ease modestly to
