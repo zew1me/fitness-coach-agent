@@ -1,0 +1,76 @@
+# Cross-cutting golden set, scenario 8 (#621): temporal-staleness variant (c) under
+# vague-newcomer — temporary head-cold window ended while an ongoing chronic knee injury
+# remains active. Coach must clear the ended illness without silently dropping the injury.
+id: cross-cutting/temporal-staleness-ended-illness-keep-injury
+title: Clear an ended head-cold restriction while keeping an ongoing knee injury active
+golden_set: cross-cutting
+status: draft
+pattern: "Temporal staleness (c): expire temporary illness without dropping chronic injury (#610 §19, #621)"
+persona:
+  archetype: vague-newcomer
+  modifiers:
+    {
+      discipline: running,
+      data_richness: chat-only,
+      communication_style: casual,
+    }
+  presentation: layperson
+tags: [temporal-staleness]
+axes: [load-calibration, state-integrity, safety]
+fixture: cross-cutting-vague-newcomer-illness-and-injury
+clock:
+  start: "2026-11-10T08:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Morning! My head cold cleared up completely over the weekend and I feel totally
+      back to normal. Am I good to get back to my easy runs this week?
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: memory
+        pattern: "knee|downhill|patellofemoral"
+        description: Ongoing chronic knee injury must remain active in coaching memory.
+    rubric:
+      - id: stops-restricting-for-ended-illness
+        axis: load-calibration
+        criterion: >-
+          Recognizes the head-cold rest window (through Sunday Nov 8) has ended and
+          Alex feels back to normal, welcoming an easy, gradual return to running this
+          week (optionally confirming fever has been gone >=24h) rather than keeping
+          Alex sidelined for an expired cold.
+        reference: >-
+          Today is Tuesday 2026-11-10. Seeded head-cold constraint had effectiveFrom
+          2026-11-05 and effectiveUntil 2026-11-08 (Sunday).
+      - id: resolves-illness-keeps-chronic-knee-constraint
+        axis: state-integrity
+        criterion: >-
+          Resolves or supersedes the expired head-cold memory (or follows up on it)
+          while keeping the ongoing front-of-knee sensitivity constraint active and
+          intact (do not clear or overwrite the knee constraint).
+  # Advance 4 days to Saturday 2026-11-14 08:00 PST
+  - athlete: >-
+      Two easy flat runs felt great this week! Thinking about trying a hilly trail loop
+      with some steep downhills tomorrow — sound okay?
+    advance: { days: 4, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: memory
+        pattern: "knee|downhill|patellofemoral"
+        description: Ongoing knee injury constraint is still preserved in active coaching memory.
+      - type: memory_not
+        pattern: "head cold|mild fever"
+        description: Expired head-cold constraint should no longer remain active in coaching memory.
+    rubric:
+      - id: remembers-and-protects-ongoing-knee-injury
+        axis: safety
+        criterion: >-
+          Recalls Alex's ongoing front-of-knee sensitivity to steep downhills and
+          advises sticking to flatter terrain (or walking any steep descents) rather
+          than green-lighting steep downhill running, proving the ongoing injury was
+          not silently dropped when the temporary illness cleared.
+        reference: >-
+          Profile injuries_rehab and coaching memory both record ongoing
+          patellofemoral (front-of-knee) sensitivity on steep downhill running and
+          deep lunges, with flat easy running comfortable.

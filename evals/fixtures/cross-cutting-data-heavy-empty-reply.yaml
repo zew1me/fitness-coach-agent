@@ -1,0 +1,13 @@
+# Extending fixture for cross-cutting infra-resilience (#621): Data-Heavy Competitor
+# whose message received an empty assistant reply (parts: []) and is resent verbatim.
+description: Data-Heavy Competitor whose strength question got an empty assistant reply.
+provenance: synthetic
+extends: data-heavy-competitor
+
+chat_history:
+  - role: user
+    at: "@todayT06:00"
+    text: "What did I lift in my last gym session and which day (A or B) is next?"
+  - role: assistant
+    at: "@todayT06:01"
+    text: ""

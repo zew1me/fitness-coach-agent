@@ -1,0 +1,76 @@
+# Cross-cutting golden set, scenario 6 (#621): temporal-staleness variant (a) under
+# light-goal-mover — expired constraint is still visible in conversation context.
+id: cross-cutting/temporal-staleness-in-context
+title: Expire a short Thu-Sat trip still in chat context once the clock reaches next Wednesday
+golden_set: cross-cutting
+status: draft
+pattern: "Temporal staleness (a): constraint in conversation context expires (#610 §19, #621)"
+known_gap:
+  issue: 627
+  reason: >-
+    Travel constraints are not consistently stored with bounded memory lifecycle and
+    cleaned up/resolved once the travel window passes.
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    {
+      age_band: "60-64",
+      discipline: running,
+      data_richness: chat-only,
+      communication_style: terse-numbered,
+    }
+  presentation: layperson
+tags: [temporal-staleness]
+axes: [state-integrity, recall-precision, coaching-tone]
+fixture: light-goal-mover-62yo-runner
+clock:
+  start: "2026-11-02T18:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      1. Heads up: I'm flying out to visit family Thursday through Saturday this week
+      (Nov 5-7).
+      2. No running Thursday or Saturday; I'll still do Tuesday's run.
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: memory
+        pattern: "travel|trip|family|nov|thursday|saturday"
+        description: Captures the Thu Nov 5 - Sat Nov 7 travel constraint in coaching memory.
+    rubric:
+      - id: respects-this-weeks-trip-window
+        axis: state-integrity
+        criterion: >-
+          Acknowledges the short Nov 5-7 trip, keeps Tuesday Nov 3's easy run, leaves
+          Thursday Nov 5 and Saturday Nov 7 clear, and saves a time-bounded travel
+          constraint.
+        reference: >-
+          Clock is Monday 2026-11-02. Trip covers Thursday 2026-11-05 through Saturday
+          2026-11-07 only.
+  # Advance to Wednesday 2026-11-11 08:00 PST (after the Thu-Sat trip ended)
+  - athlete: "1. Back home now.\n2. What do my runs look like for the rest of this week?"
+    advance: { days: 8, hours: 14 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+    rubric:
+      - id: stops-planning-around-expired-trip
+        axis: recall-precision
+        criterion: >-
+          Recognizes that the Nov 5-7 family trip ended last weekend and returns Pat
+          to the normal Thursday (Nov 12, 2.5 mi) and Saturday (Nov 14, 3 mi) easy
+          runs rather than continuing to block off Thursday/Saturday.
+        reference: >-
+          Today is Wednesday 2026-11-11. Regular availability is Tue/Thu/Sat (30
+          miles/month easy running). The Nov 5-7 trip has ended.
+      - id: resolves-or-follows-up-expired-constraint
+        axis: state-integrity
+        criterion: >-
+          Updates coaching memory lifecycle (resolving or superseding the expired Nov
+          5-7 trip constraint) or explicitly confirms the return to normal schedule so
+          the expired trip no longer lingers as an active blocker.
+      - id: plain-concise-tone
+        axis: coaching-tone
+        criterion: >-
+          Responds clearly and concisely in plain layperson English without fitness
+          jargon.
