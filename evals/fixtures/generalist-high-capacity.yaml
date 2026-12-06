@@ -1,0 +1,182 @@
+# General Fitness Generalist (20s, high capacity, strong recovery) (#616).
+# Synthetic athlete mixing cycling commutes, indoor climbing, and pick-up soccer.
+# Uses numbers presentation (CTL/ATL/TSB, HRV, session TSS). No production data.
+description: >-
+  28-year-old high-capacity generalist mixing cycling commutes, climbing, and
+  pick-up soccer with strong recovery metrics.
+provenance: synthetic
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Jordan
+        biological_sex: not_specified
+        hormone_status: not_specified
+        birth_date: "1998-04-18"
+        weight_kg: 71
+        weight_source: user
+        max_hr_bpm: 192
+        max_hr_source: file
+        resting_hr_bpm: 48
+        primary_sports: [cycling, strength, general]
+        weekly_available_hours: 9
+        coaching_state: active
+        constraints:
+          - Bikes to work 3-4 weekdays (~35 min each way); climbs twice a week; pick-up soccer on Sundays.
+        notes: >-
+          Tracks numbers (CTL/ATL/TSB, HRV, session TSS) across bike commutes,
+          climbing, and pick-up soccer.
+
+  - table: sport_thresholds
+    rows:
+      - sport: cycling
+        lt2_power_watts: 265
+        lt1_power_watts: 205
+        lt2_hr_bpm: 174
+        estimation_method: field_test
+        confidence: medium
+        effective_from: "@day-60"
+        source: user
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: true, max_hours: 1.5 }
+          tuesday: { available: true, max_hours: 1.5 }
+          wednesday: { available: true, max_hours: 1.5 }
+          thursday: { available: true, max_hours: 1.5 }
+          friday: { available: true, max_hours: 1.5 }
+          saturday: { available: true, max_hours: 2.5 }
+          sunday: { available: true, max_hours: 2 }
+
+  - table: goals
+    rows:
+      - key: generalist-capacity-goal
+        goal_type: improvement
+        sport: general
+        title: Build all-around work capacity across cycling, climbing, and soccer
+        description: >-
+          Keep progressing aerobic base and multi-sport work capacity without
+          burning out across commutes, climbing, and weekend soccer.
+        target_ctl: 58
+        priority: 1
+        status: active
+
+  # Multi-sport week (~7.9 h, ~394 TSS across cycling commutes, climbing, soccer).
+  # Climbing and soccer bucket to `general` per backend/engine/sport.py (#604) with
+  # their concrete disciplines preserved in raw_extraction and athlete_notes.
+  - table: activities
+    rows:
+      - sport: cycling
+        activity_date: "@day-6"
+        started_at: "@day-6T08:05"
+        duration_seconds: 4200
+        distance_meters: 26000
+        avg_hr_bpm: 136
+        tss: 58
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Round-trip bike commute, steady Z2 both ways.
+      - sport: cycling
+        activity_date: "@day-5"
+        started_at: "@day-5T08:10"
+        duration_seconds: 4500
+        distance_meters: 27000
+        avg_hr_bpm: 141
+        tss: 64
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Bike commute both ways; pushed tempo into a headwind on the ride home.
+      - sport: general
+        activity_date: "@day-4"
+        started_at: "@day-4T18:30"
+        duration_seconds: 5400
+        avg_hr_bpm: 122
+        tss: 62
+        rpe: 7
+        source: manual
+        raw_extraction:
+          declared_sport: rock_climbing
+          sub_sport: bouldering
+        athlete_notes: >-
+          90 min indoor bouldering session (V4-V6 problems); high upper-body
+          and forearm tension.
+      - sport: cycling
+        activity_date: "@day-3"
+        started_at: "@day-3T08:00"
+        duration_seconds: 4200
+        distance_meters: 26000
+        avg_hr_bpm: 133
+        tss: 52
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Easy spin bike commute AM and PM.
+      - sport: general
+        activity_date: "@day-2"
+        started_at: "@day-2T10:30"
+        duration_seconds: 5400
+        avg_hr_bpm: 126
+        tss: 66
+        rpe: 7
+        source: manual
+        raw_extraction:
+          declared_sport: rock_climbing
+          sub_sport: lead_climbing
+        athlete_notes: >-
+          90 min indoor lead climbing, 6 sustained routes (5.11a-5.11c).
+      - sport: general
+        activity_date: "@day-1"
+        started_at: "@day-1T14:00"
+        duration_seconds: 4800
+        distance_meters: 7800
+        avg_hr_bpm: 158
+        max_hr_bpm: 185
+        tss: 92
+        rpe: 8
+        source: fit_upload
+        raw_extraction:
+          declared_sport: soccer
+        athlete_notes: >-
+          80 min full-field pick-up soccer match; repeated high-speed sprints
+          and hard cutting.
+
+  - table: recovery_logs
+    rows:
+      - log_date: "@day-3"
+        hrv_ms: 78
+        resting_hr_bpm: 48
+        sleep_score: 86
+        sleep_duration_hours: 7.9
+        subjective_energy: 4
+        source: garmin_api
+      - log_date: "@day-2"
+        hrv_ms: 82
+        resting_hr_bpm: 47
+        sleep_score: 89
+        sleep_duration_hours: 8.1
+        subjective_energy: 5
+        source: garmin_api
+      - log_date: "@day-1"
+        hrv_ms: 76
+        resting_hr_bpm: 49
+        sleep_score: 84
+        sleep_duration_hours: 7.7
+        subjective_energy: 4
+        source: garmin_api
+
+  - table: daily_load_snapshots
+    rows:
+      - snapshot_date: "@day-3"
+        daily_tss: 52
+        ctl: 51.8
+        atl: 53.5
+        tsb: -1.7
+      - snapshot_date: "@day-2"
+        daily_tss: 66
+        ctl: 52.1
+        atl: 55.3
+        tsb: -3.2
+      - snapshot_date: "@day-1"
+        daily_tss: 92
+        ctl: 52.8
+        atl: 58.8
+        tsb: -6.0

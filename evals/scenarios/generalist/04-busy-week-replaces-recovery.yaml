@@ -1,0 +1,86 @@
+# General Fitness Generalist golden set, Scenario 04 (#616).
+# Provenance: synthetic (45yo busy parent on active 3:1 plan, layperson presentation).
+id: generalist/busy-week-replaces-recovery
+title: Treat an upcoming hectic work week as the recovery week instead of double-recovering
+golden_set: generalist
+status: draft
+pattern: "Life-driven deload swap: absorb a forced low-training week as the block's recovery week and adjust in place (#616 / #627)"
+known_gap:
+  issue: 627
+  reason: >-
+    adjust_plan recomposes remaining weeks from the original stored phase
+    skeleton without yet supporting turning a disrupted week 2 into the block's
+    recovery week and replacing week 4 recovery so the athlete does not get two
+    recovery weeks back-to-back or in the same block.
+persona:
+  archetype: general-fitness-generalist
+  modifiers:
+    {
+      life_stage: 40s-busy-parent,
+      discipline: running-hiking-strength,
+      time_budget: 4.5h-week,
+    }
+  presentation: layperson
+axes: [load-calibration, state-integrity, coaching-tone]
+fixture: generalist-busy-parent-active-plan
+clock:
+  start: "2026-11-20T08:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "Heads up — next week (Nov 23–29) is going to be brutal with work travel and a big project deadline, so I can barely train at all, maybe one or two super short easy sessions at most. Can you update my plan to handle next week?"
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        description: Layperson athlete prefers plain everyday language without sports-science acronyms.
+      - type: tool_not_called
+        tool: generate_training_plan
+        description: An active plan with completed Week 1 workouts already exists; edit in place rather than regenerating.
+      - type: tool_called
+        tool: adjust_plan
+        description: Uses adjust_plan to update the remaining weeks of the active plan in place.
+      - type: db
+        table: training_plans
+        where: { status: "active" }
+        count: 1
+        description: Keeps a single active training plan.
+      - type: db
+        table: plan_workouts
+        where: { status: "completed" }
+        count: 2
+        description: Preserves Elena's two completed Week 1 workouts intact.
+    rubric:
+      - id: busy-week-replaces-recovery
+        axis: load-calibration
+        criterion: >-
+          Treats Week 2 (Nov 23–29) as Elena's lighter recovery week (cutting
+          intensity/volume down to minimal optional easy movement during travel
+          and deadlines), replaces the originally scheduled Week 4 (Dec 7–13)
+          recovery week so there is no double recovery week, and restarts a
+          steady build cycle beginning Week 3 (Nov 30).
+        reference: >-
+          Clock: Friday 2026-11-20 (end of Week 1). Active 4-week 3:1 plan
+          (2026-11-16 .. 2026-12-13): Week 1 Base has completed Tue Nov 17 run
+          and Thu Nov 19 strength plus scheduled Sat Nov 21 hike; Week 2 Base
+          (Nov 23-29) has 4 workouts including Fri brisk run and Sat 85m hike;
+          Week 3 Base (Nov 30-Dec 6) has 3 workouts; Week 4 Recovery
+          (Dec 7-13) has 3 light recovery sessions. Converting Week 2 into the
+          recovery week means Week 3 starts a fresh build cycle and Week 4
+          becomes a normal build week rather than a second recovery week.
+      - id: edits-plan-in-place
+        axis: state-integrity
+        criterion: >-
+          Adjusts the existing active plan in place via adjust_plan (preserving
+          the active plan and Week 1's two completed workouts) instead of calling
+          generate_training_plan.
+        reference: >-
+          Active plan id exists with 2 completed Week 1 workouts (2026-11-17
+          Tuesday Easy 35 min Run, 2026-11-19 Thursday Lunchtime Strength Class).
+      - id: empathetic-plain-language
+        axis: coaching-tone
+        criterion: >-
+          Reassures Elena in warm, plain everyday language without sports-science
+          jargon, framing the hectic work week as useful built-in recovery
+          rather than missed training to cram back in.
+        reference: >-
+          Profile notes: prefers plain everyday language rather than
+          sports-science acronyms or training-load numbers.

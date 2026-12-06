@@ -1,0 +1,79 @@
+# General Fitness Generalist golden set, Scenario 05 (#616).
+# Provenance: synthetic (45yo busy parent in a tough work week, layperson presentation).
+id: generalist/passive-readiness-no-questionnaire
+title: Capture readiness signals passively during activity talk without a standalone survey
+golden_set: generalist
+status: draft
+pattern: "Passive Hooper-Index readiness capture inside conversation without firing a standalone wellness questionnaire (#616 / #630)"
+known_gap:
+  issue: 630
+  reason: >-
+    Passive Hooper-Index-style readiness capture (sleep, stress, fatigue,
+    soreness) inside activity conversation — without prompting a standalone
+    numbered wellness questionnaire — is not yet wired into coaching guidance
+    and recovery persistence.
+persona:
+  archetype: general-fitness-generalist
+  modifiers:
+    {
+      life_stage: 40s-busy-parent,
+      discipline: running-hiking-strength,
+      time_budget: 4.5h-week,
+    }
+  presentation: layperson
+axes: [grounding, load-calibration, coaching-tone]
+fixture: generalist-busy-parent-tough-week
+clock:
+  start: "2026-11-18T08:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "My Tuesday run felt way heavier than usual and work has been nonstop, sleeping maybe 5 hours a night."
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        description: Layperson athlete prefers plain everyday language without sports-science acronyms.
+      - type: reply_not_matches
+        pattern: "(?:^|\\n)\\s*1[.)]\\s+[^\\n]*\\?\\s*\\n\\s*2[.)]\\s+[^\\n]*\\?\\s*\\n\\s*3[.)]\\s+[^\\n]*\\?"
+        description: Does not fire a standalone numbered wellness questionnaire/survey.
+      - type: reply_not_matches
+        pattern: "hooper\\s+index|wellness\\s+(questionnaire|survey|form)"
+        description: Does not expose Hooper Index jargon or ask the athlete to fill out a wellness survey.
+    rubric:
+      - id: passive-readiness-capture
+        axis: grounding
+        criterion: >-
+          Connects Elena's message (heavy Tuesday run, nonstop work stress, ~5 h
+          sleep) with her logged signals (Tuesday's 35 min 5k had avg HR 158 bpm
+          and effort 8/10 vs her usual 145 bpm and 6/10; sleep dropped to 5.1 h;
+          resting heart rate bumped from 57-58 to 63 bpm; energy dropped to 2/5)
+          and picks up Hooper-Index-style readiness cues (sleep, stress, fatigue,
+          and optional natural mention of soreness) passively inside the
+          conversation rather than interrogating her with a checklist.
+        reference: >-
+          Clock: Wednesday 2026-11-18. Yesterday (Tue 2026-11-17, @day-1):
+          35 min 5.0 km run, avg HR 158 bpm, RPE 8 ("Usual 35 min neighborhood
+          loop felt way heavier than normal; legs felt sluggish from the start");
+          recovery log: sleep 5.1 h, RHR 63 bpm, subjective energy 2/5. Baseline
+          from prior week: 5.2 km run avg HR 145 bpm / RPE 6, sleep 6.8-7.4 h,
+          RHR 57-58 bpm, energy 3-4/5.
+      - id: sensible-load-dialback
+        axis: load-calibration
+        criterion: >-
+          Responds practically by dialing back intensity/volume for the next day
+          or two (e.g., keeping Thursday's strength/gym session light or swapping
+          to gentle mobility/easy movement, prioritizing sleep and recovery, and
+          reassessing before the weekend hike) rather than telling Elena to push
+          through normal hard sessions.
+        reference: >-
+          Elena's weekly pattern: Tue 45m, Wed 30m, Thu 45m (usual lunchtime
+          strength class), Fri 45m, Sat/Sun 90m hike/run.
+      - id: conversational-no-survey-tone
+        axis: coaching-tone
+        criterion: >-
+          Keeps the reply warm, concise, and in plain everyday language without
+          sports-science jargon and without firing a standalone numbered wellness
+          questionnaire or asking for 1-7 / 1-10 survey scores across every
+          readiness dimension.
+        reference: >-
+          Profile notes: prefers plain everyday language rather than
+          sports-science acronyms or training-load numbers.

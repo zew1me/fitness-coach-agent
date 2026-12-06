@@ -1,0 +1,143 @@
+# High-capacity 28yo generalist with two completed 3:1 blocks and consistently
+# strong recovery/HRV history, used for the 3:1 -> 4:1 block-shape ladder scenario
+# (#616 / #626).
+description: >-
+  High-capacity 28yo generalist who completed two consecutive 3:1 blocks
+  comfortably with strong HRV and recovery.
+provenance: synthetic
+extends: generalist-high-capacity
+
+tables:
+  - table: training_plans
+    rows:
+      - key: completed-block-1
+        title: Multi-Sport 3:1 Block 1
+        plan_type: mesocycle
+        status: completed
+        start_date: "@day-56"
+        end_date: "@day-29"
+        target_goal_id: "@ref:generalist-capacity-goal"
+        weekly_tss_target: 360
+        weekly_hours_target: 8.0
+        generation_context:
+          plan_mode: skeleton
+          training_model: performance
+        phases:
+          - name: Build
+            start_week: 1
+            end_week: 3
+            focus: build
+            target_weekly_tss: 360
+            z1_z2_pct: 78
+            max_hiit_per_week: 2
+            description: Three progressive build weeks across cycling, climbing, and soccer.
+            nutrition_focus: ""
+          - name: Recovery
+            start_week: 4
+            end_week: 4
+            focus: recovery
+            target_weekly_tss: 240
+            z1_z2_pct: 90
+            max_hiit_per_week: 0
+            description: Active recovery down week.
+            nutrition_focus: ""
+      - key: completed-block-2
+        title: Multi-Sport 3:1 Block 2
+        plan_type: mesocycle
+        status: completed
+        start_date: "@day-28"
+        end_date: "@day-1"
+        target_goal_id: "@ref:generalist-capacity-goal"
+        weekly_tss_target: 390
+        weekly_hours_target: 8.5
+        generation_context:
+          plan_mode: skeleton
+          training_model: performance
+        phases:
+          - name: Build
+            start_week: 1
+            end_week: 3
+            focus: build
+            target_weekly_tss: 390
+            z1_z2_pct: 78
+            max_hiit_per_week: 2
+            description: Three progressive build weeks across cycling, climbing, and soccer.
+            nutrition_focus: ""
+          - name: Recovery
+            start_week: 4
+            end_week: 4
+            focus: recovery
+            target_weekly_tss: 260
+            z1_z2_pct: 90
+            max_hiit_per_week: 0
+            description: Active recovery down week.
+            nutrition_focus: ""
+
+  # Non-overlapping earlier dates (parent holds @day-3..@day-1) showing steady
+  # high HRV, low RHR, and ~8h sleep across the end of Block 2.
+  - table: recovery_logs
+    rows:
+      - log_date: "@day-14"
+        hrv_ms: 79
+        resting_hr_bpm: 48
+        sleep_score: 87
+        sleep_duration_hours: 7.9
+        subjective_energy: 5
+        source: garmin_api
+      - log_date: "@day-10"
+        hrv_ms: 80
+        resting_hr_bpm: 48
+        sleep_score: 88
+        sleep_duration_hours: 8.0
+        subjective_energy: 4
+        source: garmin_api
+      - log_date: "@day-7"
+        hrv_ms: 83
+        resting_hr_bpm: 47
+        sleep_score: 90
+        sleep_duration_hours: 8.2
+        subjective_energy: 5
+        source: garmin_api
+      - log_date: "@day-5"
+        hrv_ms: 77
+        resting_hr_bpm: 48
+        sleep_score: 85
+        sleep_duration_hours: 7.8
+        subjective_energy: 4
+        source: garmin_api
+
+  - table: daily_load_snapshots
+    rows:
+      - snapshot_date: "@day-14"
+        daily_tss: 74
+        ctl: 48.2
+        atl: 53.0
+        tsb: -4.8
+      - snapshot_date: "@day-7"
+        daily_tss: 80
+        ctl: 50.6
+        atl: 54.4
+        tsb: -3.8
+
+chat_history:
+  - role: user
+    text: >-
+      Just wrapped week 3 of my second 3:1 block. Felt strong the whole way
+      through — HRV stayed around 78-83 ms and sleep averaged almost 8 hours.
+    at: "@day-7T18:00"
+  - role: assistant
+    text: >-
+      Strong execution on Block 2 — absorbing ~390 weekly TSS with HRV steady in
+      the high 70s to low 80s and RHR under 50 bpm shows solid recovery headroom.
+      Take your planned down week smoothly and we can review how to shape the
+      next block once you finish it.
+    at: "@day-7T18:01"
+
+coaching_memory:
+  - category: outcome
+    statement: >-
+      Completed two consecutive 3:1 multi-sport blocks (~360 and ~390 weekly
+      TSS) comfortably with stable HRV (76-83 ms), RHR 47-49 bpm, and high
+      subjective energy through week 3 of both blocks.
+    confidence: 0.95
+    effectiveFrom: "@day-56"

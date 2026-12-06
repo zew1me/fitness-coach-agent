@@ -1,0 +1,33 @@
+# Busy 45yo parent mid-week after a heavy-feeling Tuesday run and poor sleep
+# during a nonstop work week, for the passive readiness capture scenario
+# (#616 / #630).
+description: >-
+  45-year-old busy parent experiencing a heavy Tuesday run and 5-hour sleep
+  nights during a nonstop work week.
+provenance: synthetic
+extends: generalist-busy-parent
+
+tables:
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "@day-1"
+        started_at: "@day-1T06:35"
+        duration_seconds: 2100
+        distance_meters: 5000
+        avg_hr_bpm: 158
+        rpe: 8
+        source: manual
+        athlete_notes: >-
+          Usual 35 min neighborhood loop felt way heavier than normal; legs felt
+          sluggish from the start.
+
+  # Non-overlapping date (@day-1; parent holds @day-4..@day-2) reflecting the
+  # sudden sleep drop and elevated resting heart rate.
+  - table: recovery_logs
+    rows:
+      - log_date: "@day-1"
+        sleep_duration_hours: 5.1
+        resting_hr_bpm: 63
+        subjective_energy: 2
+        source: apple_health

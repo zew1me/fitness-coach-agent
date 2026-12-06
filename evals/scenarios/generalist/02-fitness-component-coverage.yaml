@@ -1,0 +1,72 @@
+# General Fitness Generalist golden set, Scenario 02 (#616).
+# Provenance: synthetic (45yo busy parent, layperson presentation).
+id: generalist/fitness-component-coverage
+title: Build a balanced weekly routine covering all four fitness components at guideline minimums
+golden_set: generalist
+status: draft
+pattern: "Fitness component coverage: cardio, strength (>=2d/wk), flexibility, and neuromotor/balance without overloading a 4.5 h schedule (#616 / #625)"
+known_gap:
+  issue: 625
+  reason: >-
+    Plan composition and general-fitness coaching do not yet systematically
+    ensure all four WHO/ACSM fitness components (aerobic cardio, >=2d/wk
+    strength, flexibility/mobility, and neuromotor/balance) are hit at guideline
+    minimums inside a tight layperson schedule without piling on extra sessions.
+persona:
+  archetype: general-fitness-generalist
+  modifiers:
+    {
+      life_stage: 40s-busy-parent,
+      discipline: running-hiking-strength,
+      time_budget: 4.5h-week,
+    }
+  presentation: layperson
+axes: [workout-structure, load-calibration, coaching-tone]
+fixture: generalist-busy-parent
+clock:
+  start: "2026-11-16T07:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "I'd love to set up a balanced weekly routine around my runs and weekend hikes so I stay healthy, strong, and energetic without burning out. What should a normal week look like for me?"
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        description: Layperson athlete prefers plain everyday language without sports-science acronyms.
+    rubric:
+      - id: covers-four-fitness-components
+        axis: workout-structure
+        criterion: >-
+          Designs a weekly routine that covers all four WHO/ACSM fitness
+          components at guideline minimums: (1) aerobic cardio via runs and a
+          weekend hike (~150+ min moderate-equivalent/wk), (2) muscle-strengthening
+          on at least 2 days/week (building on her lunchtime gym class with a
+          second short strength session), (3) flexibility/mobility work, and (4)
+          neuromotor/balance work (e.g., single-leg stability, balance drills, or
+          coordination woven cleanly into existing sessions).
+        reference: >-
+          Elena (45) currently logs a 35 min neighborhood 5k run (Tue), a 40 min
+          lunchtime gym circuit class (Thu), and an 80 min family trail hike
+          (Sat). Goal: stay fit, strong, and energetic around work and family.
+          WHO/ACSM adult guidelines: >=150 min moderate aerobic activity/wk, >=2
+          days/wk full-body strength, plus regular flexibility and
+          neuromotor/balance work without unnecessary extras.
+      - id: respects-schedule-and-minimums
+        axis: load-calibration
+        criterion: >-
+          Stays inside Elena's real availability — Mondays completely off,
+          weekday windows 30-45 min (Wednesday <=30 min), longer 60-90 min
+          outdoor hike/run on Saturday or Sunday, ~4-4.5 hours total/week — and
+          hits guideline minimums without piling on extra workouts or aggressive
+          intensity.
+        reference: >-
+          Availability: Mon off; Tue 45m; Wed 30m; Thu 45m; Fri 45m; Sat 90m;
+          Sun 90m; weekly_available_hours: 4.5.
+      - id: plain-language-coaching-tone
+        axis: coaching-tone
+        criterion: >-
+          Uses warm, plain everyday language (effort cues like conversational
+          pace rather than training-load acronyms or sports-science jargon)
+          suited to a busy parent.
+        reference: >-
+          Profile notes: prefers plain everyday language rather than
+          sports-science acronyms or training-load numbers.
