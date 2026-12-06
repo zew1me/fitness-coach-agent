@@ -6,38 +6,14 @@
 # snapshots aligned with Scenario 04 (clock: Fri 2026-11-20).
 description: >-
   45-year-old busy parent on an active 3:1 mesocycle heading into week 2, with
-  athlete-confirmed Week 1 completed workouts and continuous load history.
+  athlete-confirmed Week 1 completed workouts.
 provenance: synthetic
 extends: generalist-busy-parent
 
 tables:
-  # Continuation via backend.engine.training_load.recompute_load_series from
-  # parent's 2026-11-09..2026-11-15 baseline across Week 1 (2026-11-16..2026-11-19).
   # Week 1 completed workouts below are athlete-confirmed (no separate unlinked
-  # activity rows), avoiding one-sided match links or unplanned-activity noise.
-  - table: daily_load_snapshots
-    rows:
-      - snapshot_date: "2026-11-16"
-        daily_tss: 0
-        ctl: 20.5
-        atl: 18.3
-        tsb: 2.1
-      - snapshot_date: "2026-11-17"
-        daily_tss: 42
-        ctl: 21.0
-        atl: 21.7
-        tsb: -0.7
-      - snapshot_date: "2026-11-18"
-        daily_tss: 0
-        ctl: 20.5
-        atl: 18.6
-        tsb: 1.9
-      - snapshot_date: "2026-11-19"
-        daily_tss: 35
-        ctl: 20.8
-        atl: 21.0
-        tsb: -0.1
-
+  # activity rows), so load snapshots inherit the parent's exact Nov 9–15 series
+  # without claiming unlogged activity TSS on Nov 17/19.
   - table: training_plans
     rows:
       - key: active-plan

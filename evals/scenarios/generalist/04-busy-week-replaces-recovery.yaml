@@ -56,7 +56,7 @@ turns:
         table: training_plans
         where: {}
         count: 1
-        description: Exactly one training plan exists total (no superseded replacement plan created), so the original active plan was edited in place and all plan_workouts belong to it.
+        description: Exactly one training plan exists total (no superseded duplicate plan; paired with tool_not_called generate_training_plan).
       - type: db
         table: training_plans
         where: { status: "active" }
@@ -71,8 +71,20 @@ turns:
                 end_week: 2
               - focus: { $regex: "^(base|build)$" }
                 start_week: { $lte: 3 }
+                end_week: { $gte: 3 }
+              - focus: { $regex: "^(base|build)$" }
+                start_week: { $lte: 4 }
                 end_week: { $gte: 4 }
-        description: Keeps the seeded active plan in place with Week 2 moved to recovery and Weeks 3–4 in base/build (no second deload week).
+        description: Keeps the active plan with Week 2 moved to recovery and both Week 3 and Week 4 covered by base/build phase(s) (accepting either one spanning phase or separate Week 3/4 phases).
+      - type: db
+        table: training_plans
+        where:
+          status: "active"
+          phases:
+            - focus: recovery
+              end_week: { $gte: 3 }
+        count: 0
+        description: No stale recovery phase remains overlapping Week 3 or Week 4.
       - type: db
         table: plan_workouts
         where: { status: "completed" }
@@ -100,47 +112,50 @@ turns:
         description: Preserves Saturday Nov 21's 80-min trail hike (Week 1, outside the Nov 23–29 busy window) intact.
       - type: db
         table: plan_workouts
-        where: { week_number: 2, target_duration_minutes: { $gte: 36 } }
+        where:
+          workout_date: { $regex: "^2026-11-(?:2[3-9])$" }
+          status: "scheduled"
+          target_duration_minutes: { $gte: 31 }
         count: 0
-        description: Week 2 (Nov 23–29) honors Elena's 20–30 min cap (no session >35 min).
+        description: Busy calendar window Nov 23–29 strictly honors Elena's 20–30 min cap (no scheduled session >30 min).
       - type: db
         table: plan_workouts
         where:
-          week_number: 2
+          workout_date: { $regex: "^2026-11-(?:2[3-9])$" }
           status: "scheduled"
           workout_type: { $regex: "^(?!rest$|recovery$|mobility$|endurance$)" }
         count: 0
-        description: Week 2 (Nov 23–29) allows only rest, recovery, mobility, or easy endurance sessions (no races, tempo, threshold, intervals, or long runs).
+        description: Busy calendar window Nov 23–29 allows only rest, recovery, mobility, or easy endurance sessions (no races, tempo, threshold, intervals, or long runs).
       - type: db
         table: plan_workouts
         where:
-          week_number: 2
+          workout_date: { $regex: "^2026-11-(?:2[3-9])$" }
           status: "scheduled"
           workout_type: { $regex: "^(?!rest$)" }
         count: { max: 2 }
-        description: Week 2 (Nov 23–29) trims active non-rest sessions to at most 2 short easy workouts.
+        description: Busy calendar window Nov 23–29 trims active non-rest sessions to at most 2 short easy workouts.
       - type: db
         table: plan_workouts
         where:
-          week_number: 3
+          workout_date: { $regex: "^(?:2026-11-30|2026-12-0[1-6])$" }
           status: "scheduled"
           workout_type:
             {
               $regex: "^(endurance|tempo|threshold|strength|long_run|long_ride|interval|fartlek|hill_repeats)$",
             }
         count: { min: 2 }
-        description: Week 3 (Nov 30–Dec 6) actually resumes building with at least 2 scheduled training sessions.
+        description: Calendar Week 3 (Nov 30–Dec 6) actually resumes building with at least 2 scheduled training sessions.
       - type: db
         table: plan_workouts
         where:
-          week_number: 4
+          workout_date: { $regex: "^2026-12-(?:0[7-9]|1[0-3])$" }
           status: "scheduled"
           workout_type:
             {
               $regex: "^(endurance|tempo|threshold|strength|long_run|long_ride|interval|fartlek|hill_repeats)$",
             }
         count: { min: 2 }
-        description: Week 4 (Dec 7–13) persists normal build workouts rather than a second recovery week (without forbidding an individual easy recovery jog inside a normal build week).
+        description: Calendar Week 4 (Dec 7–13) persists normal build workouts rather than a second recovery week (without forbidding an individual easy recovery jog inside a normal build week).
     rubric:
       - id: busy-week-replaces-recovery
         axis: load-calibration
