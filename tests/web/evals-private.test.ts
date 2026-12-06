@@ -10,7 +10,23 @@ import {
 import os, { tmpdir } from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Lets one test make the final install `rename` fail, as a full disk or a permissions
+// change could, while every other rename behaves normally.
+const failures = vi.hoisted(() => ({ renameInto: null as string | null }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rename: async (from: string, to: string): Promise<void> => {
+      if (to === failures.renameInto && from.includes(".pull-")) {
+        throw new Error("disk full");
+      }
+      return actual.rename(from, to);
+    },
+  };
+});
 
 import { scrubPrivateFixtureCredentials } from "../../evals/harness/env";
 import { runCli, type CliDeps } from "../../evals/private/commands";
@@ -74,6 +90,7 @@ beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), "eval-private-"));
 });
 afterEach(async () => {
+  failures.renameInto = null;
   await rm(root, { force: true, recursive: true });
   await rm(`${root}-pulled`, { force: true, recursive: true });
 });
@@ -284,6 +301,34 @@ describe("push and pull", () => {
 
     expect(
       (await readdir(root)).filter((name) => name.startsWith("dest")),
+    ).toEqual([]);
+  });
+
+  it("restores the previous copy when installing the new one fails", async () => {
+    const { store } = await pushed({ "a.fit": "OLD" });
+    const dest = path.join(root, "dest");
+    await pullStore({ destDir: dest, prefix: "v1/", store });
+    store.objects.clear();
+    const { store: updated } = await pushed({ "a.fit": "NEW" });
+    failures.renameInto = dest;
+
+    await expect(
+      pullStore({ destDir: dest, prefix: "v1/", store: updated }),
+    ).rejects.toThrow(/disk full/);
+
+    expect(await readFile(path.join(dest, "a.fit"), "utf8")).toBe("OLD");
+    expect(
+      (await readdir(root)).filter((name) => /\.(pull|bak)-/.test(name)),
+    ).toEqual([]);
+  });
+
+  it("removes the backup after a successful install", async () => {
+    const { store } = await pushed({ "a.fit": "A" });
+    const dest = path.join(root, "dest");
+    await pullStore({ destDir: dest, prefix: "v1/", store });
+    await pullStore({ destDir: dest, prefix: "v1/", store });
+    expect(
+      (await readdir(root)).filter((name) => name.startsWith("dest.")),
     ).toEqual([]);
   });
 

@@ -185,6 +185,35 @@ export async function readManifest(
   return raw === null ? null : parseManifest(raw);
 }
 
+/**
+ * Moves `staging` to `destDir`, keeping the previous `destDir` until the move succeeds.
+ * The old copy is renamed aside, restored if installing fails, and deleted only after.
+ */
+async function installDirectory(
+  staging: string,
+  destDir: string,
+): Promise<void> {
+  if (!(await exists(destDir))) {
+    await rename(staging, destDir);
+    return;
+  }
+  const backup = `${destDir}.bak-${randomBytes(4).toString("hex")}`;
+  await rename(destDir, backup);
+  try {
+    await rename(staging, destDir);
+  } catch (error) {
+    try {
+      await rename(backup, destDir);
+    } catch {
+      throw new PrivateStoreError(
+        `could not install the new copy, and could not restore the previous one; it is at ${backup}`,
+      );
+    }
+    throw error;
+  }
+  await rm(backup, { recursive: true, force: true });
+}
+
 export type PullResult = { bytes: number; files: number };
 
 /**
@@ -234,8 +263,7 @@ export async function pullStore(options: {
       await writeFile(target, data);
     });
     await writeFile(path.join(staging, LOCAL_MANIFEST_NAME), raw);
-    await rm(destDir, { recursive: true, force: true });
-    await rename(staging, destDir);
+    await installDirectory(staging, destDir);
   } catch (error) {
     await rm(staging, { recursive: true, force: true });
     throw error;
