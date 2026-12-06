@@ -1179,8 +1179,37 @@ async def get_calendar(
         "start": start.isoformat(),
         "end": end.isoformat(),
         "planned_workouts": planned_payload,
-        "activities": [activity.model_dump(mode="json") for activity in activities],
+        # The calendar never shows per-lap/per-set detail; keep a 200-day range bounded.
+        "activities": [
+            _activity_list_item(activity, include_fit_structure=False) for activity in activities
+        ],
     }
+
+
+# Per-activity FIT laps/sets are capped (MAX_SERIALIZED_FIT_LAPS/SETS) but can still reach
+# ~100 KB, so a 100-activity list read could exceed Vercel's 4.5 MB response limit. List
+# reads therefore keep that detail only for the newest few activities; counts and the
+# scalar interval summary stay in `activity_summary` for every row (#623).
+_RECENT_ACTIVITIES_WITH_FIT_STRUCTURE = 3
+_FIT_STRUCTURE_DETAIL_KEYS = ("laps", "sets")
+
+
+def _activity_list_item(activity: Activity, *, include_fit_structure: bool) -> dict[str, object]:
+    """Serialize an activity for a list read, optionally omitting bulky FIT lap/set arrays."""
+    dumped = activity.model_dump(mode="json")
+    raw_extraction = dumped.get("raw_extraction")
+    if include_fit_structure or not isinstance(raw_extraction, dict):
+        return dumped
+    omitted = [key for key in _FIT_STRUCTURE_DETAIL_KEYS if key in raw_extraction]
+    if omitted:
+        trimmed = {
+            key: value
+            for key, value in raw_extraction.items()
+            if key not in _FIT_STRUCTURE_DETAIL_KEYS
+        }
+        trimmed["fit_structure_omitted"] = omitted
+        dumped["raw_extraction"] = trimmed
+    return dumped
 
 
 def _nutrition_focus_by_week(plan: TrainingPlan | None) -> dict[int, str]:
@@ -2600,7 +2629,26 @@ async def get_recent_activities(
         payload.sport,
         len(activities),
     )
-    return {"activities": [activity.model_dump(mode="json") for activity in activities]}
+    items = [
+        _activity_list_item(
+            activity, include_fit_structure=index < _RECENT_ACTIVITIES_WITH_FIT_STRUCTURE
+        )
+        for index, activity in enumerate(activities)
+    ]
+    response: dict[str, object] = {"activities": items}
+    structure_omitted = any(
+        key in (activity.raw_extraction or {})
+        for activity in activities[_RECENT_ACTIVITIES_WITH_FIT_STRUCTURE:]
+        for key in _FIT_STRUCTURE_DETAIL_KEYS
+    )
+    if structure_omitted:
+        response["fit_structure_note"] = (
+            f"Per-lap and per-set detail is included only for the newest "
+            f"{_RECENT_ACTIVITIES_WITH_FIT_STRUCTURE} activities; older rows keep lap/set "
+            "counts and the interval summary in activity_summary.session. Narrow by sport "
+            "or lower the limit to see an older session's detail."
+        )
+    return response
 
 
 class SaveActivityFromTextRequest(BaseModel):

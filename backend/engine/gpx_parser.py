@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import math
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,9 @@ SECONDS_TO_MS_THRESHOLD = 10
 # before truncation.
 MAX_SERIALIZED_FIT_LAPS = 100
 MAX_SERIALIZED_FIT_SETS = 100
+# FIT `set.category` / `set.category_subtype` are arrays (up to 127 uint16 slots each).
+# Real devices write one or two; capping keeps one malformed set from bloating a payload.
+MAX_SERIALIZED_FIT_SET_EXERCISES = 8
 
 _FIT_INTENSITY_NAMES: dict[int, str] = {
     0: "active",
@@ -67,6 +71,65 @@ _FIT_BASE_UNIT_NAMES: dict[int, str] = {
     1: "kilogram",
     2: "pound",
 }
+# FIT `exercise_category` IDs from Garmin's official FIT SDK profile (extends
+# fitparse 1.2.0, which stops at 32=`run`). Excludes 65534 (`unknown`).
+_GARMIN_EXERCISE_CATEGORY_NAMES_BY_ID: dict[int, str] = {
+    0: "bench_press",
+    1: "calf_raise",
+    2: "cardio",
+    3: "carry",
+    4: "chop",
+    5: "core",
+    6: "crunch",
+    7: "curl",
+    8: "deadlift",
+    9: "flye",
+    10: "hip_raise",
+    11: "hip_stability",
+    12: "hip_swing",
+    13: "hyperextension",
+    14: "lateral_raise",
+    15: "leg_curl",
+    16: "leg_raise",
+    17: "lunge",
+    18: "olympic_lift",
+    19: "plank",
+    20: "plyo",
+    21: "pull_up",
+    22: "push_up",
+    23: "row",
+    24: "shoulder_press",
+    25: "shoulder_stability",
+    26: "shrug",
+    27: "sit_up",
+    28: "squat",
+    29: "total_body",
+    30: "triceps_extension",
+    31: "warm_up",
+    32: "run",
+    33: "bike",
+    34: "cardio_sensors",
+    35: "move",
+    36: "pose",
+    37: "banded_exercises",
+    38: "battle_rope",
+    39: "elliptical",
+    40: "floor_climb",
+    41: "indoor_bike",
+    42: "indoor_row",
+    43: "ladder",
+    44: "sandbag",
+    45: "sled",
+    46: "sledge_hammer",
+    47: "stair_stepper",
+    49: "suspension",
+    50: "tire",
+    52: "run_indoor",
+    53: "bike_outdoor",
+}
+_FIT_MESSAGE_INDEX_MASK = 0x0FFF
+_FIT_MESSAGE_INDEX_INVALID = 0xFFFF
+_SPECIFIC_WORKOUT_INTENSITIES = frozenset({"warmup", "rest", "recovery", "cooldown", "interval"})
 # FIT `weight` uses uint16 scaled by 16 with 65534 (0xFFFE) as a "calculating"
 # sentinel. fitparse divides raw 65534 by 16 into 4095.875 instead of filtering it.
 _FIT_WEIGHT_CALCULATING_RAW = 65534
@@ -97,6 +160,7 @@ class FitLap:
     lap_trigger: str | None = None
     sport: str | None = None
     sub_sport: str | None = None
+    wkt_step_index: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {key: value for key, value in asdict(self).items() if value is not None}
@@ -112,9 +176,11 @@ class FitSet:
     weight_kg: float | None = None
     weight_display_unit: str | None = None
     duration_seconds: float | None = None
-    category: list[str] | None = None
-    category_subtype: list[str] | None = None
+    # Slot-aligned (category, subtype) pairs, so a superset keeps each exercise intact.
+    exercises: list[dict[str, Any]] | None = None
+    exercises_total_count: int | None = None
     start_time: str | None = None
+    wkt_step_index: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {key: value for key, value in asdict(self).items() if value is not None}
@@ -397,6 +463,16 @@ def _extract_gpx_simple_extension(
         _append_rr_interval(rr_intervals, text)
 
 
+@dataclass(frozen=True)
+class _FitSessionWindow:
+    """Boundaries of one FIT ``session`` message for lap ownership resolution."""
+
+    start_time: datetime | None = None
+    elapsed_seconds: float | None = None
+    first_lap_index: int | None = None
+    num_laps: int | None = None
+
+
 @dataclass
 class _FitSessionSummary:
     # Raw `session.sport`, kept verbatim until `resolved_sport` collapses it below.
@@ -414,6 +490,7 @@ class _FitSessionSummary:
     max_hr: int | None = None
     avg_power: int | None = None
     avg_cadence: int | None = None
+    sessions: list[_FitSessionWindow] = dataclass_field(default_factory=list)
 
     @property
     def declared_sport(self) -> str:
@@ -480,6 +557,20 @@ def _extract_fit_session_summary(fit: Any) -> _FitSessionSummary:
     # a trailing short session doesn't silently replace the real total.
     for record in fit.get_messages("session"):
         fields = {field.name: field.value for field in record.fields if field.value is not None}
+        session_start = fields.get("start_time")
+        session_elapsed = _fit_float(fields.get("total_elapsed_time"), digits=3)
+        if session_elapsed is None:
+            session_elapsed = _fit_float(fields.get("total_timer_time"), digits=3)
+        summary.sessions.append(
+            _FitSessionWindow(
+                start_time=_as_naive_utc(session_start)
+                if isinstance(session_start, datetime)
+                else None,
+                elapsed_seconds=session_elapsed,
+                first_lap_index=_fit_int(fields.get("first_lap_index")),
+                num_laps=_fit_int(fields.get("num_laps")),
+            )
+        )
         if "sport" in fields:
             # Replace sport and sub_sport together so one session cannot borrow the
             # ambiguous-parent evidence from another session in a multi-sport file.
@@ -685,13 +776,86 @@ def _fit_lap_sport_label(value: Any, resolver: Callable[[object], str | None]) -
     return label if label is not None and label not in _IGNORED_FIT_SPORTS else None
 
 
-def _extract_fit_lap(message: Any, lap_index: int) -> FitLap | None:
-    fields = {field.name: field.value for field in message.fields if field.value is not None}
-    if not fields:
+def _parse_int_literal(text: str) -> int | None:
+    stripped = text.strip()
+    digits = stripped[1:] if stripped[:1] in {"+", "-"} else stripped
+    return int(stripped) if digits.isdigit() else None
+
+
+def _fit_message_index(field: Any) -> int | None:
+    """Decode a FIT ``message_index`` uint16, stripping the selected/reserved flag bits.
+
+    fitparse renders a few raw values as flag names (``mask``, ``selected``), so the raw
+    value is authoritative; ``value`` is only consulted for synthetic fields without one.
+    """
+    if field is None:
         return None
+    raw = getattr(field, "raw_value", None)
+    if raw is None:
+        raw = getattr(field, "value", field)
+    if isinstance(raw, str):
+        raw = _parse_int_literal(raw)
+    if not isinstance(raw, int) or isinstance(raw, bool):
+        return None
+    if not 0 <= raw < _FIT_MESSAGE_INDEX_INVALID:
+        return None
+    return raw & _FIT_MESSAGE_INDEX_MASK
+
+
+def _extract_fit_workout_step_intensities(fit: Any) -> dict[int, str]:
+    """Map FIT ``workout_step`` message index -> intensity label."""
+    step_intensities: dict[int, str] = {}
+    for seq_idx, message in enumerate(fit.get_messages("workout_step")):
+        fields_by_name = {field.name: field for field in message.fields if field.value is not None}
+        intensity_field = fields_by_name.get("intensity")
+        intensity = _fit_enum_label(
+            intensity_field.value if intensity_field else None, _FIT_INTENSITY_NAMES
+        )
+        if intensity is None:
+            continue
+        step_index = _fit_message_index(fields_by_name.get("message_index"))
+        step_intensities[seq_idx if step_index is None else step_index] = intensity
+    return step_intensities
+
+
+def _resolve_lap_intensity(
+    lap_intensity: str | None,
+    wkt_step_index: int | None,
+    step_intensities: dict[int, str],
+) -> str | None:
+    """Resolve lap intensity, consulting linked ``workout_step`` when lap lacks phase detail."""
+    step_intensity = step_intensities.get(wkt_step_index) if wkt_step_index is not None else None
+    if lap_intensity is None:
+        return step_intensity
+    if lap_intensity == "active" and step_intensity in _SPECIFIC_WORKOUT_INTENSITIES:
+        return step_intensity
+    return lap_intensity
+
+
+@dataclass(frozen=True)
+class _ExtractedFitLap:
+    lap: FitLap
+    fit_lap_index: int
+    start_dt: datetime | None
+
+
+def _extract_fit_lap(
+    message: Any,
+    lap_index: int,
+    raw_lap_index: int,
+    step_intensities: dict[int, str],
+) -> _ExtractedFitLap | None:
+    fields_by_name = {field.name: field for field in message.fields if field.value is not None}
+    if not fields_by_name:
+        return None
+    fields = {name: field.value for name, field in fields_by_name.items()}
+    wkt_step_index = _fit_message_index(fields_by_name.get("wkt_step_index"))
+    lap_intensity = _fit_enum_label(fields.get("intensity"), _FIT_INTENSITY_NAMES)
+    resolved_intensity = _resolve_lap_intensity(lap_intensity, wkt_step_index, step_intensities)
+    raw_start = fields.get("start_time")
     lap = FitLap(
         lap_index=lap_index,
-        start_time=_fit_iso_timestamp(fields.get("start_time")),
+        start_time=_fit_iso_timestamp(raw_start),
         elapsed_duration_seconds=_fit_float(fields.get("total_elapsed_time"), digits=2),
         moving_duration_seconds=_fit_float(fields.get("total_timer_time"), digits=2),
         distance_meters=_fit_float(fields.get("total_distance"), digits=1),
@@ -701,20 +865,28 @@ def _extract_fit_lap(message: Any, lap_index: int) -> FitLap | None:
         avg_power_watts=_fit_int(fields.get("avg_power")),
         normalized_power_watts=_fit_int(fields.get("normalized_power")),
         avg_cadence_rpm=_fit_int(fields.get("avg_cadence")),
-        intensity=_fit_enum_label(fields.get("intensity"), _FIT_INTENSITY_NAMES),
+        intensity=resolved_intensity,
         lap_trigger=_fit_enum_label(fields.get("lap_trigger"), _FIT_LAP_TRIGGER_NAMES),
         sport=_fit_lap_sport_label(fields.get("sport"), fit_sport_name),
         sub_sport=_fit_lap_sport_label(fields.get("sub_sport"), fit_sub_sport_name),
+        wkt_step_index=wkt_step_index,
     )
-    return lap if len(lap.to_dict()) > 1 else None
+    if len(lap.to_dict()) <= 1:
+        return None
+    msg_index = _fit_message_index(fields_by_name.get("message_index"))
+    return _ExtractedFitLap(
+        lap=lap,
+        fit_lap_index=raw_lap_index if msg_index is None else msg_index,
+        start_dt=_as_naive_utc(raw_start) if isinstance(raw_start, datetime) else None,
+    )
 
 
-def _extract_fit_laps(fit: Any) -> list[FitLap]:
-    laps: list[FitLap] = []
-    for message in fit.get_messages("lap"):
-        lap = _extract_fit_lap(message, len(laps) + 1)
-        if lap is not None:
-            laps.append(lap)
+def _extract_fit_laps(fit: Any, step_intensities: dict[int, str]) -> list[_ExtractedFitLap]:
+    laps: list[_ExtractedFitLap] = []
+    for raw_lap_index, message in enumerate(fit.get_messages("lap")):
+        extracted = _extract_fit_lap(message, len(laps) + 1, raw_lap_index, step_intensities)
+        if extracted is not None:
+            laps.append(extracted)
     return laps
 
 
@@ -742,74 +914,102 @@ def _as_fit_sequence(value: Any) -> list[Any]:
     return [value]
 
 
-def _decode_exercise_category(value: Any, category_table: dict[int, str]) -> str | None:
-    if value is None or isinstance(value, bool):
+def _fit_enum_scalar(value: Any) -> int | str | None:
+    """Normalize one FIT enum slot to its raw ID or a lower-case label.
+
+    Anything that is not a scalar (``None``, ``bool``, a nested sequence from a malformed
+    multidimensional field, floats) is treated as an invalid slot.
+    """
+    if isinstance(value, bool):
         return None
     if isinstance(value, int):
-        if value >= _FIT_EXERCISE_UNKNOWN_MIN:
-            return None
-        label = category_table.get(value)
-        return label if label is not None and label not in _IGNORED_FIT_LABELS else str(value)
-    text = str(value).strip().lower()
-    if text.isdigit():
-        return _decode_exercise_category(int(text), category_table)
-    return text if text not in _IGNORED_FIT_LABELS else None
-
-
-def _decode_exercise_subtype(
-    value: Any,
-    category: str | None,
-    field_types: dict[str, Any],
-) -> str | None:
-    if value is None or isinstance(value, bool):
+        return value
+    if not isinstance(value, str):
         return None
-    if isinstance(value, int):
-        if value >= _FIT_EXERCISE_UNKNOWN_MIN:
-            return None
-        if category is not None:
-            subtype_type = field_types.get(f"{category}_exercise_name")
-            subtype_values = getattr(subtype_type, "values", None)
-            if isinstance(subtype_values, dict) and value in subtype_values:
-                label = str(subtype_values[value]).strip().lower()
-                return label if label not in _IGNORED_FIT_LABELS else None
-        return str(value)
-    text = str(value).strip().lower()
-    if text.isdigit():
-        return _decode_exercise_subtype(int(text), category, field_types)
-    return text if text not in _IGNORED_FIT_LABELS else None
+    parsed = _parse_int_literal(value)
+    if parsed is not None:
+        return parsed
+    text = value.strip().lower()
+    return None if text in _IGNORED_FIT_LABELS else text
 
 
-def _append_unique(items: list[str], value: str | None) -> None:
-    if value is not None and value not in items:
-        items.append(value)
+def _fit_exercise_label_table(values: Any) -> dict[int, str]:
+    """Keep only real exercise IDs (excluding the 65534+ ``unknown`` sentinels) and labels."""
+    if not isinstance(values, dict):
+        return {}
+    table: dict[int, str] = {}
+    for key, label in values.items():
+        text = str(label).strip().lower()
+        if (
+            isinstance(key, int)
+            and 0 <= key < _FIT_EXERCISE_UNKNOWN_MIN
+            and text not in _IGNORED_FIT_LABELS
+        ):
+            table[key] = text
+    return table
+
+
+def _decode_exercise_entry(value: Any, table: dict[int, str]) -> tuple[str | None, int | None]:
+    """Decode one exercise slot into ``(label, id)``; an unknown ID keeps its number."""
+    scalar = _fit_enum_scalar(value)
+    if isinstance(scalar, int):
+        if not 0 <= scalar < _FIT_EXERCISE_UNKNOWN_MIN:
+            return None, None
+        return table.get(scalar), scalar
+    if scalar is None:
+        return None, None
+    matched_id = next((key for key, label in table.items() if label == scalar), None)
+    return scalar, matched_id
+
+
+def _exercise_category_table() -> dict[int, str]:
+    from fitparse.profile import FIELD_TYPES
+
+    table = _fit_exercise_label_table(getattr(FIELD_TYPES.get("exercise_category"), "values", None))
+    table.update(_GARMIN_EXERCISE_CATEGORY_NAMES_BY_ID)
+    return table
+
+
+def _exercise_subtype_table(category: str | None) -> dict[int, str]:
+    """Subtype IDs are namespaced per category (``<category>_exercise_name``)."""
+    if category is None:
+        return {}
+    from fitparse.profile import FIELD_TYPES
+
+    return _fit_exercise_label_table(
+        getattr(FIELD_TYPES.get(f"{category}_exercise_name"), "values", None)
+    )
 
 
 def _extract_fit_set_exercises(
     raw_category: Any,
     raw_subtype: Any,
-) -> tuple[list[str] | None, list[str] | None]:
-    from fitparse.profile import FIELD_TYPES
+) -> tuple[list[dict[str, Any]] | None, int]:
+    """Decode slot-aligned ``(category, category_subtype)`` pairs without cross-slot borrowing.
 
-    category_type = FIELD_TYPES.get("exercise_category")
-    category_table: dict[int, str] = dict(getattr(category_type, "values", {}) or {})
+    Returns the (capped) exercises and the total number of decodable slots. A slot without
+    a valid category is dropped: its subtype ID has no namespace to be read in.
+    """
+    category_table = _exercise_category_table()
     raw_categories = _as_fit_sequence(raw_category)
     raw_subtypes = _as_fit_sequence(raw_subtype)
 
-    decoded_by_position: list[str | None] = [
-        _decode_exercise_category(item, category_table) for item in raw_categories
-    ]
-    categories: list[str] = []
-    for label in decoded_by_position:
-        _append_unique(categories, label)
+    exercises: list[dict[str, Any]] = []
+    for index, raw_cat in enumerate(raw_categories):
+        category, category_id = _decode_exercise_entry(raw_cat, category_table)
+        if category is None and category_id is None:
+            continue
+        raw_sub = raw_subtypes[index] if index < len(raw_subtypes) else None
+        subtype, subtype_id = _decode_exercise_entry(raw_sub, _exercise_subtype_table(category))
+        exercise = {
+            "category": category,
+            "category_id": category_id,
+            "subtype": subtype,
+            "subtype_id": subtype_id,
+        }
+        exercises.append({key: value for key, value in exercise.items() if value is not None})
 
-    subtypes: list[str] = []
-    for index, raw_sub in enumerate(raw_subtypes):
-        paired_category = decoded_by_position[index] if index < len(decoded_by_position) else None
-        if paired_category is None and len(categories) == 1:
-            paired_category = categories[0]
-        _append_unique(subtypes, _decode_exercise_subtype(raw_sub, paired_category, FIELD_TYPES))
-
-    return (categories or None), (subtypes or None)
+    return (exercises[:MAX_SERIALIZED_FIT_SET_EXERCISES] or None), len(exercises)
 
 
 def _extract_fit_set(message: Any, set_index: int) -> FitSet | None:
@@ -818,7 +1018,7 @@ def _extract_fit_set(message: Any, set_index: int) -> FitSet | None:
         return None
     category_field = fields_by_name.get("category")
     subtype_field = fields_by_name.get("category_subtype")
-    categories, subtypes = _extract_fit_set_exercises(
+    exercises, exercise_count = _extract_fit_set_exercises(
         category_field.value if category_field else None,
         subtype_field.value if subtype_field else None,
     )
@@ -842,11 +1042,14 @@ def _extract_fit_set(message: Any, set_index: int) -> FitSet | None:
             fields_by_name["duration"].value if "duration" in fields_by_name else None,
             digits=2,
         ),
-        category=categories,
-        category_subtype=subtypes,
+        exercises=exercises,
+        exercises_total_count=(
+            exercise_count if exercise_count > MAX_SERIALIZED_FIT_SET_EXERCISES else None
+        ),
         start_time=_fit_iso_timestamp(
             fields_by_name["start_time"].value if "start_time" in fields_by_name else None
         ),
+        wkt_step_index=_fit_message_index(fields_by_name.get("wkt_step_index")),
     )
     return fit_set if len(fit_set.to_dict()) > 1 else None
 
@@ -861,50 +1064,72 @@ def _extract_fit_sets(fit: Any) -> list[FitSet]:
 
 
 def _lap_duration(lap: FitLap) -> float | None:
-    if lap.moving_duration_seconds is not None:
-        return lap.moving_duration_seconds
-    return lap.elapsed_duration_seconds
+    """Best duration for one lap: positive timer time, else positive elapsed time.
+
+    Timer time is ``0`` for a lap spent auto-paused (standing rest), so it must not
+    shadow a real elapsed duration. Returns ``0.0`` when every known duration is zero
+    and ``None`` when the lap carries no duration at all.
+    """
+    known = [
+        value
+        for value in (lap.moving_duration_seconds, lap.elapsed_duration_seconds)
+        if value is not None
+    ]
+    return next((value for value in known if value > 0), 0.0 if known else None)
 
 
-def _weighted_mean_int(pairs: list[tuple[int, float | None]]) -> int | None:
-    if not pairs:
-        return None
+def _weighted_mean_int(pairs: Sequence[tuple[int, float | None]]) -> int | None:
+    """Duration-weighted mean over laps with a positive duration only.
+
+    Laps with a zero or unknown duration carry no time to weight and are excluded rather
+    than letting them silently switch the whole mean to an unweighted average.
+    """
     positive_weighted = [
         (val, weight) for val, weight in pairs if weight is not None and weight > 0
     ]
-    if len(positive_weighted) == len(pairs):
-        total_weight = sum(weight for _, weight in positive_weighted)
-        return round(sum(val * weight for val, weight in positive_weighted) / total_weight)
-    return round(sum(val for val, _ in pairs) / len(pairs))
+    if not positive_weighted:
+        return None
+    total_weight = sum(weight for _, weight in positive_weighted)
+    return round(sum(val * weight for val, weight in positive_weighted) / total_weight)
+
+
+def _add_phase_duration_metrics(summary: dict[str, Any], phase: str, laps: list[FitLap]) -> None:
+    """Total one phase's lap time as a scalar, flagging laps whose duration is unknown."""
+    durations = [dur for lap in laps if (dur := _lap_duration(lap)) is not None]
+    if not durations:
+        return
+    summary[f"{phase}_total_duration_seconds"] = round(sum(durations), 1)
+    summary[f"{phase}_duration_laps_counted"] = len(durations)
+    if len(durations) < len(laps):
+        summary[f"{phase}_duration_partial"] = True
 
 
 def _add_work_lap_metrics(summary: dict[str, Any], work_laps: list[FitLap]) -> None:
-    work_durations = [dur for lap in work_laps if (dur := _lap_duration(lap)) is not None]
-    if work_durations:
-        summary["work_total_duration_seconds"] = round(sum(work_durations), 1)
-        summary["work_durations_seconds"] = work_durations[:MAX_SERIALIZED_FIT_LAPS]
+    _add_phase_duration_metrics(summary, "work", work_laps)
 
     work_distances = [lap.distance_meters for lap in work_laps if lap.distance_meters is not None]
     if work_distances:
         summary["work_total_distance_meters"] = round(sum(work_distances), 1)
 
-    power_pairs = [
-        (lap.avg_power_watts, _lap_duration(lap))
+    positive_power_pairs = [
+        (lap.avg_power_watts, dur)
         for lap in work_laps
-        if lap.avg_power_watts is not None
+        if lap.avg_power_watts is not None and (dur := _lap_duration(lap)) is not None and dur > 0
     ]
-    if power_pairs:
-        summary["work_avg_power_watts"] = _weighted_mean_int(power_pairs)
-        if len(power_pairs) >= _MIN_WORK_POWER_SPREAD_LAPS:
-            powers = [val for val, _ in power_pairs]
+    avg_power = _weighted_mean_int(positive_power_pairs)
+    if avg_power is not None:
+        summary["work_avg_power_watts"] = avg_power
+        if len(positive_power_pairs) >= _MIN_WORK_POWER_SPREAD_LAPS:
+            powers = [val for val, _ in positive_power_pairs]
             summary["work_min_power_watts"] = min(powers)
             summary["work_max_power_watts"] = max(powers)
 
     hr_pairs = [
         (lap.avg_hr_bpm, _lap_duration(lap)) for lap in work_laps if lap.avg_hr_bpm is not None
     ]
-    if hr_pairs:
-        summary["work_avg_hr_bpm"] = _weighted_mean_int(hr_pairs)
+    avg_hr = _weighted_mean_int(hr_pairs)
+    if avg_hr is not None:
+        summary["work_avg_hr_bpm"] = avg_hr
 
     max_hrs = [lap.max_hr_bpm for lap in work_laps if lap.max_hr_bpm is not None]
     if max_hrs:
@@ -912,11 +1137,16 @@ def _add_work_lap_metrics(summary: dict[str, Any], work_laps: list[FitLap]) -> N
 
 
 def _summarize_fit_intervals(laps: list[FitLap]) -> dict[str, Any] | None:
-    """Derive a compact interval summary when multi-lap structured phases exist.
+    """Derive a compact scalar interval summary for one session's laps.
 
     Returns ``None`` for single-lap steady sessions or uniform auto-lap splits that
     carry no explicit phase tags (warmup/interval/recovery/rest/cooldown).
     """
+    # A zero-length lap (double-pressed lap button, trailing session-end lap) is noise: it
+    # would inflate phase counts without contributing time, so it is excluded and counted.
+    timed_laps = [lap for lap in laps if _lap_duration(lap) != 0]
+    zero_duration_laps = len(laps) - len(timed_laps)
+    laps = timed_laps
     if len(laps) < _MIN_INTERVAL_LAPS:
         return None
 
@@ -942,14 +1172,95 @@ def _summarize_fit_intervals(laps: list[FitLap]) -> dict[str, Any] | None:
         summary["warmup_lap_count"] = len(warmup_laps)
     if cooldown_laps:
         summary["cooldown_lap_count"] = len(cooldown_laps)
+    if zero_duration_laps:
+        summary["zero_duration_laps_ignored"] = zero_duration_laps
 
     _add_work_lap_metrics(summary, work_laps)
 
-    recovery_durations = [dur for lap in recovery_laps if (dur := _lap_duration(lap)) is not None]
-    if recovery_durations:
-        summary["recovery_durations_seconds"] = recovery_durations[:MAX_SERIALIZED_FIT_LAPS]
-
+    _add_phase_duration_metrics(summary, "recovery", recovery_laps)
     return summary
+
+
+def _windows_overlap(windows: list[tuple[Any, Any, int]]) -> bool:
+    """True when any two sorted ``(start, end, session)`` windows overlap."""
+    ordered = sorted(windows)
+    return any(current[0] < previous[1] for previous, current in pairwise(ordered))
+
+
+def _group_laps_by_window(
+    extracted_laps: list[_ExtractedFitLap],
+    windows: list[tuple[Any, Any, int]],
+    session_count: int,
+    key: Callable[[_ExtractedFitLap], Any],
+) -> list[list[FitLap]] | None:
+    """Assign each lap to the one window containing ``key(lap)``; ``None`` if any is ambiguous."""
+    if _windows_overlap(windows):
+        return None
+    grouped: list[list[FitLap]] = [[] for _ in range(session_count)]
+    for item in extracted_laps:
+        position = key(item)
+        if position is None:
+            return None
+        matches = [index for start, end, index in windows if start <= position < end]
+        if len(matches) != 1:
+            return None
+        grouped[matches[0]].append(item.lap)
+    return grouped
+
+
+def _partition_laps_by_session_indices(
+    extracted_laps: list[_ExtractedFitLap],
+    sessions: list[_FitSessionWindow],
+) -> list[list[FitLap]] | None:
+    windows: list[tuple[int, int, int]] = []
+    for session_idx, session in enumerate(sessions):
+        if session.first_lap_index is None or session.num_laps is None:
+            return None
+        if session.num_laps > 0:
+            start = session.first_lap_index
+            windows.append((start, start + session.num_laps, session_idx))
+    return _group_laps_by_window(
+        extracted_laps, windows, len(sessions), lambda item: item.fit_lap_index
+    )
+
+
+def _partition_laps_by_session_timestamps(
+    extracted_laps: list[_ExtractedFitLap],
+    sessions: list[_FitSessionWindow],
+) -> list[list[FitLap]] | None:
+    windows: list[tuple[datetime, datetime, int]] = []
+    for session_idx, session in enumerate(sessions):
+        if session.start_time is None or not session.elapsed_seconds:
+            return None
+        end = session.start_time + timedelta(seconds=session.elapsed_seconds)
+        windows.append((session.start_time, end, session_idx))
+    return _group_laps_by_window(extracted_laps, windows, len(sessions), lambda item: item.start_dt)
+
+
+def _summarize_fit_intervals_across_sessions(
+    extracted_laps: list[_ExtractedFitLap],
+    sessions: list[_FitSessionWindow],
+) -> dict[str, Any] | None:
+    """Compute an interval summary only within unambiguous single-session boundaries."""
+    if not extracted_laps:
+        return None
+    if len(sessions) <= 1:
+        return _summarize_fit_intervals([item.lap for item in extracted_laps])
+
+    partitioned = _partition_laps_by_session_indices(extracted_laps, sessions)
+    if partitioned is None:
+        partitioned = _partition_laps_by_session_timestamps(extracted_laps, sessions)
+    if partitioned is None:
+        return None
+
+    session_summaries = [
+        summary
+        for session_laps in partitioned
+        if (summary := _summarize_fit_intervals(session_laps)) is not None
+    ]
+    if len(session_summaries) != 1:
+        return None
+    return session_summaries[0]
 
 
 def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
@@ -966,9 +1277,13 @@ def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
     utc_offset_seconds = _extract_fit_utc_offset_seconds(fit)
     power_stream = _extract_fit_power_stream(fit)
     rr_intervals = _extract_fit_rr_intervals(fit)
-    laps = _extract_fit_laps(fit)
+    step_intensities = _extract_fit_workout_step_intensities(fit)
+    extracted_laps = _extract_fit_laps(fit, step_intensities)
+    laps = [item.lap for item in extracted_laps]
     sets = _extract_fit_sets(fit)
-    interval_summary = _summarize_fit_intervals(laps)
+    interval_summary = _summarize_fit_intervals_across_sessions(
+        extracted_laps, session_summary.sessions
+    )
 
     elapsed_duration_seconds = (
         int(session_summary.elapsed_total) if session_summary.have_elapsed else None

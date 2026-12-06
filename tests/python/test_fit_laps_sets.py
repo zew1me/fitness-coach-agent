@@ -385,14 +385,15 @@ def test_binary_interval_ride_fit_parses_laps_and_interval_summary(tmp_path: Pat
         "warmup_lap_count": 1,
         "cooldown_lap_count": 1,
         "work_total_duration_seconds": 900.0,
-        "work_durations_seconds": [300.0, 300.0, 300.0],
+        "work_duration_laps_counted": 3,
         "work_total_distance_meters": 9450.0,
         "work_avg_power_watts": 285,
         "work_min_power_watts": 280,
         "work_max_power_watts": 290,
         "work_avg_hr_bpm": 174,
         "work_max_hr_bpm": 184,
-        "recovery_durations_seconds": [120.0, 120.0],
+        "recovery_total_duration_seconds": 240.0,
+        "recovery_duration_laps_counted": 2,
     }
 
 
@@ -418,30 +419,35 @@ def test_binary_strength_fit_parses_sets_weights_and_exercise_names(tmp_path: Pa
     assert bench.weight_kg == 60.5
     assert bench.weight_display_unit == "kilogram"
     assert bench.duration_seconds == 45.0
-    assert bench.category == ["bench_press"]
-    assert bench.category_subtype == ["barbell_bench_press"]
+    assert bench.exercises == [
+        {
+            "category": "bench_press",
+            "category_id": 0,
+            "subtype": "barbell_bench_press",
+            "subtype_id": 1,
+        }
+    ]
 
     # Rest set filters out Garmin's 65534 (`calculating`) weight sentinel and invalid reps.
     assert rest.set_index == 2
     assert rest.set_type == "rest"
     assert rest.repetitions is None
     assert rest.weight_kg is None
-    assert rest.category is None
-    assert rest.category_subtype is None
+    assert rest.exercises is None
     assert rest.duration_seconds == 90.0
 
     assert squat.set_index == 3
     assert squat.repetitions == 5
     assert squat.weight_kg == 100.0
     assert squat.weight_display_unit == "pound"
-    assert squat.category == ["squat"]
-    assert squat.category_subtype == ["barbell_back_squat"]
+    assert squat.exercises == [
+        {"category": "squat", "category_id": 28, "subtype": "barbell_back_squat", "subtype_id": 6}
+    ]
 
     assert pullup.set_index == 4
     assert pullup.repetitions == 8
     assert pullup.weight_kg == 0.0
-    assert pullup.category == ["pull_up"]
-    assert pullup.category_subtype is None
+    assert pullup.exercises == [{"category": "pull_up", "category_id": 21}]
 
 
 def test_binary_single_lap_steady_fit_has_lap_and_no_interval_summary(tmp_path: Path) -> None:
@@ -545,8 +551,14 @@ async def test_single_and_zip_uploads_persist_and_expose_fit_laps_and_sets(
     strength_act, steady_act = (entry["activity"] for entry in zip_resp.json()["processed"])
     assert strength_act["sport"] == "strength"
     assert len(strength_act["raw_extraction"]["sets"]) == 4
-    assert strength_act["raw_extraction"]["sets"][0]["category"] == ["bench_press"]
-    assert strength_act["raw_extraction"]["sets"][0]["category_subtype"] == ["barbell_bench_press"]
+    assert strength_act["raw_extraction"]["sets"][0]["exercises"] == [
+        {
+            "category": "bench_press",
+            "category_id": 0,
+            "subtype": "barbell_bench_press",
+            "subtype_id": 1,
+        }
+    ]
     assert strength_act["raw_extraction"]["sets"][0]["weight_kg"] == 60.5
     assert "weight_kg" not in strength_act["raw_extraction"]["sets"][1]
     assert strength_act["activity_summary"]["session"]["set_count"] == 4
@@ -562,7 +574,7 @@ async def test_single_and_zip_uploads_persist_and_expose_fit_laps_and_sets(
     recent = recent_resp.json()["activities"]
     assert len(recent) == 3
     assert recent[0]["raw_extraction"]["interval_summary"]["work_lap_count"] == 3
-    assert recent[1]["raw_extraction"]["sets"][2]["category_subtype"] == ["barbell_back_squat"]
+    assert recent[1]["raw_extraction"]["sets"][2]["exercises"][0]["subtype"] == "barbell_back_squat"
     assert len(recent[2]["raw_extraction"]["laps"]) == 1
 
 
@@ -614,3 +626,250 @@ def test_raw_extraction_caps_serialized_laps_and_sets(monkeypatch: pytest.Monkey
     assert activity.raw_extraction["interval_summary"]["total_laps"] == total_laps
     assert activity.activity_summary["session"]["lap_count"] == total_laps
     assert activity.activity_summary["session"]["set_count"] == total_sets
+
+
+# --- Regression tests for the #623 review blockers ---------------------------
+
+
+def _build_workout_linked_fit() -> bytes:
+    """Binary FIT whose laps are all `active` and carry phase only via `wkt_step_index`.
+
+    Garmin devices running a structured workout often write every lap as `active` and put
+    the warmup/interval/recovery/cooldown phase on the linked `workout_step`.
+    """
+    start = datetime(2026, 7, 17, 6, 0, 0, tzinfo=UTC)
+    start_ts = _fit_ts(start)
+
+    payload = bytearray()
+    payload.extend(_fit_def(0, 0, [(0, 1, _ENUM), (1, 2, _UINT16), (4, 4, _UINT32)]))
+    payload.extend(struct.pack("<BBHI", 0, 4, 1, start_ts))
+
+    # workout_step (global 27): 254=message_index, 7=intensity
+    payload.extend(_fit_def(1, 27, [(254, 2, _UINT16), (7, 1, _ENUM)]))
+    # Step 0 is written with the FIT `selected` flag bit (0x8000), which must be masked off.
+    for message_index, intensity in ((0x8000, 2), (1, 5), (2, 4), (3, 3)):
+        payload.extend(struct.pack("<BHB", 1, message_index, intensity))
+
+    # lap (global 19): 254=message_index, 2=start_time, 7=elapsed, 8=timer, 19=avg_power,
+    # 23=intensity, 71=wkt_step_index
+    lap_fields = [
+        (254, 2, _UINT16),
+        (2, 4, _UINT32),
+        (7, 4, _UINT32),
+        (8, 4, _UINT32),
+        (19, 2, _UINT16),
+        (23, 1, _ENUM),
+        (71, 2, _UINT16),
+    ]
+    payload.extend(_fit_def(2, 19, lap_fields))
+    # (duration_s, power, lap intensity, wkt_step_index)
+    lap_specs = [
+        (600, 150, 0, 0),  # active -> warmup via step 0
+        (240, 300, 0, 1),  # active -> interval
+        (120, 120, 0, 2),  # active -> recovery
+        (240, 310, 0, 1),  # active -> interval
+        (120, 125, 0, 2),  # active -> recovery
+        (240, 320, 2, 1),  # explicit lap `warmup` is never overridden by the step
+        (600, 140, 0, 3),  # active -> cooldown
+    ]
+    cursor = start_ts
+    for index, (dur, power, intensity, step) in enumerate(lap_specs):
+        payload.extend(
+            struct.pack(
+                "<BHIIIHBH", 2, index, cursor, dur * 1000, dur * 1000, power, intensity, step
+            )
+        )
+        cursor += dur
+
+    payload.extend(_fit_def(3, 18, [(253, 4, _UINT32), (2, 4, _UINT32), (5, 1, _ENUM)]))
+    payload.extend(struct.pack("<BIIB", 3, cursor, start_ts, 2))
+    return _wrap_fit(bytes(payload))
+
+
+def test_binary_fit_resolves_lap_phase_through_wkt_step_index(tmp_path: Path) -> None:
+    path = tmp_path / "workout.fit"
+    path.write_bytes(_build_workout_linked_fit())
+
+    parsed = parse_fit(path)
+
+    assert isinstance(parsed, ParsedActivity)
+    assert parsed.laps is not None
+    assert [lap.intensity for lap in parsed.laps] == [
+        "warmup",
+        "interval",
+        "recovery",
+        "interval",
+        "recovery",
+        "warmup",
+        "cooldown",
+    ]
+    assert [lap.wkt_step_index for lap in parsed.laps] == [0, 1, 2, 1, 2, 1, 3]
+    assert parsed.interval_summary is not None
+    assert parsed.interval_summary["work_lap_count"] == 2
+    assert parsed.interval_summary["recovery_lap_count"] == 2
+    assert parsed.interval_summary["warmup_lap_count"] == 2
+    assert parsed.interval_summary["work_avg_power_watts"] == 305
+    assert parsed.interval_summary["recovery_total_duration_seconds"] == 240.0
+
+
+def _bulky_fit_activity(index: int) -> Activity:
+    """An activity at the per-activity laps/sets caps with realistic worst-case field sizes."""
+    start = datetime(2026, 1, 1, 6, 0, tzinfo=UTC) + timedelta(days=index)
+    laps = [
+        FitLap(
+            lap_index=lap + 1,
+            start_time=(start + timedelta(minutes=lap)).isoformat(),
+            elapsed_duration_seconds=61.25,
+            moving_duration_seconds=60.75,
+            distance_meters=412.3,
+            elevation_gain_meters=3.4,
+            avg_hr_bpm=165,
+            max_hr_bpm=181,
+            avg_power_watts=312,
+            normalized_power_watts=318,
+            avg_cadence_rpm=96,
+            intensity="interval",
+            lap_trigger="fitness_equipment",
+            sport="cycling",
+            sub_sport="indoor_cycling",
+            wkt_step_index=lap,
+        ).to_dict()
+        for lap in range(MAX_SERIALIZED_FIT_LAPS)
+    ]
+    sets = [
+        FitSet(
+            set_index=item + 1,
+            set_type="active",
+            repetitions=12,
+            weight_kg=102.5,
+            weight_display_unit="kilogram",
+            duration_seconds=45.25,
+            exercises=[
+                {
+                    "category": "shoulder_stability",
+                    "category_id": 25,
+                    "subtype": "single_arm_kettlebell_overhead_press_with_rotation",
+                    "subtype_id": 40000,
+                }
+            ]
+            * 8,
+            start_time=(start + timedelta(minutes=item)).isoformat(),
+            wkt_step_index=item,
+        ).to_dict()
+        for item in range(MAX_SERIALIZED_FIT_SETS)
+    ]
+    activity = Activity(
+        id=f"activity-{index}",
+        user_id="athlete-fit-623",
+        sport="cycling",
+        activity_date=start.date(),
+        started_at=start,
+        source="upload_fit",
+        raw_extraction={
+            "laps": laps,
+            "sets": sets,
+            "interval_summary": {"total_laps": len(laps), "work_lap_count": len(laps)},
+        },
+    )
+    return activity.model_copy(
+        update={
+            "activity_summary": {
+                "session": {"lap_count": len(laps), "set_count": len(sets)},
+            }
+        }
+    )
+
+
+class _BulkActivityRepo:
+    def __init__(self, activities: list[Activity]) -> None:
+        self.activities = activities
+
+    async def list_activities(
+        self, user_id: str, *, sport: str | None = None, since: Any = None, limit: int = 50
+    ) -> list[Activity]:
+        del user_id, sport, since
+        return self.activities[:limit]
+
+    async def list_activities_between(self, user_id: str, *, start: Any, end: Any) -> list[Any]:
+        del user_id, start, end
+        return self.activities
+
+    async def list_plan_workouts_between(self, user_id: str, *, start: Any, end: Any) -> list[Any]:
+        del user_id, start, end
+        return []
+
+    async def get_active_plan(self, user_id: str) -> None:
+        del user_id
+
+
+# Vercel Functions reject responses over 4.5 MB; keep a wide safety margin below it.
+_VERCEL_RESPONSE_LIMIT_BYTES = 4_500_000
+
+
+@pytest.mark.asyncio
+async def test_list_reads_stay_far_below_vercel_response_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    activities = [_bulky_fit_activity(index) for index in range(100)]
+    monkeypatch.setattr(api_index, "repo", _BulkActivityRepo(activities))
+    restore_user = _override_user()
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            recent_resp = await client.post(
+                "/api/engine/get-recent-activities", json={"limit": 100}
+            )
+            calendar_resp = await client.get(
+                "/api/calendar", params={"start": "2026-01-01", "end": "2026-07-01"}
+            )
+    finally:
+        restore_user()
+
+    # Without projection, every row would carry full laps and sets.
+    unprojected = sum(len(activity.model_dump_json()) for activity in activities)
+    assert unprojected > _VERCEL_RESPONSE_LIMIT_BYTES
+
+    assert recent_resp.status_code == 200
+    assert len(recent_resp.content) < _VERCEL_RESPONSE_LIMIT_BYTES // 4
+    body = recent_resp.json()
+    recent = body["activities"]
+    assert len(recent) == 100
+    for item in recent[:3]:
+        assert len(item["raw_extraction"]["laps"]) == MAX_SERIALIZED_FIT_LAPS
+        assert len(item["raw_extraction"]["sets"]) == MAX_SERIALIZED_FIT_SETS
+    for item in recent[3:]:
+        assert "laps" not in item["raw_extraction"]
+        assert "sets" not in item["raw_extraction"]
+        assert item["raw_extraction"]["fit_structure_omitted"] == ["laps", "sets"]
+        # Counts and the scalar interval summary survive on every row.
+        assert item["raw_extraction"]["interval_summary"]["total_laps"] == 100
+        assert item["activity_summary"]["session"]["lap_count"] == 100
+        assert item["activity_summary"]["session"]["set_count"] == 100
+    assert "fit_structure_note" in body
+
+    assert calendar_resp.status_code == 200
+    assert len(calendar_resp.content) < _VERCEL_RESPONSE_LIMIT_BYTES // 4
+    calendar_activities = calendar_resp.json()["activities"]
+    assert len(calendar_activities) == 100
+    assert all("laps" not in item["raw_extraction"] for item in calendar_activities)
+    assert all("sets" not in item["raw_extraction"] for item in calendar_activities)
+
+
+@pytest.mark.asyncio
+async def test_recent_activities_without_omission_has_no_structure_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    activities = [_bulky_fit_activity(index) for index in range(3)]
+    monkeypatch.setattr(api_index, "repo", _BulkActivityRepo(activities))
+    restore_user = _override_user()
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            resp = await client.post("/api/engine/get-recent-activities", json={"limit": 20})
+    finally:
+        restore_user()
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "fit_structure_note" not in body
+    assert all(len(item["raw_extraction"]["laps"]) == 100 for item in body["activities"])

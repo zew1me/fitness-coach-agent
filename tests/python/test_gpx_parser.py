@@ -637,14 +637,15 @@ def test_parse_fit_extracts_multi_lap_interval_structure(
         "warmup_lap_count": 1,
         "cooldown_lap_count": 1,
         "work_total_duration_seconds": 600.0,
-        "work_durations_seconds": [300.0, 300.0],
+        "work_duration_laps_counted": 2,
         "work_total_distance_meters": 6300.0,
         "work_avg_power_watts": 285,
         "work_min_power_watts": 280,
         "work_max_power_watts": 290,
         "work_avg_hr_bpm": 172,
         "work_max_hr_bpm": 182,
-        "recovery_durations_seconds": [120.0],
+        "recovery_total_duration_seconds": 120.0,
+        "recovery_duration_laps_counted": 1,
     }
 
 
@@ -665,8 +666,8 @@ def test_parse_fit_summarizes_active_and_rest_laps_when_interval_tag_is_absent(
     assert activity.interval_summary is not None
     assert activity.interval_summary["work_lap_count"] == 2
     assert activity.interval_summary["recovery_lap_count"] == 1
-    assert activity.interval_summary["work_durations_seconds"] == [240.0, 240.0]
-    assert activity.interval_summary["recovery_durations_seconds"] == [90.0]
+    assert activity.interval_summary["work_total_duration_seconds"] == 480.0
+    assert activity.interval_summary["recovery_total_duration_seconds"] == 90.0
     assert activity.interval_summary["work_avg_hr_bpm"] == 170
     assert activity.interval_summary["work_max_hr_bpm"] == 179
 
@@ -780,8 +781,14 @@ def test_parse_fit_extracts_strength_sets_and_filters_sentinels(
         "weight_kg": 60.5,
         "weight_display_unit": "kilogram",
         "duration_seconds": 42.5,
-        "category": ["bench_press"],
-        "category_subtype": ["barbell_bench_press"],
+        "exercises": [
+            {
+                "category": "bench_press",
+                "category_id": 0,
+                "subtype": "barbell_bench_press",
+                "subtype_id": 1,
+            }
+        ],
         "start_time": start.isoformat(),
     }
     assert activity.sets[1].to_dict() == {
@@ -792,8 +799,9 @@ def test_parse_fit_extracts_strength_sets_and_filters_sentinels(
     }
     assert activity.sets[2].weight_kg == 0.0
     assert activity.sets[2].weight_display_unit == "pound"
-    assert activity.sets[2].category == ["pull_up"]
-    assert activity.sets[2].category_subtype == ["pull_up"]
+    assert activity.sets[2].exercises == [
+        {"category": "pull_up", "category_id": 21, "subtype": "pull_up", "subtype_id": 38}
+    ]
 
 
 def test_parse_fit_course_with_laps_and_sets_remains_a_course(
@@ -812,3 +820,286 @@ def test_parse_fit_course_with_laps_and_sets_remains_a_course(
     assert isinstance(result, ParsedCourse)
     assert result.name == "Hill Loop"
     assert result.profile.distance_meters == 15000.0
+
+
+# --- Regression tests for the #623 review blockers ---------------------------
+
+
+def test_parse_fit_zero_and_unknown_duration_laps_do_not_skew_work_metrics(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport="cycling", total_timer_time=900)]
+    _patch_fitparse["lap"] = [
+        _fit_message(total_timer_time=300.0, avg_power=300, avg_heart_rate=170, intensity=5),
+        # A double-pressed lap button: zero time, implausible spike. Must be ignored.
+        _fit_message(
+            total_timer_time=0.0,
+            total_elapsed_time=0.0,
+            avg_power=900,
+            avg_heart_rate=60,
+            intensity=5,
+        ),
+        _fit_message(total_timer_time=100.0, avg_power=280, avg_heart_rate=176, intensity=5),
+        # No duration at all: counted as work, but cannot weight a mean.
+        _fit_message(avg_power=500, avg_heart_rate=100, intensity=5),
+        # Auto-paused standing rest: timer 0 but a real 120 s of elapsed time.
+        _fit_message(total_timer_time=0.0, total_elapsed_time=120.0, intensity="rest"),
+    ]
+
+    activity = parse_fit(tmp_path / "zero.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    summary = activity.interval_summary
+    assert summary is not None
+    assert summary["zero_duration_laps_ignored"] == 1
+    assert summary["total_laps"] == 4
+    assert summary["work_lap_count"] == 3
+    assert summary["work_total_duration_seconds"] == 400.0
+    assert summary["work_duration_laps_counted"] == 2
+    assert summary["work_duration_partial"] is True
+    # Duration-weighted over the two timed laps only: (300*300 + 280*100) / 400.
+    assert summary["work_avg_power_watts"] == 295
+    assert summary["work_min_power_watts"] == 280
+    assert summary["work_max_power_watts"] == 300
+    assert summary["work_avg_hr_bpm"] == round((170 * 300 + 176 * 100) / 400)
+    assert summary["recovery_total_duration_seconds"] == 120.0
+
+
+def test_parse_fit_work_metrics_omitted_when_no_lap_has_a_duration(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport="cycling", total_timer_time=900)]
+    _patch_fitparse["lap"] = [
+        _fit_message(avg_power=300, avg_heart_rate=170, intensity=5),
+        _fit_message(avg_power=120, intensity="recovery"),
+        _fit_message(avg_power=310, avg_heart_rate=172, intensity=5),
+    ]
+
+    activity = parse_fit(tmp_path / "nodur.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    summary = activity.interval_summary
+    assert summary is not None
+    assert summary["work_lap_count"] == 2
+    for key in ("work_avg_power_watts", "work_avg_hr_bpm", "work_total_duration_seconds"):
+        assert key not in summary
+
+
+def test_parse_fit_pairs_multi_category_exercises_slot_by_slot(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    _patch_fitparse["session"] = [
+        _fit_message(sport="training", sub_sport="strength_training", total_timer_time=600)
+    ]
+    _patch_fitparse["set"] = [
+        # Superset: squat + (unknown) + bench press. The unknown slot's subtype must not be
+        # read as a squat or bench variant, and later slots keep their own pairing.
+        _fit_message(
+            set_type="active",
+            repetitions=8,
+            category=(28, 65534, 0),
+            category_subtype=(6, 1, 1),
+        ),
+        # Category beyond fitparse 1.2.0's table (44=sandbag) with an unmapped subtype ID.
+        _fit_message(set_type="active", repetitions=10, category=44, category_subtype=3),
+        # Malformed multidimensional value: nested sequences are invalid slots, not labels.
+        _fit_message(
+            set_type="active", repetitions=5, category=((0, 1),), category_subtype=((1,),)
+        ),
+    ]
+
+    activity = parse_fit(tmp_path / "superset.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.sets is not None
+    superset, sandbag, malformed = activity.sets
+    assert superset.exercises == [
+        {"category": "squat", "category_id": 28, "subtype": "barbell_back_squat", "subtype_id": 6},
+        {
+            "category": "bench_press",
+            "category_id": 0,
+            "subtype": "barbell_bench_press",
+            "subtype_id": 1,
+        },
+    ]
+    assert sandbag.exercises == [{"category": "sandbag", "category_id": 44, "subtype_id": 3}]
+    assert malformed.exercises is None
+    assert malformed.repetitions == 5
+
+
+def test_parse_fit_caps_exercises_per_set_and_records_total(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    from backend.engine.gpx_parser import MAX_SERIALIZED_FIT_SET_EXERCISES
+
+    slots = MAX_SERIALIZED_FIT_SET_EXERCISES + 12
+    _patch_fitparse["session"] = [_fit_message(sport="training", total_timer_time=60)]
+    _patch_fitparse["set"] = [
+        _fit_message(set_type="active", category=tuple([28] * slots), category_subtype=(6,))
+    ]
+
+    activity = parse_fit(tmp_path / "wide.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.sets is not None
+    only = activity.sets[0]
+    assert only.exercises is not None
+    assert len(only.exercises) == MAX_SERIALIZED_FIT_SET_EXERCISES
+    assert only.exercises_total_count == slots
+    # Only slot 0 has a subtype; no other slot borrows it.
+    assert only.exercises[0]["subtype"] == "barbell_back_squat"
+    assert all("subtype" not in exercise for exercise in only.exercises[1:])
+
+
+@pytest.mark.parametrize(
+    "weight_field",
+    [
+        _FakeField("weight", 4095.875, raw_value=65534),
+        _FakeField("weight", 4095.875),  # decoded value only, no raw value available
+        _FakeField("weight", "calculating"),
+        _FakeField("weight", "invalid"),
+        _FakeField("weight", -1.0),
+        _FakeField("weight", float("nan")),
+        _FakeField("weight", (60.0, 70.0)),  # malformed array weight
+    ],
+)
+def test_parse_fit_set_weight_sentinels_are_dropped(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+    weight_field: _FakeField,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport="training", total_timer_time=60)]
+    _patch_fitparse["set"] = [
+        _FakeMessage([_FakeField("set_type", "active"), _FakeField("repetitions", 5), weight_field])
+    ]
+
+    activity = parse_fit(tmp_path / "weights.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.sets is not None
+    assert activity.sets[0].weight_kg is None
+    assert activity.sets[0].repetitions == 5
+
+
+def test_parse_fit_lap_phase_from_workout_step_masks_flag_bits(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport="running", total_timer_time=900)]
+    _patch_fitparse["workout_step"] = [
+        # fitparse renders raw 0x8000 (`selected` + index 0) as a flag name; the raw value
+        # is authoritative.
+        _FakeMessage([_FakeField("message_index", "selected", 0x8000), _FakeField("intensity", 5)]),
+        _FakeMessage([_FakeField("message_index", 1, 1), _FakeField("intensity", "rest")]),
+        # A repeat step carries no intensity and must not shift later step indices.
+        _FakeMessage([_FakeField("message_index", 2, 2)]),
+    ]
+    _patch_fitparse["lap"] = [
+        _FakeMessage(
+            [
+                _FakeField("total_timer_time", 300.0),
+                _FakeField("avg_power", 300),
+                _FakeField("intensity", "active"),
+                _FakeField("wkt_step_index", "selected", 0x8000),
+            ]
+        ),
+        _FakeMessage(
+            [
+                _FakeField("total_timer_time", 120.0),
+                _FakeField("intensity", "active"),
+                _FakeField("wkt_step_index", 1, 1),
+            ]
+        ),
+        # Links to a step without intensity: the lap's own label stands.
+        _FakeMessage(
+            [
+                _FakeField("total_timer_time", 300.0),
+                _FakeField("avg_power", 310),
+                _FakeField("intensity", "active"),
+                _FakeField("wkt_step_index", 2, 2),
+            ]
+        ),
+        # Invalid 0xFFFF index links to nothing.
+        _FakeMessage(
+            [
+                _FakeField("total_timer_time", 60.0),
+                _FakeField("wkt_step_index", None, 0xFFFF),
+                _FakeField("intensity", "cooldown"),
+            ]
+        ),
+    ]
+
+    activity = parse_fit(tmp_path / "steps.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.laps is not None
+    assert [lap.intensity for lap in activity.laps] == ["interval", "rest", "active", "cooldown"]
+    assert [lap.wkt_step_index for lap in activity.laps] == [0, 1, 2, None]
+    assert activity.interval_summary is not None
+    assert activity.interval_summary["work_lap_count"] == 1
+
+
+def test_parse_fit_multisport_interval_summary_stays_within_one_session(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    start = datetime(2026, 7, 20, 6, 0, tzinfo=UTC)
+    _patch_fitparse["session"] = [
+        _fit_message(
+            sport="cycling",
+            start_time=start,
+            total_elapsed_time=900.0,
+            first_lap_index=0,
+            num_laps=3,
+        ),
+        _fit_message(
+            sport="running",
+            start_time=start + timedelta(minutes=15),
+            total_elapsed_time=600.0,
+            first_lap_index=3,
+            num_laps=2,
+        ),
+    ]
+    _patch_fitparse["lap"] = [
+        _fit_message(message_index=0, total_timer_time=300.0, avg_power=150, intensity="warmup"),
+        _fit_message(message_index=1, total_timer_time=300.0, avg_power=320, intensity=5),
+        _fit_message(message_index=2, total_timer_time=300.0, avg_power=140, intensity="recovery"),
+        # Run laps auto-split at a steady effort: no phase tags, no interval structure.
+        _fit_message(message_index=3, total_timer_time=300.0, intensity="active"),
+        _fit_message(message_index=4, total_timer_time=300.0, intensity="active"),
+    ]
+
+    activity = parse_fit(tmp_path / "brick.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.interval_summary is not None
+    assert activity.interval_summary["total_laps"] == 3
+    assert activity.interval_summary["work_lap_count"] == 1
+    assert activity.interval_summary["work_avg_power_watts"] == 320
+
+
+def test_parse_fit_multisport_with_ambiguous_lap_ownership_has_no_interval_summary(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    # Two sessions without lap ranges or timestamps cannot attribute laps, so mixing a
+    # bike interval with a run's laps into one summary is refused.
+    _patch_fitparse["session"] = [
+        _fit_message(sport="cycling", total_timer_time=900),
+        _fit_message(sport="running", total_timer_time=600),
+    ]
+    _patch_fitparse["lap"] = [
+        _fit_message(total_timer_time=300.0, avg_power=320, intensity=5),
+        _fit_message(total_timer_time=300.0, intensity="recovery"),
+        _fit_message(total_timer_time=300.0, intensity=5),
+    ]
+
+    activity = parse_fit(tmp_path / "ambiguous.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.laps is not None
+    assert activity.interval_summary is None
