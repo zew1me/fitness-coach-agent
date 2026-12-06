@@ -1,12 +1,21 @@
-import { createHmac } from "node:crypto";
-import { mkdtemp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { createHash, createHmac } from "node:crypto";
+import {
+  mkdtemp,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { mintAccessToken } from "../../evals/harness/auth";
-import { startBackend } from "../../evals/harness/backend";
+import { objectStoreEnvVars, startBackend } from "../../evals/harness/backend";
 import {
   addDays,
   advanceInstant,
@@ -25,8 +34,10 @@ import {
   loadFixture,
   mergeFixtures,
   prepareRow,
+  readEvalAsset,
   resolveTimeToken,
   resolveValue,
+  seedAthlete,
 } from "../../evals/harness/fixtures";
 import {
   renderJudgeInput,
@@ -35,6 +46,7 @@ import {
   type RubricGrade,
   type Verdict,
 } from "../../evals/harness/judge";
+import { startLoopbackObjectStore } from "../../evals/harness/object-store";
 import {
   activeMemoryStatements,
   axisScores,
@@ -47,6 +59,8 @@ import {
   parseScenario,
 } from "../../evals/harness/scenarios";
 import { fixtureSchema, type Fixture } from "../../evals/harness/schema";
+import { installFetchRecorder } from "../../evals/harness/trajectory";
+import { runCoachTurn } from "../../evals/harness/turn";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const LA = "America/Los_Angeles";
@@ -318,6 +332,50 @@ describe("eval backend process", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("blanks R2_* vars to block .env fallback and rejects non-loopback objectStore URLs", async () => {
+    expect(objectStoreEnvVars(undefined)).toEqual({
+      R2_ACCESS_KEY_ID: "",
+      R2_ACCOUNT_ID: "",
+      R2_BUCKET: "",
+      R2_ENDPOINT_URL: "",
+      R2_PUBLIC_BASE_URL: "",
+      R2_SECRET_ACCESS_KEY: "",
+    });
+    expect(
+      objectStoreEnvVars({
+        accessKeyId: "k",
+        bucket: "b",
+        endpointUrl: "http://127.0.0.1:9000",
+        publicBaseUrl: "http://127.0.0.1:9000",
+        secretAccessKey: "s",
+      }),
+    ).toMatchObject({
+      R2_ACCOUNT_ID: "",
+      R2_ENDPOINT_URL: "http://127.0.0.1:9000",
+      R2_PUBLIC_BASE_URL: "http://127.0.0.1:9000",
+    });
+
+    await expect(
+      startBackend({
+        env: {
+          appBaseUrl: "http://eval.localhost",
+          jwtSecret: "secret",
+          supabaseServiceRoleKey: "key",
+          supabaseUrl: "http://127.0.0.1:54321",
+        },
+        now: new Date("2026-11-20T14:00:00Z"),
+        objectStore: {
+          accessKeyId: "k",
+          bucket: "b",
+          endpointUrl: "https://acct.r2.cloudflarestorage.com",
+          publicBaseUrl: "http://127.0.0.1:9000",
+          secretAccessKey: "s",
+        },
+        repoRoot: process.cwd(),
+      }),
+    ).rejects.toThrow(/must be a local address/i);
   });
 });
 
@@ -635,5 +693,427 @@ describe("eval scenario outcome", () => {
         { coaching_memory: null },
       ]),
     ).toEqual(["keep", "implicit"]);
+  });
+
+  it("seeds activities and activity_files through create_activity_with_source", async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), "eval-seed-repo-"));
+    try {
+      const assetDir = path.join(repo, "evals", "assets", "test");
+      await mkdir(assetDir, { recursive: true });
+      const assetBytes = Buffer.from("synthetic-fit-bytes");
+      await writeFile(path.join(assetDir, "ride.fit"), assetBytes);
+      const expectedHash = createHash("sha256")
+        .update(assetBytes)
+        .digest("hex");
+
+      const inserts: Array<{ table: string; rows: unknown[] }> = [];
+      const rpcs: Array<{ fn: string; params: Record<string, unknown> }> = [];
+      const fakeDb = {
+        from(table: string): {
+          insert: (rows: unknown[]) => {
+            select: () => Promise<{ data: Array<{ id: string }>; error: null }>;
+          };
+        } {
+          return {
+            insert(rows: unknown[]): {
+              select: () => Promise<{
+                data: Array<{ id: string }>;
+                error: null;
+              }>;
+            } {
+              inserts.push({ table, rows });
+              return {
+                select: () =>
+                  Promise.resolve({
+                    data: rows.map((_, idx) => ({ id: `${table}-id-${idx}` })),
+                    error: null,
+                  }),
+              };
+            },
+          };
+        },
+        rpc(
+          fn: string,
+          params: Record<string, unknown>,
+        ): Promise<{ data: { id: string }; error: null }> {
+          rpcs.push({ fn, params });
+          const id =
+            (params["p_activity"] as { id?: string } | undefined)?.id ??
+            "rpc-id";
+          return Promise.resolve({ data: { id }, error: null });
+        },
+      } as unknown as SupabaseClient;
+
+      const store = await startLoopbackObjectStore("eval-uploads");
+      const clock = { start: new Date("2026-11-20T14:00:00Z"), timeZone: LA };
+      try {
+        const f = fixture({
+          tables: [
+            { table: "athlete_profiles", rows: [{ display_name: "Sam" }] },
+            {
+              table: "activities",
+              rows: [
+                {
+                  key: "manual-lift",
+                  sport: "strength",
+                  activity_date: "@day-1",
+                  source: "manual",
+                },
+              ],
+            },
+          ],
+          activity_files: [
+            {
+              key: "seeded-fit",
+              asset: "evals/assets/test/ride.fit",
+              source: "fit_upload",
+              row: { sport: "cycling", activity_date: "@day-1" },
+            },
+          ],
+        });
+
+        await seedAthlete(fakeDb, f, {
+          appBaseUrl: "http://eval.localhost",
+          clock,
+          objectStore: store,
+          repoRoot: repo,
+          userId: "athlete-1",
+        });
+
+        expect(inserts.map((entry) => entry.table)).not.toContain("activities");
+        expect(rpcs).toHaveLength(2);
+        expect(rpcs[0]?.fn).toBe("create_activity_with_source");
+        expect(rpcs[0]?.params).toMatchObject({
+          p_activity: {
+            activity_date: "2026-11-19",
+            source: "manual",
+            sport: "strength",
+            user_id: "athlete-1",
+          },
+          p_source: {},
+          p_user_id: "athlete-1",
+        });
+        expect(rpcs[1]?.params).toMatchObject({
+          p_activity: {
+            activity_date: "2026-11-19",
+            source: "fit_upload",
+            sport: "cycling",
+            user_id: "athlete-1",
+          },
+          p_source: { content_hash: expectedHash },
+          p_user_id: "athlete-1",
+        });
+        expect(store.keys()).toHaveLength(1);
+        expect(store.keys()[0]).toMatch(/^users\/athlete-1\/chat-attachment\//);
+      } finally {
+        await store.stop();
+      }
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects symlink escapes in readEvalAsset", async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), "eval-symlink-repo-"));
+    try {
+      const assetDir = path.join(repo, "evals", "assets", "test");
+      await mkdir(assetDir, { recursive: true });
+      const outside = path.join(repo, "secret.txt");
+      await writeFile(outside, "top-secret");
+      await symlink(outside, path.join(assetDir, "escape.txt"));
+
+      await expect(
+        readEvalAsset(repo, "evals/assets/test/escape.txt"),
+      ).rejects.toThrow(/escapes evals\/assets/);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("validates turn attachments and fixture activity_files paths and media types", () => {
+    expect(() =>
+      parseScenario(
+        `${MINIMAL_SCENARIO.replace(
+          "  - athlete: hello\n",
+          "  - athlete: hello\n    attachments:\n      - { path: evals/assets/replay-v1/ride.fit, filename: ride.fit, media_type: application/vnd.garmin.fit }\n",
+        )}`,
+        "x.yaml",
+      ),
+    ).not.toThrow();
+
+    for (const badPath of [
+      "evals/assets/../secret.txt",
+      "etc/passwd",
+      "evals/fixtures/data.yaml",
+    ]) {
+      expect(() =>
+        parseScenario(
+          MINIMAL_SCENARIO.replace(
+            "  - athlete: hello\n",
+            `  - athlete: hello\n    attachments:\n      - { path: ${badPath}, filename: f.png, media_type: image/png }\n`,
+          ),
+          "x.yaml",
+        ),
+      ).toThrow();
+    }
+
+    expect(
+      fixtureSchema.safeParse({
+        description: "bad media",
+        provenance: "synthetic",
+        activity_files: [
+          {
+            asset: "evals/assets/test/x.fit",
+            source: "manual",
+            row: {},
+          },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("serves PUT, GET, HEAD and DELETE over loopback in startLoopbackObjectStore", async () => {
+    const store = await startLoopbackObjectStore("test-bucket");
+    try {
+      const url = `${store.endpointUrl}/test-bucket/users/u1/test.fit`;
+      const putRes = await fetch(url, {
+        method: "PUT",
+        headers: { "Content-Type": "application/vnd.garmin.fit" },
+        body: "fit-payload",
+      });
+      expect(putRes.status).toBe(200);
+      expect(putRes.headers.get("etag")).toBeTruthy();
+
+      const headRes = await fetch(url, { method: "HEAD" });
+      expect(headRes.status).toBe(200);
+      expect(headRes.headers.get("content-length")).toBe("11");
+
+      const getRes = await fetch(url);
+      expect(getRes.status).toBe(200);
+      expect(await getRes.text()).toBe("fit-payload");
+
+      expect(store.publicBaseUrl).toBe(store.endpointUrl);
+      const publicUrl = `${store.publicBaseUrl}/users/u1/test.fit`;
+      const publicGet = await fetch(publicUrl);
+      expect(publicGet.status).toBe(200);
+      expect(await publicGet.text()).toBe("fit-payload");
+      expect(
+        (
+          await fetch(`${store.publicBaseUrl}/users/u1/test.fit`, {
+            method: "DELETE",
+          })
+        ).status,
+      ).toBe(404);
+      expect(
+        (await fetch(`${store.endpointUrl}/test-bucket/%E0%A4%A`)).status,
+      ).toBe(404);
+
+      const delRes = await fetch(url, { method: "DELETE" });
+      expect(delRes.status).toBe(204);
+      expect((await fetch(url)).status).toBe(404);
+    } finally {
+      await store.stop();
+    }
+  });
+
+  it("attaches inline images and uploaded FIT files in runCoachTurn", async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), "eval-turn-repo-"));
+    const assetDir = path.join(repo, "evals", "assets", "turn");
+    await mkdir(assetDir, { recursive: true });
+    await writeFile(path.join(assetDir, "chart.png"), Buffer.from("png-bytes"));
+    await writeFile(path.join(assetDir, "ride.fit"), Buffer.from("fit-bytes"));
+
+    const capturedStreams: unknown[] = [];
+    const fetchMock = vi.fn(
+      (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (url.endsWith("/api/chat/attachments/presign")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                object_key: "users/u1/chat-attachment/ride.fit",
+                public_url: "http://127.0.0.1:9000/users/u1/ride.fit",
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.endsWith("/api/chat/attachments/upload")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                object_key: "users/u1/chat-attachment/ride.fit",
+                public_url: "http://127.0.0.1:9000/users/u1/ride.fit",
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.endsWith("/api/chat/messages")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ id: "m1" }), { status: 200 }),
+          );
+        }
+        if (url.endsWith("/api/engine/get-athlete-summary")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({}), { status: 200 }),
+          );
+        }
+        if (url.endsWith("/api/engine/analyze-screenshot")) {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+            image_url: string;
+          };
+          expect(parsed.image_url).toMatch(/^data:image\/png;base64,/);
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                screenshot_type: "training_load_chart",
+                data: { ctl: 35.7 },
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const recorder = installFetchRecorder(() => "http://127.0.0.1:8123");
+    try {
+      const result = await runCoachTurn(
+        {
+          accessToken: "tok",
+          attachments: [
+            {
+              path: "evals/assets/turn/chart.png",
+              filename: "chart.png",
+              media_type: "image/png",
+            },
+            {
+              path: "evals/assets/turn/ride.fit",
+              filename: "ride.fit",
+              media_type: "application/vnd.garmin.fit",
+            },
+          ],
+          baseUrl: "http://127.0.0.1:8123",
+          repoRoot: repo,
+          text: "Check these",
+          timeZone: LA,
+        },
+        {
+          recorder,
+          streamCoachTurn: ((opts: { messages: unknown[] }) => {
+            capturedStreams.push(opts.messages);
+            return new Response(
+              'data: {"type":"text-delta","delta":"Done"}\n\n',
+              {
+                status: 200,
+              },
+            );
+          }) as unknown as Parameters<
+            typeof runCoachTurn
+          >[1]["streamCoachTurn"],
+          verbose: false,
+        },
+      );
+      expect(result.reply).toBe("Done");
+      expect(result.attachments).toEqual([
+        { filename: "chart.png", mediaType: "image/png" },
+        { filename: "ride.fit", mediaType: "application/vnd.garmin.fit" },
+      ]);
+      const screenshotCall = result.engineCalls.find(
+        (c) => c.path === "/api/engine/analyze-screenshot",
+      );
+      expect(screenshotCall).toBeDefined();
+      expect(JSON.stringify(screenshotCall?.body)).toContain(
+        "[data-url:image/png;",
+      );
+      expect(capturedStreams).toHaveLength(1);
+    } finally {
+      recorder.uninstall();
+      vi.unstubAllGlobals();
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects in runCoachTurn when attachment upload fails", async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), "eval-turn-fail-repo-"));
+    try {
+      const assetDir = path.join(repo, "evals", "assets", "turn");
+      await mkdir(assetDir, { recursive: true });
+      await writeFile(
+        path.join(assetDir, "ride.fit"),
+        Buffer.from("fit-bytes"),
+      );
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: Parameters<typeof fetch>[0]) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof URL
+                ? input.toString()
+                : input.url;
+          if (url.endsWith("/api/chat/attachments/presign")) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  object_key: "users/u1/chat-attachment/ride.fit",
+                  public_url: "http://127.0.0.1:9000/users/u1/ride.fit",
+                }),
+                { status: 200 },
+              ),
+            );
+          }
+          if (url.endsWith("/api/chat/attachments/upload")) {
+            return Promise.resolve(
+              new Response("upload failed", { status: 500 }),
+            );
+          }
+          return Promise.resolve(new Response("not found", { status: 404 }));
+        }),
+      );
+      const recorder = installFetchRecorder(() => "http://127.0.0.1:8123");
+      try {
+        await expect(
+          runCoachTurn(
+            {
+              accessToken: "tok",
+              attachments: [
+                {
+                  path: "evals/assets/turn/ride.fit",
+                  filename: "ride.fit",
+                  media_type: "application/vnd.garmin.fit",
+                },
+              ],
+              baseUrl: "http://127.0.0.1:8123",
+              repoRoot: repo,
+              text: "Check ride",
+              timeZone: LA,
+            },
+            {
+              recorder,
+              streamCoachTurn: (() => {
+                throw new Error("should not stream when upload fails");
+              }) as unknown as Parameters<
+                typeof runCoachTurn
+              >[1]["streamCoachTurn"],
+              verbose: false,
+            },
+          ),
+        ).rejects.toThrow(/upload.*500/i);
+      } finally {
+        recorder.uninstall();
+        vi.unstubAllGlobals();
+      }
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
   });
 });

@@ -22,7 +22,13 @@ export type HttpCall = {
   status: number | null;
 };
 
+export type TurnAttachmentRecord = {
+  filename: string;
+  mediaType: string;
+};
+
 export type TurnTrajectory = {
+  attachments?: TurnAttachmentRecord[];
   durationMs: number;
   engineCalls: HttpCall[];
   /** Warnings and errors the orchestrator logged; informational, they do not fail a turn. */
@@ -36,6 +42,29 @@ export type TurnTrajectory = {
   /** Tool names offered to the model, so "never offered" and "not chosen" differ. */
   toolsOffered: string[];
 };
+
+const DATA_URL_PATTERN =
+  /data:([^,;]+(?:;[^,;]+)*);base64,([A-Za-z0-9+/=_-]+)/g;
+
+/** Replaces inline base64 data URLs with a compact marker before storing trajectories. */
+export function redactDataUrls(value: unknown): unknown {
+  if (typeof value === "string") {
+    return value.replace(
+      DATA_URL_PATTERN,
+      (_match, mime: string, payload: string) =>
+        `[data-url:${mime}; ${payload.length} chars redacted]`,
+    );
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactDataUrls(item));
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, redactDataUrls(item)]),
+    );
+  }
+  return value;
+}
 
 type StreamChunk = Record<string, unknown> & { type?: unknown };
 
@@ -76,14 +105,14 @@ const CHUNK_HANDLERS: Record<
   "tool-input-available"(chunk, summary) {
     const callId = String(chunk["toolCallId"] ?? summary.toolCalls.size);
     summary.toolCalls.set(callId, {
-      args: chunk["input"],
+      args: redactDataUrls(chunk["input"]),
       callId,
       tool: String(chunk["toolName"] ?? "unknown"),
     });
   },
   "tool-output-available"(chunk, summary) {
     const call = summary.toolCalls.get(String(chunk["toolCallId"]));
-    if (call) call.output = chunk["output"];
+    if (call) call.output = redactDataUrls(chunk["output"]);
   },
   error(chunk, summary) {
     summary.errors.push(String(chunk["errorText"] ?? "stream error"));
@@ -212,7 +241,12 @@ export function installFetchRecorder(
       noteThirdPartyCall(log, url, method, body);
       return await realFetch(input, init);
     }
-    const call: HttpCall = { body, method, path: url.pathname, status: null };
+    const call: HttpCall = {
+      body: redactDataUrls(body),
+      method,
+      path: url.pathname,
+      status: null,
+    };
     log.engineCalls.push(call);
     const response = await realFetch(input, init);
     call.status = response.status;

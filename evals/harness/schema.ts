@@ -30,6 +30,33 @@ export const SCENARIO_TAGS = [
 export const CAPABILITIES = ["tavily", "private_data"] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
+export const UPLOAD_MEDIA_TYPES = [
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/gpx+xml",
+  "application/vnd.garmin.fit",
+  "application/vnd.garmin.tcx+xml",
+  "application/zip",
+  "application/x-zip-compressed",
+] as const;
+
+const assetPathSchema = z
+  .string()
+  .regex(/^evals\/assets\/[a-zA-Z0-9._/-]+$/)
+  .refine(
+    (value) => !value.split("/").includes(".."),
+    "asset path must not contain '..'",
+  );
+
+const turnAttachmentSchema = z.object({
+  path: assetPathSchema,
+  filename: z.string().min(1),
+  media_type: z.enum(UPLOAD_MEDIA_TYPES),
+});
+export type TurnAttachment = z.infer<typeof turnAttachmentSchema>;
+
 const isoDuration = z.object({
   days: z.number().int().min(0).default(0),
   hours: z.number().int().min(0).default(0),
@@ -169,6 +196,7 @@ export type RubricItem = z.infer<typeof rubricItemSchema>;
 
 const turnSchema = z.object({
   athlete: z.string().min(1),
+  attachments: z.array(turnAttachmentSchema).default([]),
   // Moves the scenario clock forward before this turn is sent.
   advance: isoDuration.optional(),
   checks: z.array(checkSchema).default([]),
@@ -282,6 +310,17 @@ export const SEEDABLE_TABLES = [
 ] as const;
 export type SeedableTable = (typeof SEEDABLE_TABLES)[number];
 
+const activityFileSeedSchema = z.object({
+  key: z.string().min(1).optional(),
+  asset: assetPathSchema,
+  filename: z.string().min(1).optional(),
+  source: z
+    .enum(["fit_upload", "gpx_upload", "tcx_upload"])
+    .default("fit_upload"),
+  row: rowSchema,
+});
+export type ActivityFileSeed = z.infer<typeof activityFileSeedSchema>;
+
 export const fixtureSchema = z.object({
   description: z.string().min(1),
   // Builds on another fixture: its rows come first, and an athlete_profiles row here is
@@ -300,6 +339,7 @@ export const fixtureSchema = z.object({
       }),
     )
     .default([]),
+  activity_files: z.array(activityFileSeedSchema).default([]),
   chat_history: z.array(chatHistoryEntrySchema).default([]),
   coaching_memory: z.array(coachingMemorySeedSchema).default([]),
   // Durable model-state items, for the compacted-history variant. Stored as-is, so

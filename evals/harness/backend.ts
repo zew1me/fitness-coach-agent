@@ -7,7 +7,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 
-import { type EvalBackendEnv } from "./env";
+import { requireLoopback, type EvalBackendEnv } from "./env";
+import { type LoopbackObjectStoreEnv } from "./object-store";
 
 const READY_TIMEOUT_MS = 60_000;
 const READY_POLL_MS = 250;
@@ -93,9 +94,36 @@ async function stopChild(child: ChildProcess): Promise<void> {
   }
 }
 
+/** Returns R2 env overrides that block pydantic-settings from reading .env fallbacks. */
+export function objectStoreEnvVars(
+  objectStore: LoopbackObjectStoreEnv | undefined,
+): Record<string, string> {
+  if (!objectStore) {
+    return {
+      R2_ACCESS_KEY_ID: "",
+      R2_ACCOUNT_ID: "",
+      R2_BUCKET: "",
+      R2_ENDPOINT_URL: "",
+      R2_PUBLIC_BASE_URL: "",
+      R2_SECRET_ACCESS_KEY: "",
+    };
+  }
+  requireLoopback("R2_ENDPOINT_URL", objectStore.endpointUrl);
+  requireLoopback("R2_PUBLIC_BASE_URL", objectStore.publicBaseUrl);
+  return {
+    R2_ACCESS_KEY_ID: objectStore.accessKeyId,
+    R2_ACCOUNT_ID: "",
+    R2_BUCKET: objectStore.bucket,
+    R2_ENDPOINT_URL: objectStore.endpointUrl,
+    R2_PUBLIC_BASE_URL: objectStore.publicBaseUrl,
+    R2_SECRET_ACCESS_KEY: objectStore.secretAccessKey,
+  };
+}
+
 export async function startBackend(options: {
   env: EvalBackendEnv;
   now: Date;
+  objectStore?: LoopbackObjectStoreEnv;
   repoRoot: string;
 }): Promise<RunningBackend> {
   const port = await freePort();
@@ -129,6 +157,7 @@ export async function startBackend(options: {
         APP_JWT_SECRET: options.env.jwtSecret,
         SUPABASE_URL: options.env.supabaseUrl,
         SUPABASE_SERVICE_ROLE_KEY: options.env.supabaseServiceRoleKey,
+        ...objectStoreEnvVars(options.objectStore),
         ...Object.fromEntries(
           Object.entries(process.env).filter(
             (entry): entry is [string, string] =>
