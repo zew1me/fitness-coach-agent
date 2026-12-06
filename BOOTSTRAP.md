@@ -216,7 +216,9 @@ Workers R2 Storage:Edit and API Tokens:Edit (see the table above).
 
 Cloudflare shows a token secret once, so secrets are saved to
 `scripts/bootstrap/.state.eval-fixtures-{track}.json` before anything else can fail. Set
-`BOOTSTRAP_STATE_DIR` to keep them in a durable checkout instead of a worktree you will delete.
+`BOOTSTRAP_STATE_DIR` to keep them in a durable checkout instead of a worktree you will delete
+(the directory is created if needed; `.state.*.json` is gitignored in any directory, so the files stay
+out of `git add` wherever you point it).
 `--write-env-file` merges the `PRIVATE_FIXTURES_*` values that `bun run eval:private` reads into
 the file you name (mode 600); they are never printed.
 

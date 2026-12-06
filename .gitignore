@@ -80,7 +80,8 @@ __pycache__/
 # Template for the gitignored agent preview-E2E credentials; holds no values.
 !.env.agent.example
 .envrc
-scripts/bootstrap/.state.*.json
+# Bootstrap one-time secrets, wherever BOOTSTRAP_STATE_DIR puts them (not only scripts/bootstrap/).
+.state.*.json
 .fseventsd
 .webassets-cache
 Icon[ ]
