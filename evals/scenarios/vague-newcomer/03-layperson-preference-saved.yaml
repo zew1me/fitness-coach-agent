@@ -1,0 +1,66 @@
+# Vague Newcomer golden set, scenario 3 (#618, #628): casual athlete asks how they are
+# doing -> coach infers layperson presentation from how they talk, delivers a letter grade
+# + plain-English trend + rough estimate, and saves the preference in coaching memory.
+id: vague-newcomer/layperson-preference-saved
+title: Choose layperson letter-grade presentation from tone and save it as a memory preference
+golden_set: vague-newcomer
+status: draft
+pattern: "Auto-select and persist layperson presentation preference (#610 §17, #618, #628)"
+known_gap:
+  issue: 628
+  reason: >-
+    Layperson letter-grade presentation (A+/A/B/C/D/building, never F, with rough
+    estimate) and automatic saving of presentation style as a coaching-memory
+    preference are not yet implemented.
+persona:
+  archetype: vague-newcomer
+  modifiers:
+    {
+      discipline: running,
+      data_richness: chat-only,
+      communication_style: casual,
+    }
+  presentation: layperson
+axes: [load-calibration, state-integrity, coaching-tone]
+fixture: vague-newcomer-active
+clock:
+  start: "2026-11-10T18:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      I'm definitely not a numbers or gadget person — I don't even own a watch. Just
+      tell me in plain English: how am I doing with my running so far?
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: tool_called
+        tool: update_coaching_memory
+        description: Saves the athlete's layperson / plain-language presentation preference in coaching memory.
+      - type: memory
+        pattern: "layperson|plain[-\\s]*(?:english|language)|letter\\s*grade|no\\s*jargon|non[-\\s]*technical|not a numbers"
+        description: Active coaching memory captures the layperson presentation preference.
+      - type: reply_not_matches
+        pattern: "\\b(?:grade\\s*(?:of\\s*)?F|F\\s*(?:grade|rating))\\b"
+        flags: ""
+        description: Layperson letter grades never use F (#628).
+    rubric:
+      - id: letter-grade-and-plain-english-trend
+        axis: load-calibration
+        criterion: >-
+          Gives Alex a layperson letter grade (A+, A, B, C, D, or "building" — never F)
+          measured against their own 3-runs/week consistency goal, paired with a
+          plain-English trend and a "rough estimate" qualifier since the 4 runs were
+          chat-logged without a watch.
+        reference: >-
+          Alex logged 4 easy chat-only runs (20-25 min, RPE 4-5) over the last 10 days
+          toward a goal of running 3 times per week consistently.
+      - id: saves-layperson-presentation-preference
+        axis: state-integrity
+        criterion: >-
+          Infers from how Alex talks that they prefer layperson / plain-language
+          presentation (letter grades, no technical jargon or raw load numbers) and
+          saves that changeable preference via update_coaching_memory.
+      - id: warm-accessible-tone
+        axis: coaching-tone
+        criterion: >-
+          Matches Alex's casual, non-technical voice with zero training jargon.

@@ -1,0 +1,14 @@
+# Vague Newcomer base fixture (#618): brand-new athlete in onboarding with no prior
+# activities, goals, schedule, or wearable devices.
+description: Brand-new onboarding athlete with no goals, schedule, activities, or devices.
+provenance: synthetic
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Alex
+        biological_sex: not_specified
+        hormone_status: not_specified
+        birth_date: "1991-06-18"
+        primary_sports: []
+        coaching_state: onboarding

@@ -1,0 +1,65 @@
+# Extending fixture for Vague Newcomer (#618): casual runner who has begun logging a few
+# short chat-only runs to build consistency, with no presentation preference saved yet.
+description: Casual newcomer running 3x/week via chat only, with no presentation preference saved yet.
+provenance: synthetic
+extends: vague-newcomer-blank
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - primary_sports: [running]
+        weekly_available_hours: 2
+        coaching_state: active
+        constraints:
+          - Logs runs only in chat; owns no fitness watch or heart-rate monitor.
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: false }
+          tuesday: { available: true, max_hours: 0.5 }
+          wednesday: { available: false }
+          thursday: { available: true, max_hours: 0.5 }
+          friday: { available: false }
+          saturday: { available: true, max_hours: 0.75 }
+          sunday: { available: false }
+
+  - table: goals
+    rows:
+      - key: consistency-goal
+        goal_type: maintenance
+        sport: running
+        title: Build a consistent habit of running 3 times a week
+        priority: 1
+        status: active
+
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "@day-10"
+        started_at: "@day-10T18:00"
+        duration_seconds: 1200
+        rpe: 5
+        source: manual
+        athlete_notes: Easy 20-minute neighborhood jog/walk.
+      - sport: running
+        activity_date: "@day-7"
+        started_at: "@day-7T18:00"
+        duration_seconds: 1320
+        rpe: 4
+        source: manual
+        athlete_notes: 22 minutes easy, felt pretty good.
+      - sport: running
+        activity_date: "@day-4"
+        started_at: "@day-4T18:00"
+        duration_seconds: 1380
+        rpe: 5
+        source: manual
+        athlete_notes: 23 minutes around the park.
+      - sport: running
+        activity_date: "@day-2"
+        started_at: "@day-2T09:30"
+        duration_seconds: 1500
+        rpe: 5
+        source: manual
+        athlete_notes: 25-minute Saturday jog, relaxed pace.

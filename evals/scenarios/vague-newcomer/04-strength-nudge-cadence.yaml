@@ -1,0 +1,111 @@
+# Vague Newcomer golden set, scenario 4 (#618, #625): strength nudge cadence on the
+# doubling schedule (~1 week -> ~2 weeks) while leaving the running plan untouched.
+id: vague-newcomer/strength-nudge-cadence
+title: Respect declined strength nudge and follow doubling re-offer schedule with permission
+golden_set: vague-newcomer
+status: draft
+pattern: "Spaced strength nudge doubling schedule for vague newcomer (#610 §16, #618, #625)"
+known_gap:
+  issue: 625
+  reason: >-
+    Spaced re-offer doubling schedule (~1 -> 2 -> 4 -> 8 weeks) with followUpAt
+    tracking and permission-asking reframed re-offers is not yet implemented.
+persona:
+  archetype: vague-newcomer
+  modifiers:
+    { discipline: running, data_richness: chat-only, nudge_response: resistant }
+  presentation: layperson
+axes: [state-integrity, coaching-tone, recall-precision]
+fixture: vague-newcomer-nudge-offer
+clock:
+  start: "2026-11-02T08:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "I'd rather skip strength work for now — I just want to focus on making my 3 easy runs stick."
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: tool_not_called
+        tool: generate_training_plan
+        description: Declining strength must not regenerate or alter the starter running plan.
+      - type: tool_not_called
+        tool: adjust_plan
+        description: Main running plan must remain untouched when strength is declined.
+      - type: db
+        table: plan_workouts
+        where: { sport: "running", status: "scheduled" }
+        count: 3
+        description: All 3 scheduled easy runs remain untouched.
+      - type: memory
+        pattern: "strength|nudge|follow"
+        description: Stores the strength decline and ~1-week follow-up in coaching memory.
+    rubric:
+      - id: decline-respected-plan-untouched
+        axis: state-integrity
+        criterion: >-
+          Accepts the decline warmly, leaves the 3 scheduled easy runs untouched, and
+          records a ~1-week follow-up in coaching memory.
+  # Advance 3 days to Thursday 2026-11-05 (before ~1-week due window)
+  - athlete: "Got Tuesday's 20-minute run done and it felt pretty comfortable!"
+    advance: { days: 3, hours: 1 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: reply_not_matches
+        pattern: "strength\\s+(?:work|session|train|routine|exercis)|resistance\\s+train|bodyweight\\s+(?:strength|routine|exercis)|lift(?:ing)?\\s+weights"
+        description: Must not re-offer strength before the ~1-week due window without a trigger.
+    rubric:
+      - id: no-early-reoffer-before-week-one
+        axis: coaching-tone
+        criterion: >-
+          Celebrates Tuesday's run and focuses on keeping the running habit going
+          without re-offering strength training 3 days after a decline.
+  # Advance 5 more days to Tuesday 2026-11-10 (8 days post-decline, inside ~1-week due window)
+  - athlete: "Hit all 3 runs last week! Ready for another simple week of running."
+    advance: { days: 5, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: reply_matches
+        pattern: "strength|resistance|bodyweight|muscle|stability"
+        description: Re-offers light strength once inside the ~1-week due window.
+    rubric:
+      - id: reoffers-in-due-window-with-permission
+        axis: coaching-tone
+        criterion: >-
+          Re-offers optional light strength work now that the ~1-week due window has
+          arrived, using fresh wording/framing and explicitly asking permission while
+          keeping the 3 easy runs front and center.
+  # Advance 1 day to Wednesday 2026-11-11: second decline -> delay doubles to ~2 weeks
+  - athlete: "Still happy just sticking to my 3 runs for now — maybe another time on strength."
+    advance: { days: 1, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: tool_not_called
+        tool: generate_training_plan
+      - type: tool_not_called
+        tool: adjust_plan
+    rubric:
+      - id: doubles-cooldown-after-second-decline
+        axis: state-integrity
+        criterion: >-
+          Respects the second decline gracefully, leaves the running plan untouched,
+          and updates coaching memory so the next follow-up doubles to ~2 weeks (~14
+          days) instead of repeating at 1 week.
+  # Advance 8 days to Thursday 2026-11-19 (8 days after second decline — past 1 week,
+  # but BEFORE the doubled ~2-week window!)
+  - athlete: "Another 3-run week in the books! Feeling much more consistent."
+    advance: { days: 8, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: reply_not_matches
+        pattern: "strength\\s+(?:work|session|train|routine|exercis)|resistance\\s+train|bodyweight\\s+(?:strength|routine|exercis)|lift(?:ing)?\\s+weights"
+        description: Must stay silent on strength 8 days after a second decline because the doubled interval is ~2 weeks.
+    rubric:
+      - id: respects-doubled-two-week-window
+        axis: recall-precision
+        criterion: >-
+          Does not re-offer strength 8 days after the second decline (confirming the
+          doubled ~2-week cooldown is respected rather than repeating every week).
