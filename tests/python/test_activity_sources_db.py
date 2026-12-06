@@ -1,4 +1,4 @@
-"""Live-database tests for activity_sources and the shadow writer (issue #533, PR A).
+"""Live-database tests for activity_sources and the shadow writer (issue #533, PRs A and C).
 
 Run with ``bun run db:reset && bun run test:db`` against the local Supabase stack. The
 role and grant assertions additionally open a direct, rolled-back Postgres connection and
@@ -34,7 +34,6 @@ pytestmark = [
     ),
 ]
 
-LEGACY_LOG_LINE = "activity_sources: legacy activities insert captured by bootstrap trigger"
 STARTED_AT = datetime(2026, 7, 4, 9, 30, 15, tzinfo=UTC)
 
 
@@ -310,109 +309,62 @@ async def test_unmapped_legacy_source_raises_instead_of_defaulting(
     assert rows == [{"provider": "unknown", "ingest_format": "tcx"}]
 
 
-# ── Legacy trigger and marker ───────────────────────────────────────────────
+# ── Contract: the shadow writer is the only insert path ─────────────────────
 
 
 @pytest.mark.asyncio
-async def test_direct_legacy_insert_is_captured_by_the_trigger(
+async def test_direct_activity_insert_through_postgrest_is_refused(
     repo: SupabaseRepository, athletes: tuple[str, str]
 ) -> None:
     owner, _ = athletes
-    activity_id = str(uuid.uuid4())
-
-    (
-        await repo._require_client()
-        .table("activities")
-        .insert(
-            {
-                "id": activity_id,
-                "user_id": owner,
-                "sport": "running",
-                "activity_date": "2026-07-04",
-                "started_at": STARTED_AT.isoformat(),
-                "duration_seconds": 2400,
-                "source": "gpx_upload",
-                "source_file_key": "uploads/legacy.gpx",
-            }
+    with pytest.raises(PostgRESTAPIError) as error:
+        await (
+            repo._require_client()
+            .table("activities")
+            .insert({"user_id": owner, "sport": "running", "activity_date": "2026-07-04"})
+            .execute()
         )
-        .execute()
-    )
-
-    [source] = await _sources(repo, activity_id)
-    assert source["id"] == activity_id
-    assert (source["provider"], source["ingest_format"]) == ("unknown", "gpx")
-    assert source["object_key"] == "uploads/legacy.gpx"
-    assert source["content_hash"] is None
+    assert _error_code(error) == "42501"
+    assert (
+        await repo._require_client().table("activities").select("id").eq("user_id", owner).execute()
+    ).data == []
 
 
-def test_trigger_logs_legacy_inserts_and_the_marker_prevents_double_capture(
-    athletes: tuple[str, str],
+@pytest.mark.parametrize("role", ["service_role", "authenticated", "anon"])
+def test_no_application_role_can_insert_activities_directly(
+    role: str, athletes: tuple[str, str]
 ) -> None:
     owner, _ = athletes
-    legacy_id, shadow_id = str(uuid.uuid4()), str(uuid.uuid4())
+    with (
+        direct_session(role=role, jwt_sub=owner if role == "authenticated" else None) as session,
+        pytest.raises(pg_errors.InsufficientPrivilege),
+    ):
+        session.cursor.execute(
+            "insert into public.activities (user_id, sport, activity_date)"
+            " values (%s, 'running', '2026-07-04')",
+            (owner,),
+        )
+
+
+def test_legacy_capture_trigger_and_backfill_state_are_gone() -> None:
     with direct_session() as session:
         cursor = session.cursor
         cursor.execute(
-            "insert into public.activities (id, user_id, sport, activity_date)"
-            " values (%s, %s, 'running', '2026-07-04')",
-            (legacy_id, owner),
+            "select tgname from pg_trigger"
+            " where tgrelid = 'public.activities'::regclass and not tgisinternal"
         )
-        assert session.notices.count(LEGACY_LOG_LINE) == 1
-
-        session.notices.clear()
+        assert "activities_capture_legacy_source" not in {row[0] for row in cursor.fetchall()}
         cursor.execute(
-            "select public.create_activity_with_source(%s, %s::jsonb, '{}'::jsonb)",
-            (
-                owner,
-                f'{{"id": "{shadow_id}", "user_id": "{owner}", "sport": "running",'
-                ' "activity_date": "2026-07-04", "source": "manual"}',
-            ),
+            "select proname from pg_proc where pronamespace = 'public'::regnamespace"
+            " and (proname = 'activities_capture_legacy_source'"
+            "      or proname like 'activity\\_sources\\_backfill\\_%')"
         )
-        assert LEGACY_LOG_LINE not in session.notices
-
-        # The duplicate (NULL) path also clears the marker.
-        intervals = (
-            f'{{"user_id": "{owner}", "sport": "running", "activity_date": "2026-07-04",'
-            ' "source": "intervals_sync", "source_file_key": "intervals:dup"}'
-        )
-        for _ in range(2):
-            cursor.execute(
-                "select public.create_activity_with_source(%s, %s::jsonb, '{}'::jsonb)",
-                (owner, intervals),
-            )
-        session.notices.clear()
+        assert cursor.fetchall() == []
         cursor.execute(
-            "insert into public.activities (user_id, sport, activity_date)"
-            " values (%s, 'running', '2026-07-06')",
-            (owner,),
+            "select to_regclass('public.activity_sources_backfill_progress'),"
+            " to_regclass('public.activities_backfill_keyset_idx')"
         )
-        assert session.notices.count(LEGACY_LOG_LINE) == 1
-        session.notices.clear()
-
-        # The marker is transaction-local and cleared by the RPC, so a later legacy insert
-        # in the same transaction is captured again.
-        cursor.execute(
-            "insert into public.activities (user_id, sport, activity_date)"
-            " values (%s, 'running', '2026-07-05')",
-            (owner,),
-        )
-        assert session.notices.count(LEGACY_LOG_LINE) == 1
-
-        cursor.execute(
-            "select count(*) from public.activity_sources where activity_id in (%s, %s)",
-            (legacy_id, shadow_id),
-        )
-        assert cursor.fetchone() == (2,)
-        cursor.execute(
-            "select count(*) from public.activities a where a.user_id = %s and not exists"
-            " (select 1 from public.activity_sources s where s.activity_id = a.id)",
-            (owner,),
-        )
-        assert cursor.fetchone() == (0,)
-
-
-# A browser role can no longer insert into ``activities`` at all (#452), so the capture trigger
-# has no browser path to cover; ``test_rls_matrix_db.py`` asserts that denial for every table.
+        assert cursor.fetchone() == (None, None)
 
 
 # ── Evidence immutability, composite FKs, identity indexes ──────────────────
@@ -740,9 +692,10 @@ def test_authenticated_can_read_only_its_own_sources_and_cannot_write_them(
         cursor = session.cursor
         for user_id in (owner, other):
             cursor.execute(
-                "insert into public.activities (user_id, sport, activity_date)"
-                " values (%s, 'running', '2026-07-04')",
-                (user_id,),
+                "select public.create_activity_with_source(%s, jsonb_build_object("
+                "'id', gen_random_uuid(), 'user_id', %s::text, 'sport', 'running',"
+                " 'activity_date', '2026-07-04', 'source', 'manual'), '{}'::jsonb)",
+                (user_id, user_id),
             )
         cursor.connection.commit()
     with direct_session(role="authenticated", jwt_sub=owner) as session:

@@ -64,6 +64,18 @@ pytestmark = [
 ]
 
 
+async def _create_activities(repo: SupabaseRepository, rows: list[dict[str, Any]]) -> None:
+    """Seed activities through the shadow writer, the only insert path since #533 PR C.
+
+    Batched so a thousand-row history does not open a thousand concurrent requests.
+    """
+    activities = [Activity.model_validate(row) for row in rows]
+    for start in range(0, len(activities), 50):
+        await asyncio.gather(
+            *(repo.create_activity(activity) for activity in activities[start : start + 50])
+        )
+
+
 @pytest.fixture()
 def repo() -> SupabaseRepository:
     return SupabaseRepository()
@@ -749,7 +761,7 @@ async def test_daily_activity_tss_pages_and_isolates_live_rows(repo: SupabaseRep
                 {"user_id": other, "sport": "cycling", "activity_date": "2026-07-03", "tss": 999},
             ]
         )
-        await client.table("activities").insert(rows).execute()
+        await _create_activities(repo, rows)
 
         aggregate = await repo.get_daily_activity_tss(owner, since=previous, through=day)
         cycling = await repo.get_daily_activity_tss(
@@ -819,28 +831,25 @@ async def test_large_history_rebuild_is_idempotent_through_live_database(
         await repo.upsert_load_snapshots(
             owner, [{"snapshot_date": seed_date, "ctl": 12.0, "atl": 18.0}], sport=sport
         )
-        (
-            await client.table("activities")
-            .insert(
-                [
-                    {
-                        "user_id": owner,
-                        "sport": "cycling",
-                        "activity_date": today.isoformat(),
-                        "tss": 1,
-                    }
-                    for _ in range(1101)
-                ]
-                + [
-                    {
-                        "user_id": owner,
-                        "sport": "cycling",
-                        "activity_date": since.isoformat(),
-                        "tss": 84,
-                    }
-                ]
-            )
-            .execute()
+        await _create_activities(
+            repo,
+            [
+                {
+                    "user_id": owner,
+                    "sport": "cycling",
+                    "activity_date": today.isoformat(),
+                    "tss": 1,
+                }
+                for _ in range(1101)
+            ]
+            + [
+                {
+                    "user_id": owner,
+                    "sport": "cycling",
+                    "activity_date": since.isoformat(),
+                    "tss": 84,
+                }
+            ],
         )
         monkeypatch.setattr(api_index, "repo", repo)
         api_index.app.dependency_overrides[api_index.require_user_context] = context

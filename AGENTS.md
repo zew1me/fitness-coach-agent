@@ -38,7 +38,6 @@ uv run pytest tools/garmin-sidecar/tests/  # Garmin workspace tool
 uv run pytest tools/self-data-backup/tests/  # backup workspace tool
 uv run pytest tools/reachability-check/tests/  # reachability workspace tool
 uv run pytest tools/coach-cli/tests/  # coach CLI workspace tool (docs/coach-cli.md)
-uv run pytest tools/activity-sources-backfill/tests/  # backfill operator tool (docs/activity-sources-backfill.md)
 uv run pytest tools/eval-backend/tests/  # clock-shifted backend for evals (docs/evals.md)
 uv run pytest -k "test_name"         # single test
 uv run ruff check .                  # lint
@@ -361,9 +360,13 @@ projection derived from that set. **Read it before changing any `activities` wri
 the upload handlers, `intervals_sync`, `repo.update_activity`, or
 `backend/services/activity_text.py`.
 
-The shadow writer captures source evidence, but `activities` is not yet recomposed from it.
-The backfill SQL exists; that does not establish that it has completed in either hosted
-environment. The design's status section separates shipped groundwork from planned behaviour.
+Every activity has exactly one live `activity_sources` row: the historical backfill is
+complete in both hosted environments, and since #533 PR C (`20261206030000`) no application
+role may insert into `activities` directly. Create activities only through
+`create_activity_with_source` (`SupabaseRepository.create_activity` /
+`create_intervals_activity`); a direct insert fails with `42501`, including in test fixtures.
+`activities` is not yet recomposed from its sources. The design's status section separates
+shipped groundwork from planned behaviour.
 
 ### Unsupported file attachments → text (do not send to the model as `input_file`)
 

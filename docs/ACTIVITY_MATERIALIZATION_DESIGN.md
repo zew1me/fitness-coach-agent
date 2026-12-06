@@ -2,12 +2,13 @@
 
 Issue: #397. Prerequisite bug fixes: #447, #462. Related follow-ups: #463, #464, #467.
 
-**Status: shadow capture exists; activities are not yet recomposed.** #533 PR A
-(#534) shipped the evidence schema, shadow writer, and legacy insert trigger. The PR B
-backfill SQL is in migration history (`20261104061335`); its installation is not proof
-of completed backfill or of zero legacy inserts in any environment. Use the
-[backfill runbook](activity-sources-backfill.md) for read-only status in completed environments.
-The contract migration still requires independent telemetry and writer-deployment evidence. Code references below describe the original baseline
+**Status: Phase 1 is complete; activities are not yet recomposed.** #533 PR A (#534)
+shipped the evidence schema, shadow writer and legacy insert trigger. The PR B backfill
+(`20261104061335`) completed in both hosted environments. PR C (`20261206030000`) revokes
+direct `activities` INSERT from every application role and drops the trigger and the
+backfill state; its gate evidence is in
+[migration history](supabase-migration-history.md#20261206030000--activity-sources-contract-step-2026-12-06).
+Code references below describe the original baseline
 or the target architecture unless noted here.
 
 The pure measurement composer in `backend/engine/activity_projection.py` resolves one
