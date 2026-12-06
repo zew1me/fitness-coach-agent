@@ -6,38 +6,15 @@
 # snapshots aligned with Scenario 04 (clock: Fri 2026-11-20).
 description: >-
   45-year-old busy parent on an active 3:1 mesocycle heading into week 2, with
-  matched Week 1 completed activities and continuous load history.
+  athlete-confirmed Week 1 completed workouts and continuous load history.
 provenance: synthetic
 extends: generalist-busy-parent
 
 tables:
-  # Completed Week 1 activities matching the two completed plan_workouts below.
-  - table: activities
-    rows:
-      - key: week1-tue-run
-        sport: running
-        activity_date: "2026-11-17"
-        started_at: "2026-11-17T06:30:00-08:00"
-        duration_seconds: 2100
-        distance_meters: 5300
-        avg_hr_bpm: 144
-        tss: 42
-        rpe: 6
-        source: manual
-        athlete_notes: Conversational neighborhood run before school drop-off; felt steady.
-      - key: week1-thu-strength
-        sport: strength
-        activity_date: "2026-11-19"
-        started_at: "2026-11-19T12:15:00-08:00"
-        duration_seconds: 2400
-        avg_hr_bpm: 125
-        tss: 35
-        rpe: 6
-        source: manual
-        athlete_notes: Full-body lunchtime strength circuit with single-leg balance work.
-
   # Continuation via backend.engine.training_load.recompute_load_series from
   # parent's 2026-11-09..2026-11-15 baseline across Week 1 (2026-11-16..2026-11-19).
+  # Week 1 completed workouts below are athlete-confirmed (no separate unlinked
+  # activity rows), avoiding one-sided match links or unplanned-activity noise.
   - table: daily_load_snapshots
     rows:
       - snapshot_date: "2026-11-16"
@@ -110,8 +87,7 @@ tables:
         target_tss: 42
         description: Conversational neighborhood run before school drop-off.
         status: completed
-        actual_activity_id: "@ref:week1-tue-run"
-        completion_source: auto_matched
+        completion_source: athlete_confirmed
       - plan_id: "@ref:active-plan"
         workout_date: "2026-11-19"
         day_of_week: 3
@@ -124,8 +100,7 @@ tables:
         target_tss: 35
         description: Full-body strength circuit with single-leg balance work.
         status: completed
-        actual_activity_id: "@ref:week1-thu-strength"
-        completion_source: auto_matched
+        completion_source: athlete_confirmed
       - plan_id: "@ref:active-plan"
         workout_date: "2026-11-21"
         day_of_week: 5

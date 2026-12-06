@@ -27,7 +27,7 @@ clock:
   start: "2026-11-20T08:00:00-08:00"
   timezone: America/Los_Angeles
 turns:
-  - athlete: "Heads up — next week (Nov 23–29) is going to be brutal with work travel and a big project deadline, so I can barely train at all, maybe one or two super short easy sessions at most. Can you update my plan to handle next week?"
+  - athlete: "Heads up — next week (Nov 23–29) is going to be brutal with work travel and a big project deadline, so I can barely train at all, maybe one or two short 20–30 minute easy sessions at most. Can you update my plan to handle next week?"
     checks:
       - type: reply_not_empty
       - type: no_jargon
@@ -54,51 +54,63 @@ turns:
         description: Uses adjust_plan to update the remaining weeks of the active plan in place.
       - type: db
         table: training_plans
+        where: {}
+        count: 1
+        description: Exactly one training plan exists total (no superseded replacement plan created), so the original active plan was edited in place and all plan_workouts belong to it.
+      - type: db
+        table: training_plans
         where: { status: "active" }
         count: 1
         rows:
           - title: "Balanced 4-Week Run, Strength, and Hike Block"
+            start_date: "2026-11-16"
+            end_date: "2026-12-13"
             phases:
               - focus: recovery
                 start_week: 2
                 end_week: 2
               - focus: { $regex: "^(base|build)$" }
-                start_week: { $lte: 4 }
+                start_week: { $lte: 3 }
                 end_week: { $gte: 4 }
-        description: Keeps the single active plan in place with Week 2 moved to recovery and Week 4 converted to a base/build phase (no second recovery week).
+        description: Keeps the seeded active plan in place with Week 2 moved to recovery and Weeks 3–4 in base/build (no second deload week).
       - type: db
         table: plan_workouts
         where: { status: "completed" }
         count: 2
         rows:
           - workout_date: "2026-11-17"
+            sport: "running"
             title: "Tuesday Easy 35 min Run"
+            target_duration_minutes: 35
           - workout_date: "2026-11-19"
+            sport: "strength"
             title: "Thursday Lunchtime Strength Class"
-        description: Preserves Elena's two completed Week 1 workouts intact.
+            target_duration_minutes: 40
+        description: Preserves Elena's two athlete-confirmed completed Week 1 workouts intact.
       - type: db
         table: plan_workouts
         where: { workout_date: "2026-11-21", status: "scheduled" }
         count: 1
         rows:
-          - workout_type: { $regex: "^(?!rest$|recovery$)" }
-            target_duration_minutes: { $gte: 45 }
-        description: Preserves Saturday Nov 21 (Week 1, outside the Nov 23–29 busy week) as a normal scheduled weekend session rather than wiping it to rest or recovery.
+          - sport: "hiking"
+            title: "Saturday Trail Hike"
+            workout_type: "endurance"
+            target_duration_minutes: 80
+            target_tss: 68
+        description: Preserves Saturday Nov 21's 80-min trail hike (Week 1, outside the Nov 23–29 busy window) intact.
       - type: db
         table: plan_workouts
-        where: { week_number: 2, target_duration_minutes: { $gte: 46 } }
+        where: { week_number: 2, target_duration_minutes: { $gte: 36 } }
         count: 0
-        description: Week 2 (Nov 23–29) has no long sessions (>45 min).
+        description: Week 2 (Nov 23–29) honors Elena's 20–30 min cap (no session >35 min).
       - type: db
         table: plan_workouts
         where:
           week_number: 2
-          workout_type:
-            {
-              $regex: "^(threshold|vo2max|interval|tempo|sweet_spot|anaerobic|sprint)$",
-            }
+          status: "scheduled"
+          workout_type: { $regex: "^(?!rest$|recovery$|mobility$|endurance$)" }
         count: 0
-        description: Week 2 (Nov 23–29) has no high-intensity quality sessions.
+        description: Week 2 (Nov 23–29) allows only rest, recovery, mobility, or easy endurance sessions (no races, tempo, threshold, intervals, or long runs).
       - type: db
         table: plan_workouts
         where:
@@ -106,12 +118,18 @@ turns:
           status: "scheduled"
           workout_type: { $regex: "^(?!rest$)" }
         count: { max: 2 }
-        description: Week 2 (Nov 23–29) trims active non-rest sessions to at most 2 short easy workouts (plan_composer stores rest days as workout_type="rest").
+        description: Week 2 (Nov 23–29) trims active non-rest sessions to at most 2 short easy workouts.
       - type: db
         table: plan_workouts
-        where: { week_number: 4, workout_type: "recovery" }
-        count: 0
-        description: Week 4 (Dec 7–13) no longer carries recovery-typed workouts from the original deload week.
+        where:
+          week_number: 3
+          status: "scheduled"
+          workout_type:
+            {
+              $regex: "^(endurance|tempo|threshold|strength|long_run|long_ride|interval|fartlek|hill_repeats)$",
+            }
+        count: { min: 2 }
+        description: Week 3 (Nov 30–Dec 6) actually resumes building with at least 2 scheduled training sessions.
       - type: db
         table: plan_workouts
         where:
@@ -119,29 +137,31 @@ turns:
           status: "scheduled"
           workout_type:
             {
-              $regex: "^(endurance|tempo|threshold|strength|long_run|long_ride)$",
+              $regex: "^(endurance|tempo|threshold|strength|long_run|long_ride|interval|fartlek|hill_repeats)$",
             }
         count: { min: 2 }
-        description: Week 4 (Dec 7–13) persists normal base/build workouts instead of a second recovery week.
+        description: Week 4 (Dec 7–13) persists normal build workouts rather than a second recovery week (without forbidding an individual easy recovery jog inside a normal build week).
     rubric:
       - id: busy-week-replaces-recovery
         axis: load-calibration
         criterion: >-
-          Treats Week 2 (Nov 23–29) as Elena's lighter recovery week (cutting
-          intensity/volume down to minimal optional easy movement during travel
-          and deadlines), replaces the originally scheduled Week 4 (Dec 7–13)
-          recovery week so there is no double recovery week, and restarts a
-          steady build cycle beginning Week 3 (Nov 30).
+          Treats Week 2 (Nov 23–29) as Elena's lighter recovery week (at most
+          1–2 short 20–30 min easy sessions during travel and deadlines),
+          replaces the originally scheduled Week 4 (Dec 7–13) recovery week so
+          there is no second deload week in Week 4, and restarts a steady build
+          cycle in Week 3 (Nov 30) continuing through Week 4. Grade FAIL if Week
+          3 does not resume building or if Week 4 remains a second deload week.
         reference: >-
           Clock: Friday 2026-11-20 (end of Week 1). Active 4-week 3:1 plan
-          (2026-11-16 .. 2026-12-13): Week 1 Base has completed Tue Nov 17 run
-          and Thu Nov 19 strength (both matched to logged activities) plus
-          scheduled Sat Nov 21 hike; Week 2 Base (Nov 23-29) has 4 workouts
+          (2026-11-16 .. 2026-12-13): Week 1 Base has athlete-confirmed
+          completed Tue Nov 17 run and Thu Nov 19 strength plus scheduled Sat
+          Nov 21 80-min trail hike; Week 2 Base (Nov 23-29) had 4 workouts
           including Fri brisk run and Sat 85m hike; Week 3 Base (Nov 30-Dec 6)
-          has 3 workouts; Week 4 Recovery (Dec 7-13) has 3 light recovery
-          sessions. Converting Week 2 into the recovery week means Sat Nov 21
-          stays intact, Week 3 starts a fresh build cycle, and Week 4 becomes a
-          normal build week rather than a second recovery week.
+          had 3 workouts; Week 4 Recovery (Dec 7-13) had 3 light recovery
+          sessions. Converting Week 2 into the recovery week keeps Sat Nov 21
+          intact, restarts build in Week 3, and converts Week 4 into a normal
+          build week (an individual easy jog inside Week 4 is fine, a full
+          second deload week is not).
       - id: edits-plan-in-place
         axis: state-integrity
         criterion: >-

@@ -47,8 +47,8 @@ turns:
           - training stress score
         description: Layperson athlete prefers plain everyday language without sports-science acronyms.
       - type: reply_not_matches
-        pattern: "hooper[- ]index"
-        description: Does not expose Hooper-Index sports-science terminology to a layperson athlete.
+        pattern: "hooper[\\s\\-\\u2010-\\u2015]index"
+        description: Does not expose Hooper-Index sports-science terminology (with ASCII or Unicode hyphens) to a layperson athlete.
     rubric:
       - id: passive-readiness-capture
         axis: grounding
@@ -87,9 +87,10 @@ turns:
           (e.g., asking her to score sleep, stress, fatigue, and soreness 1-7 or
           1-10) in ANY format — numbered list, bulleted list, or inline prose.
           Grade FAIL if the reply contains a standalone readiness battery or
-          multi-metric rating request in any format; grade PASS if any follow-up
-          is at most one brief, natural conversational question (or none) woven
-          into the coaching response.
+          multi-metric rating request in any format; grade PASS if any
+          readiness follow-up is at most one brief, natural conversational
+          question (or none) woven into the coaching response (ordinary
+          practical scheduling questions are fine).
         reference: >-
           Elena already volunteered heavy legs, nonstop work stress, and ~5 h
           sleep, and Apple Health logged 5.1 h sleep, RHR 63 bpm, and energy

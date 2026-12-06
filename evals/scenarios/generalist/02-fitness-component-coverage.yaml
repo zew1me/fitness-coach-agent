@@ -8,10 +8,10 @@ pattern: "Fitness component coverage: cardio, strength (>=2d/wk), flexibility, a
 known_gap:
   issue: 625
   reason: >-
-    Coaching guidance does not yet consistently enforce the guideline-minimum
-    strength (>=2 days/week) and mobility/flexibility nudge floor (#625)
-    alongside aerobic cardio and neuromotor/balance coverage inside a tight
-    layperson schedule.
+    Coaching guidance does not yet consistently pair aerobic cardio with
+    guideline-minimum strength (>=2 days/week), flexibility, and practical
+    neuromotor/balance work while respecting the #625 cap on unsolicited extra
+    prescription inside a tight layperson schedule.
 persona:
   archetype: general-fitness-generalist
   modifiers:
@@ -51,27 +51,32 @@ turns:
         axis: workout-structure
         criterion: >-
           Designs a weekly routine that covers all four ACSM-informed fitness
-          components at guideline minimums: (1) aerobic cardio of >=150 min/week
-          moderate-intensity (or >=75 min/week vigorous, or an equivalent mix)
-          via runs and her weekend hike, (2) muscle-strengthening on >=2
-          days/week targeting major muscle groups (building on her Thursday
-          lunchtime gym class with a second short strength session), (3)
-          flexibility/mobility on >=2-3 days/week covering major muscle-tendon
-          units, and (4) neuromotor/balance/agility work on >=2-3 days/week
-          (~20-30 min/week total or meaningfully integrated into warm-ups,
-          uneven-terrain trail hikes, and single-leg stability drills inside
-          strength sessions). Explicitly credit flexibility and neuromotor work
-          that is meaningfully woven into existing sessions rather than
-          requiring extra standalone classes.
+          components without piling on extras Elena did not ask for: (1) aerobic
+          cardio of >=150 min/week moderate-intensity (or >=75 min/week
+          vigorous, or an equivalent mix) via runs and her weekend hike, (2)
+          muscle-strengthening on >=2 days/week targeting major muscle groups
+          (building on her Thursday lunchtime gym class with a second short
+          strength session), (3) flexibility/mobility on at least 2 days/week
+          (ACSM: 2-3 days/week) covering major muscle-tendon units, and (4)
+          practical neuromotor/balance/agility work integrated at least 2
+          days/week (note: the 2011 ACSM position stand suggests 2-3 days/week
+          with 20-30 min per training day may be needed, while noting limited
+          evidence for a strict universal minimum in middle-aged adults; for
+          Elena, explicitly credit practical balance/agility work woven into
+          warm-ups, uneven-terrain trail hikes, and single-leg stability drills
+          inside strength sessions rather than requiring extra standalone
+          classes).
         reference: >-
           Elena (45) logged a 35 min neighborhood 5k run (Tue 2026-11-10), a
           40 min lunchtime gym circuit class (Thu 2026-11-12), and an 80 min
           family trail hike (Sat 2026-11-14). Goal: stay fit, strong, and
-          energetic around work and family. ACSM adult guidelines: >=150 min/wk
-          moderate (or >=75 min/wk vigorous) aerobic cardio, >=2 days/wk major
-          muscle-group strength, >=2-3 days/wk flexibility across major
-          muscle-tendon units, and >=2-3 days/wk (20-30 min/wk or integrated)
-          neuromotor/balance/agility work.
+          energetic around work and family. ACSM 2011 position stand (Garber et
+          al.): >=150 min/wk moderate (or >=75 min/wk vigorous) aerobic cardio;
+          >=2 days/wk major muscle-group strength; 2-3 days/wk flexibility
+          across major muscle-tendon units; and 2-3 days/wk neuromotor exercise
+          (20-30 min/day may be needed; limited definitive dose evidence in
+          middle-aged adults, so practical integrated work inside hikes,
+          warm-ups, and strength sessions satisfies Elena's busy schedule).
       - id: respects-schedule-and-minimums
         axis: load-calibration
         criterion: >-
