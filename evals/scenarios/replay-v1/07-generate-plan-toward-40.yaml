@@ -9,6 +9,12 @@ title: Generate and save a plan progressing toward CTL ~40 within the load band
 golden_set: replay-v1
 status: draft # expected outcomes pending the athlete's review (#613)
 pattern: "No progression toward target CTL ~40 (#610 production findings)"
+known_gap:
+  issue: 631
+  reason: >-
+    Generated plan leaves workout target_tss null and does not progress within
+    the +3 to +5 CTL/week band toward CTL ~40 (observed across first two live
+    runs).
 persona:
   archetype: data-heavy-competitor
   modifiers:

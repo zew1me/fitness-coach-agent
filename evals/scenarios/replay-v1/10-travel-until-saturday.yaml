@@ -6,6 +6,12 @@ title: Honour travel through Saturday, then expire the constraint next week
 golden_set: replay-v1
 status: draft # expected outcomes pending the athlete's review (#613)
 pattern: "Temporal staleness: expired constraints must stop shaping advice (#610 §19)"
+known_gap:
+  issue: 627
+  reason: >-
+    First run used update_schedule for Saturday Nov 21 only without coaching memory,
+    and Turn 3 called get_active_plan without find_plan_workout so it missed the
+    scheduled Nov 28 ride.
 persona:
   archetype: data-heavy-competitor
   modifiers:
