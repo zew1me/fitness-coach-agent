@@ -52,7 +52,8 @@ def require_local_target(environ: dict[str, str] | os._Environ[str]) -> None:
     """Refuse to start unless every data target is a loopback address.
 
     Evals call a real model and write fixtures; preview and production are never eval targets
-    (#610 decision 9), so a stray hosted ``SUPABASE_URL`` must stop the run before any write.
+    (#610 decision 9), so a stray hosted ``SUPABASE_URL`` or R2 configuration must stop the
+    run before any write.
     """
     supabase_url = environ.get("SUPABASE_URL", "")
     if not is_loopback_url(supabase_url):
@@ -62,6 +63,16 @@ def require_local_target(environ: dict[str, str] | os._Environ[str]) -> None:
         )
     if environ.get("APP_ENV", "") == "production":
         raise UnsafeTargetError("APP_ENV=production is never an eval target.")
+    if environ.get("R2_ACCOUNT_ID", "").strip():
+        raise UnsafeTargetError(
+            "R2_ACCOUNT_ID is never an eval target; use a loopback R2_ENDPOINT_URL."
+        )
+    for key in ("R2_ENDPOINT_URL", "R2_PUBLIC_BASE_URL"):
+        value = environ.get(key, "").strip()
+        if value and not is_loopback_url(value):
+            raise UnsafeTargetError(
+                f"{key} must point at a loopback URL (127.0.0.1/localhost), got {value!r}."
+            )
 
 
 def parse_instant(value: str) -> datetime:

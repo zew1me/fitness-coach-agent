@@ -30,11 +30,15 @@ import {
 } from "./fixtures";
 import { type Judge, type TranscriptTurn } from "./judge";
 import {
+  startLoopbackObjectStore,
+  type LoopbackObjectStore,
+} from "./object-store";
+import {
   type CheckOutcome,
   type ScenarioResult,
   type TurnRecord,
 } from "./report";
-import { type Capability, type Scenario } from "./schema";
+import { type Capability, type Fixture, type Scenario } from "./schema";
 import { runCoachTurn, type TurnDependencies } from "./turn";
 
 export type RunContext = {
@@ -190,11 +194,13 @@ async function restartBackend(
   context: RunContext,
   current: RunningBackend | null,
   now: Date,
+  objectStore?: LoopbackObjectStore,
 ): Promise<RunningBackend> {
   await current?.stop();
   const backend = await startBackend({
     env: context.backendEnv,
     now,
+    ...(objectStore ? { objectStore } : {}),
     repoRoot: context.repoRoot,
   });
   context.onBackend(backend.baseUrl);
@@ -204,6 +210,7 @@ async function restartBackend(
 type TurnSession = {
   athlete: SeededAthlete;
   context: RunContext;
+  objectStore?: LoopbackObjectStore;
   result: ScenarioResult;
   scenario: Scenario;
   tavilyMcpUrl: string | undefined;
@@ -230,7 +237,9 @@ async function playTurn(
   const trajectory = await runCoachTurn(
     {
       accessToken,
+      ...(turn.attachments.length > 0 ? { attachments: turn.attachments } : {}),
       baseUrl,
+      repoRoot: context.repoRoot,
       text: turn.athlete,
       timeZone: scenario.clock.timezone,
       ...(session.tavilyMcpUrl ? { tavilyMcpUrl: session.tavilyMcpUrl } : {}),
@@ -257,14 +266,24 @@ async function playTurns(session: TurnSession): Promise<TranscriptTurn[]> {
   const { context, scenario } = session;
   let instant = new Date(scenario.clock.start);
   context.clock.set(instant);
-  let backend = await restartBackend(context, null, instant);
+  let backend = await restartBackend(
+    context,
+    null,
+    instant,
+    session.objectStore,
+  );
   const transcript: TranscriptTurn[] = [];
   try {
     for (const [index, turn] of scenario.turns.entries()) {
       if (turn.advance !== undefined && !isZeroAdvance(turn.advance)) {
         instant = advanceInstant(instant, turn.advance);
         context.clock.set(instant);
-        backend = await restartBackend(context, backend, instant);
+        backend = await restartBackend(
+          context,
+          backend,
+          instant,
+          session.objectStore,
+        );
       }
       transcript.push(await playTurn(session, backend.baseUrl, index));
     }
@@ -306,6 +325,15 @@ async function cleanUp(
   }
 }
 
+function needsObjectStore(fixture: Fixture, scenario: Scenario): boolean {
+  return (
+    fixture.activity_files.length > 0 ||
+    scenario.turns.some((turn) =>
+      turn.attachments.some((att) => !att.media_type.startsWith("image/")),
+    )
+  );
+}
+
 export async function runScenario(
   scenario: Scenario,
   context: RunContext,
@@ -321,20 +349,27 @@ export async function runScenario(
 
   const started = performance.now();
   const userId = randomUUID();
+  let objectStore: LoopbackObjectStore | undefined;
   try {
     const fixture = await loadFixture(context.fixturesDir, scenario.fixture);
+    if (needsObjectStore(fixture, scenario)) {
+      objectStore = await startLoopbackObjectStore();
+    }
     const athlete = await seedAthlete(context.db, fixture, {
       appBaseUrl: context.backendEnv.appBaseUrl,
       clock: {
         start: new Date(scenario.clock.start),
         timeZone: scenario.clock.timezone,
       },
+      ...(objectStore ? { objectStore } : {}),
+      repoRoot: context.repoRoot,
       userId,
     });
     const tavilyKey = process.env["TAVILY_API_KEY"];
     const session: TurnSession = {
       athlete,
       context,
+      ...(objectStore ? { objectStore } : {}),
       result,
       scenario,
       tavilyMcpUrl: tavilyKey ? buildTavilyMcpUrl(tavilyKey) : undefined,
@@ -343,6 +378,7 @@ export async function runScenario(
   } catch (error) {
     result.error = error instanceof Error ? error.message : String(error);
   } finally {
+    await objectStore?.stop();
     await cleanUp(context, scenario, userId);
   }
   result.durationMs = Math.round(performance.now() - started);

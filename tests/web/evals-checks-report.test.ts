@@ -25,6 +25,7 @@ import { checkSchema, type Check } from "../../evals/harness/schema";
 import {
   installFetchRecorder,
   parseUiStream,
+  redactDataUrls,
   summarizeStream,
 } from "../../evals/harness/trajectory";
 
@@ -363,6 +364,38 @@ describe("eval trajectory", () => {
       recorder.uninstall();
     }
     expect(globalThis.fetch).toBe(realFetch);
+  });
+
+  it("redacts inline base64 data URLs in tool calls and engine bodies", () => {
+    const dataUrl = `data:image/png;base64,${"A".repeat(40)}`;
+    expect(
+      redactDataUrls({
+        nested: [{ image_url: dataUrl, keep: "ok" }],
+        plain: `see ${dataUrl}`,
+      }),
+    ).toEqual({
+      nested: [
+        { image_url: "[data-url:image/png; 40 chars redacted]", keep: "ok" },
+      ],
+      plain: "see [data-url:image/png; 40 chars redacted]",
+    });
+
+    const stream = summarizeStream(
+      parseUiStream(
+        [
+          `data: {"type":"tool-input-available","toolCallId":"t1","toolName":"analyze_screenshot","input":{"image_url":"${dataUrl}"}}`,
+          `data: {"type":"tool-output-available","toolCallId":"t1","output":{"raw":"${dataUrl}"}}`,
+        ].join("\n\n"),
+      ),
+    );
+    expect(stream.toolCalls).toEqual([
+      {
+        args: { image_url: "[data-url:image/png; 40 chars redacted]" },
+        callId: "t1",
+        output: { raw: "[data-url:image/png; 40 chars redacted]" },
+        tool: "analyze_screenshot",
+      },
+    ]);
   });
 });
 

@@ -8,7 +8,7 @@
  *   "@day-3T07:30"     → that local wall time, as an ISO-8601 UTC timestamp
  *   "@ref:<key>"       → the id of an earlier row that declared `key: <key>`
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -17,8 +17,10 @@ import { parse as parseYaml } from "yaml";
 
 import { ATHLETE_SCOPES } from "./auth";
 import { addDays, localDate, zonedInstant } from "./clock";
+import type { LoopbackObjectStore } from "./object-store";
 import {
   fixtureSchema,
+  type ActivityFileSeed,
   type CoachingMemorySeed,
   type Fixture,
   type FixtureRow,
@@ -70,6 +72,7 @@ export function mergeFixtures(parent: Fixture, child: Fixture): Fixture {
         : []),
       ...otherTables,
     ],
+    activity_files: [...parent.activity_files, ...child.activity_files],
     chat_history: [...parent.chat_history, ...child.chat_history],
     coaching_memory: [...parent.coaching_memory, ...child.coaching_memory],
     model_state_items:
@@ -193,6 +196,64 @@ export type SeededAthlete = {
   userId: string;
 };
 
+const CONTENT_TYPE_FOR_SOURCE: Record<ActivityFileSeed["source"], string> = {
+  fit_upload: "application/vnd.garmin.fit",
+  gpx_upload: "application/gpx+xml",
+  tcx_upload: "application/vnd.garmin.tcx+xml",
+};
+
+/** Reads a committed fixture or turn asset, refusing any path outside evals/assets/. */
+export async function readEvalAsset(
+  repoRoot: string,
+  assetPath: string,
+): Promise<Buffer> {
+  const assetsRoot = path.resolve(repoRoot, "evals", "assets");
+  const resolved = path.resolve(repoRoot, assetPath);
+  const relative = path.relative(assetsRoot, resolved);
+  if (
+    relative === "" ||
+    relative.startsWith("..") ||
+    path.isAbsolute(relative)
+  ) {
+    throw new FixtureError(
+      `asset path ${JSON.stringify(assetPath)} escapes evals/assets`,
+    );
+  }
+  return await readFile(resolved);
+}
+
+async function insertActivityViaRpc(
+  client: SupabaseClient,
+  userId: string,
+  row: FixtureRow,
+  source: Record<string, string>,
+): Promise<string> {
+  const activity = {
+    ...row,
+    id: typeof row["id"] === "string" ? row["id"] : randomUUID(),
+    source: typeof row["source"] === "string" ? row["source"] : "manual",
+    user_id: userId,
+  };
+  const { data, error } = await client.rpc("create_activity_with_source", {
+    p_activity: activity,
+    p_source: source,
+    p_user_id: userId,
+  });
+  if (error) {
+    throw new FixtureError(
+      `seeding activities failed: ${error.message}${error.details ? ` (${error.details})` : ""}`,
+    );
+  }
+  const record = (Array.isArray(data) ? data[0] : data) as
+    | { id?: unknown }
+    | null
+    | undefined;
+  if (!record || typeof record.id !== "string") {
+    throw new FixtureError("seeding activities via RPC returned no id");
+  }
+  return record.id;
+}
+
 async function insertRows(
   client: SupabaseClient,
   table: string,
@@ -216,6 +277,18 @@ async function seedTable(
   const prepared = rows.map((row) =>
     prepareRow(row, context.userId, context.clock, context.refs),
   );
+  if (table === "activities") {
+    const ids = await Promise.all(
+      prepared.map((item) =>
+        insertActivityViaRpc(client, context.userId, item.row, {}),
+      ),
+    );
+    prepared.forEach((item, index) => {
+      const id = ids[index];
+      if (item.key !== null && id !== undefined) context.refs.set(item.key, id);
+    });
+    return;
+  }
   const inserted = await insertRows(
     client,
     table,
@@ -225,6 +298,72 @@ async function seedTable(
     const id = inserted[index]?.id;
     if (item.key !== null && id !== undefined) context.refs.set(item.key, id);
   });
+}
+
+async function seedActivityFiles(
+  client: SupabaseClient,
+  entries: ActivityFileSeed[],
+  options: {
+    clock: FixtureClock;
+    objectStore: LoopbackObjectStore | undefined;
+    refs: Map<string, string>;
+    repoRoot: string | undefined;
+    userId: string;
+  },
+): Promise<void> {
+  if (entries.length === 0) return;
+  if (!options.repoRoot) {
+    throw new FixtureError(
+      "repoRoot is required to seed activity_files fixtures",
+    );
+  }
+  const repoRoot = options.repoRoot;
+  const datePrefix = localDate(
+    options.clock.start,
+    options.clock.timeZone,
+  ).replace(/-/g, "/");
+
+  const seeded = await Promise.all(
+    entries.map(async (entry) => {
+      const bytes = await readEvalAsset(repoRoot, entry.asset);
+      const contentHash = createHash("sha256").update(bytes).digest("hex");
+      const prepared = prepareRow(
+        entry.row,
+        options.userId,
+        options.clock,
+        options.refs,
+      );
+      const ext = path
+        .extname(entry.filename ?? entry.asset)
+        .trim()
+        .toLowerCase();
+      const objectKey =
+        typeof prepared.row["source_file_key"] === "string"
+          ? prepared.row["source_file_key"]
+          : `users/${options.userId}/chat-attachment/${datePrefix}/${randomUUID()}${ext}`;
+      if (options.objectStore) {
+        options.objectStore.put(
+          objectKey,
+          bytes,
+          CONTENT_TYPE_FOR_SOURCE[entry.source],
+        );
+      }
+      const id = await insertActivityViaRpc(
+        client,
+        options.userId,
+        {
+          ...prepared.row,
+          source: entry.source,
+          source_file_key: objectKey,
+        },
+        { content_hash: contentHash },
+      );
+      return { id, key: entry.key ?? prepared.key };
+    }),
+  );
+  for (const item of seeded) {
+    if (item.key !== null) options.refs.set(item.key, item.id);
+  }
 }
 
 async function seedChat(
@@ -296,7 +435,13 @@ async function seedChat(
 export async function seedAthlete(
   client: SupabaseClient,
   fixture: Fixture,
-  options: { appBaseUrl: string; clock: FixtureClock; userId: string },
+  options: {
+    appBaseUrl: string;
+    clock: FixtureClock;
+    objectStore?: LoopbackObjectStore;
+    repoRoot?: string;
+    userId: string;
+  },
 ): Promise<SeededAthlete> {
   const { userId } = options;
   const refs = new Map<string, string>();
@@ -319,6 +464,13 @@ export async function seedAthlete(
     // react-doctor-disable-next-line react-doctor/async-await-in-loop
     await seedTable(client, entry.table, entry.rows, context);
   }
+  await seedActivityFiles(client, fixture.activity_files, {
+    clock: options.clock,
+    objectStore: options.objectStore,
+    refs,
+    repoRoot: options.repoRoot,
+    userId,
+  });
 
   const [grant] = await insertRows(client, "oauth_grants", [
     {

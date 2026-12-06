@@ -43,7 +43,27 @@ def test_require_local_target_rejects_production_env() -> None:
 
 
 def test_require_local_target_accepts_local_stack() -> None:
-    require_local_target({"SUPABASE_URL": "http://127.0.0.1:54321", "APP_ENV": "development"})
+    require_local_target(
+        {
+            "SUPABASE_URL": "http://127.0.0.1:54321",
+            "APP_ENV": "development",
+            "R2_ENDPOINT_URL": "http://127.0.0.1:9000",
+            "R2_PUBLIC_BASE_URL": "http://127.0.0.1:9000/eval-uploads",
+        }
+    )
+
+
+def test_require_local_target_rejects_hosted_r2() -> None:
+    with pytest.raises(UnsafeTargetError, match="R2_ACCOUNT_ID"):
+        require_local_target({"SUPABASE_URL": "http://127.0.0.1:54321", "R2_ACCOUNT_ID": "acct"})
+    for key in ("R2_ENDPOINT_URL", "R2_PUBLIC_BASE_URL"):
+        with pytest.raises(UnsafeTargetError, match=key):
+            require_local_target(
+                {
+                    "SUPABASE_URL": "http://127.0.0.1:54321",
+                    key: "https://bucket.r2.cloudflarestorage.com",
+                }
+            )
 
 
 def test_parse_instant_defaults_naive_values_to_utc() -> None:
