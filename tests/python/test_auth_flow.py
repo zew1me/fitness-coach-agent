@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
+import jwt
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -55,6 +56,25 @@ async def test_browser_session_sets_httponly_cookie(
     )
     assert response.status_code == 200
     assert "HttpOnly" in response.headers["set-cookie"]
+
+
+@pytest.mark.asyncio
+async def test_browser_session_lasts_seven_days(
+    auth_client: tuple[AsyncClient, AuthFlowFakeService],
+) -> None:
+    """Issue #215: an idle athlete stays signed in for 7 days on the same browser."""
+    client, _ = auth_client
+    seven_days = 7 * 24 * 60 * 60
+    response = await client.post(
+        "/api/oauth/browser-session",
+        json={"access_token": "supabase-access-token"},
+    )
+    assert response.status_code == 200
+    set_cookie = response.headers["set-cookie"]
+    assert f"Max-Age={seven_days}" in set_cookie
+    cookie = set_cookie.split("coach_browser_session=")[1].split(";", 1)[0]
+    claims = jwt.decode(cookie, api_index.settings.app_jwt_secret, algorithms=["HS256"])
+    assert claims["exp"] - claims["iat"] == seven_days
 
 
 @pytest.mark.asyncio

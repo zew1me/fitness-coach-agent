@@ -107,7 +107,9 @@ class AuthService:
         "metrics:write",
     }
     _browser_session_cookie_name: ClassVar[str] = "coach_browser_session"
-    _browser_session_max_age_seconds: ClassVar[int] = 12 * 60 * 60
+    # Idle timeout for the web login (#215): each browser-token renewal slides it forward,
+    # so an athlete who returns within 7 days stays signed in on the same browser.
+    _browser_session_max_age_seconds: ClassVar[int] = 7 * 24 * 60 * 60
 
     def __init__(
         self,
