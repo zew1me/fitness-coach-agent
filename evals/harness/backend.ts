@@ -94,14 +94,25 @@ async function stopChild(child: ChildProcess): Promise<void> {
   }
 }
 
-function objectStoreEnvVars(
+/** Returns R2 env overrides that block pydantic-settings from reading .env fallbacks. */
+export function objectStoreEnvVars(
   objectStore: LoopbackObjectStoreEnv | undefined,
 ): Record<string, string> {
-  if (!objectStore) return {};
+  if (!objectStore) {
+    return {
+      R2_ACCESS_KEY_ID: "",
+      R2_ACCOUNT_ID: "",
+      R2_BUCKET: "",
+      R2_ENDPOINT_URL: "",
+      R2_PUBLIC_BASE_URL: "",
+      R2_SECRET_ACCESS_KEY: "",
+    };
+  }
   requireLoopback("R2_ENDPOINT_URL", objectStore.endpointUrl);
   requireLoopback("R2_PUBLIC_BASE_URL", objectStore.publicBaseUrl);
   return {
     R2_ACCESS_KEY_ID: objectStore.accessKeyId,
+    R2_ACCOUNT_ID: "",
     R2_BUCKET: objectStore.bucket,
     R2_ENDPOINT_URL: objectStore.endpointUrl,
     R2_PUBLIC_BASE_URL: objectStore.publicBaseUrl,

@@ -15,7 +15,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { mintAccessToken } from "../../evals/harness/auth";
-import { startBackend } from "../../evals/harness/backend";
+import { objectStoreEnvVars, startBackend } from "../../evals/harness/backend";
 import {
   addDays,
   advanceInstant,
@@ -332,6 +332,50 @@ describe("eval backend process", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("blanks R2_* vars to block .env fallback and rejects non-loopback objectStore URLs", async () => {
+    expect(objectStoreEnvVars(undefined)).toEqual({
+      R2_ACCESS_KEY_ID: "",
+      R2_ACCOUNT_ID: "",
+      R2_BUCKET: "",
+      R2_ENDPOINT_URL: "",
+      R2_PUBLIC_BASE_URL: "",
+      R2_SECRET_ACCESS_KEY: "",
+    });
+    expect(
+      objectStoreEnvVars({
+        accessKeyId: "k",
+        bucket: "b",
+        endpointUrl: "http://127.0.0.1:9000",
+        publicBaseUrl: "http://127.0.0.1:9000",
+        secretAccessKey: "s",
+      }),
+    ).toMatchObject({
+      R2_ACCOUNT_ID: "",
+      R2_ENDPOINT_URL: "http://127.0.0.1:9000",
+      R2_PUBLIC_BASE_URL: "http://127.0.0.1:9000",
+    });
+
+    await expect(
+      startBackend({
+        env: {
+          appBaseUrl: "http://eval.localhost",
+          jwtSecret: "secret",
+          supabaseServiceRoleKey: "key",
+          supabaseUrl: "http://127.0.0.1:54321",
+        },
+        now: new Date("2026-11-20T14:00:00Z"),
+        objectStore: {
+          accessKeyId: "k",
+          bucket: "b",
+          endpointUrl: "https://acct.r2.cloudflarestorage.com",
+          publicBaseUrl: "http://127.0.0.1:9000",
+          secretAccessKey: "s",
+        },
+        repoRoot: process.cwd(),
+      }),
+    ).rejects.toThrow(/must be a local address/i);
   });
 });
 

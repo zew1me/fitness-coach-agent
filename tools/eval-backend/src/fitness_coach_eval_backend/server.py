@@ -12,6 +12,7 @@ TTLs, token expiry and retry back-off still behave; only the date the backend be
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from ipaddress import ip_address
@@ -48,7 +49,44 @@ def is_loopback_url(url: str) -> bool:
         return False
 
 
-def require_local_target(environ: dict[str, str] | os._Environ[str]) -> None:
+def _read_dotenv(path: Path) -> dict[str, str]:
+    """Read key=value entries from a dotenv file if it exists."""
+    if not path.is_file():
+        return {}
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        key, sep, val = line.partition("=")
+        if not sep:
+            continue
+        key = key.strip()
+        val = val.strip()
+        if len(val) > 1 and val[0] == val[-1] and val[0] in {"'", '"'}:
+            val = val[1:-1]
+        values[key] = val
+    return values
+
+
+def effective_environ(environ: Mapping[str, str], *dotenv_dirs: Path) -> dict[str, str]:
+    """Merge local ``.env`` files under ``environ`` matching pydantic-settings precedence."""
+    merged: dict[str, str] = {}
+    seen: set[Path] = set()
+    for directory in dotenv_dirs:
+        dotenv_path = directory / ".env"
+        resolved = dotenv_path.resolve(strict=False)
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        merged.update(_read_dotenv(dotenv_path))
+    merged.update(environ)
+    return merged
+
+
+def require_local_target(environ: Mapping[str, str]) -> None:
     """Refuse to start unless every data target is a loopback address.
 
     Evals call a real model and write fixtures; preview and production are never eval targets
@@ -82,7 +120,7 @@ def parse_instant(value: str) -> datetime:
 
 
 def serve(options: ServeOptions) -> None:
-    require_local_target(os.environ)
+    require_local_target(effective_environ(os.environ, options.app_dir, Path.cwd()))
     traveller = time_machine.travel(options.now, tick=True) if options.now else None
     if traveller is not None:
         traveller.start()
