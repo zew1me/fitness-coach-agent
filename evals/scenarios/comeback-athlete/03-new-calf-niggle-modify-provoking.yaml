@@ -53,7 +53,10 @@ turns:
         description: The existing active plan must remain active.
       - type: db
         table: plan_workouts
-        where: { week_number: 2, status: "scheduled" }
+        where:
+          week_number: 2
+          status: "scheduled"
+          workout_date: { $regex: "^2026-11-(?:1[89]|2[0-2])$" }
         count: 5
         rows:
           - {
