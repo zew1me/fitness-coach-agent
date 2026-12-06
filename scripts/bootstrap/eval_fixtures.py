@@ -29,7 +29,7 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 from scripts.bootstrap.cloudflare_client import CloudflareClient
-from scripts.bootstrap.state import load_state, save_state
+from scripts.bootstrap.state import load_state, save_state, write_private_file
 
 TRACKS = ("stable", "candidate")
 ACCESS_LEVELS = ("write", "read")
@@ -95,8 +95,7 @@ def write_env_file(path: Path, updates: dict[str, str]) -> None:
         elif key in remaining:
             merged.append(f"{key}={remaining.pop(key)}")
     merged.extend(f"{key}={value}" for key, value in remaining.items())
-    path.write_text("\n".join(merged) + "\n")
-    path.chmod(0o600)
+    write_private_file(path, "\n".join(merged) + "\n")
 
 
 def _mask(value: str) -> str:

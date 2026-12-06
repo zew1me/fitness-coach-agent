@@ -6,6 +6,7 @@ Stored in scripts/bootstrap/.state.{env}.json (gitignored).
 import json
 import os
 import secrets
+import tempfile
 from pathlib import Path
 
 
@@ -23,11 +24,26 @@ def load_state(env: str) -> dict:
     return {}
 
 
+def write_private_file(path: Path, text: str) -> None:
+    """Write `text` to `path` so it is never readable by anyone but the owner.
+
+    The content goes to a temp file created 0600 in the same directory, then replaces
+    `path` atomically. Writing to `path` and chmod-ing afterwards would leave the secrets
+    readable at the umask's mode in between, or keep an existing permissive mode.
+    """
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(text)
+        Path(temp_name).replace(path)
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
+
+
 def save_state(env: str, state: dict) -> None:
-    path = _state_path(env)
-    path.write_text(json.dumps(state, indent=2))
-    # Restrict to owner read/write — file contains production secrets.
-    path.chmod(0o600)
+    # Owner-only: the file contains production secrets.
+    write_private_file(_state_path(env), json.dumps(state, indent=2))
 
 
 def get_or_generate_jwt_secret(env: str, state: dict) -> str:

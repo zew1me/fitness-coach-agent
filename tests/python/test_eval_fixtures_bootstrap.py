@@ -1,5 +1,6 @@
 """Tests for the private eval fixture store bootstrap (issue #612)."""
 
+import os
 import stat
 
 import httpx
@@ -336,6 +337,46 @@ def test_write_env_file_merges_keeps_other_lines_and_restricts_permissions(tmp_p
         "PRIVATE_FIXTURES_R2_STABLE_BUCKET=b",
     ]
     assert path.stat().st_mode & 0o777 == stat.S_IRUSR | stat.S_IWUSR
+
+
+@pytest.mark.parametrize("existing_mode", [None, 0o644])
+def test_env_file_is_never_group_or_world_readable_at_any_point(
+    tmp_path, monkeypatch, existing_mode
+) -> None:
+    # chmod is disabled so only the creation mode counts: the file must be born 0600, and a
+    # permissive pre-existing file must be replaced, not rewritten in place.
+    path = tmp_path / ".env.evals-private"
+    inode = None
+    if existing_mode is not None:
+        path.write_text("OTHER=1\n")
+        path.chmod(existing_mode)
+        inode = path.stat().st_ino
+    monkeypatch.setattr("pathlib.Path.chmod", lambda *_a, **_k: None)
+    previous = os.umask(0)
+    try:
+        eval_fixtures.write_env_file(path, {"SECRET": "s"})
+    finally:
+        os.umask(previous)
+
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.read_text().splitlines()[-1] == "SECRET=s"
+    assert inode is None or path.stat().st_ino != inode
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]
+
+
+def test_save_state_creates_the_file_as_0600_without_relying_on_chmod(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("BOOTSTRAP_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr("pathlib.Path.chmod", lambda *_a, **_k: None)
+    previous = os.umask(0)
+    try:
+        save_state("eval-fixtures-stable", {"secret": "x"})
+    finally:
+        os.umask(previous)
+
+    assert (tmp_path / ".state.eval-fixtures-stable.json").stat().st_mode & 0o777 == 0o600
+    assert [p.name for p in tmp_path.iterdir()] == [".state.eval-fixtures-stable.json"]
 
 
 def test_write_env_file_replaces_every_assignment_of_an_updated_key(tmp_path) -> None:
