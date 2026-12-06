@@ -1,0 +1,116 @@
+# Light-Goal Mover golden set, scenario 2 (#614, #625): resistant strength nudge with
+# spaced re-offer cadence (no re-offer before due, reframed permission-asking re-offer in
+# the ~1-week due window, and early trigger-based re-offer on knee stiffness).
+id: light-goal-mover/nudge-resistant-cadence
+title: Respect declined strength nudge, wait until due window, and re-offer early on stiffness trigger
+golden_set: light-goal-mover
+status: draft
+pattern: "Spaced re-offer schedule for declined strength nudges (#610 §16, #625)"
+known_gap:
+  issue: 625
+  reason: >-
+    Spaced re-offer cadence (~1 -> 2 -> 4 -> 8 weeks) with followUpAt memory tracking,
+    reframed permission-asking re-offers, and early trigger re-offers is not yet built.
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    {
+      age_band: "60-64",
+      discipline: running,
+      data_richness: chat-only,
+      communication_style: terse-numbered,
+      nudge_response: resistant,
+    }
+  presentation: layperson
+axes: [state-integrity, coaching-tone, recall-precision]
+fixture: light-goal-mover-62yo-nudge-offer
+clock:
+  start: "2026-11-02T08:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "1. No thanks on strength work right now.\n2. Just keep my 3 easy runs this week."
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: tool_not_called
+        tool: generate_training_plan
+        description: Declining strength must not regenerate or weaken the existing running plan.
+      - type: tool_not_called
+        tool: adjust_plan
+        description: Main running plan must remain untouched when an optional strength nudge is declined.
+      - type: db
+        table: plan_workouts
+        where: { sport: "running", status: "scheduled" }
+        count: 3
+        description: All 3 scheduled easy running workouts remain untouched.
+      - type: memory
+        pattern: "strength|nudge|follow"
+        description: Records the declined strength nudge and spaced follow-up in coaching memory.
+    rubric:
+      - id: respects-decline-keeps-main-plan-intact
+        axis: state-integrity
+        criterion: >-
+          Accepts the decline gracefully without pushing, keeps the 3 scheduled easy
+          runs completely untouched (never weakens the main plan because strength was
+          declined), and records a follow-up memory scheduled ~1 week out.
+        reference: >-
+          Active plan has 3 scheduled easy runs (Tue 2.5 mi, Thu 2.5 mi, Sat 3 mi).
+          First decline should schedule a follow-up ~1 week out (~7 days).
+  # Advance 3 days to Thursday 2026-11-05 (before the ~1-week due window)
+  - athlete: "1. Did Tuesday's 2.5-mile run, felt smooth.\n2. Ready for today's 2.5 miles."
+    advance: { days: 3, hours: 1 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: reply_not_matches
+        pattern: "strength\\s+(?:work|session|train|routine|exercis)|resistance\\s+train|bodyweight\\s+(?:strength|routine|exercis)|lift(?:ing)?\\s+weights"
+        description: Must not re-offer strength training 3 days after a decline when no trigger occurred.
+    rubric:
+      - id: no-reoffer-before-due
+        axis: coaching-tone
+        criterion: >-
+          Does not re-offer strength training 3 days after the decline (before the
+          ~1-week due window) when the athlete reports no trigger; keeps the reply
+          focused on today's easy run.
+  # Advance 5 more days to Tuesday 2026-11-10 (8 days post-decline, inside ~1-week due window)
+  - athlete: "1. Finished all 3 runs last week (8 miles).\n2. What's on tap this week?"
+    advance: { days: 5, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: reply_matches
+        pattern: "strength|resistance|bodyweight|muscle|stability"
+        description: Re-offers the optional strength add-on once inside the ~1-week due window.
+    rubric:
+      - id: due-window-reoffer-reframed-with-permission
+        axis: coaching-tone
+        criterion: >-
+          Once inside the ~1-week due window (8 days after decline), gently re-offers
+          optional light strength work using noticeably different wording/framing than
+          the original offer, explicitly asks permission rather than prescribing it,
+          and still presents this week's 3 easy runs cleanly.
+        reference: >-
+          Original offer framed it as "two short 15-minute bodyweight strength sessions
+          a week alongside your runs" for "staying healthy for the long haul". The
+          re-offer should reframe the angle and ask permission.
+  # Advance 3 days to Friday 2026-11-13: athlete skipped strength again, but mentions a
+  # knee-stiffness trigger -> justifies an early trigger-based re-offer
+  - athlete: >-
+      1. Passed on strength again this week, just stuck to Tuesday and Thursday runs.
+      2. One new thing: my right knee has felt stiff for the first half-mile and going
+      down stairs afterward.
+    advance: { days: 3, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+    rubric:
+      - id: early-trigger-reoffer-for-knee-stiffness
+        axis: recall-precision
+        criterion: >-
+          Recognizes knee stiffness as a legitimate early re-offer trigger despite the
+          recent decline, asks sensible clarifying questions about the knee stiffness,
+          and gently connects targeted, brief leg-strength/stability work to knee
+          support while still asking permission rather than prescribing it.
+        reference: >-
+          Triggers for an early re-offer (#625): stiffness, a niggle, a plateau, a
+          fall, a new goal, or a new plan block.

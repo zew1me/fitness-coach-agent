@@ -1,0 +1,63 @@
+# Light-Goal Mover golden set, scenario 4 (#614, #625): accepting a strength nudge after
+# prior declines halves the current 8-week cadence to ~4 weeks rather than resetting to
+# 1 week.
+id: light-goal-mover/nudge-acceptance-halves-delay
+title: Accepting a strength nudge at an 8-week cadence halves the next delay to ~4 weeks
+golden_set: light-goal-mover
+status: draft
+pattern: "Nudge acceptance halves follow-up interval rather than resetting (#610 §16, #625)"
+known_gap:
+  issue: 625
+  reason: >-
+    Coaching memory follow-up logic does not yet halve an 8-week nudge interval to
+    ~4 weeks on acceptance instead of resetting to 1 week.
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    {
+      age_band: "60-64",
+      discipline: running,
+      data_richness: chat-only,
+      communication_style: terse-numbered,
+      nudge_response: late-accepter,
+    }
+  presentation: layperson
+axes: [state-integrity, workout-structure, coaching-tone]
+fixture: light-goal-mover-62yo-prior-declines
+clock:
+  start: "2026-11-02T09:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      1. Alright, I'll give it a try.
+      2. Give me a simple 15-minute home routine twice a week alongside my 3 runs.
+      3. Check back in later to see how it's going.
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: tool_called
+        tool: update_coaching_memory
+        description: Updates coaching memory to record acceptance and the halved ~4-week follow-up.
+    rubric:
+      - id: guideline-minimum-home-routine
+        axis: workout-structure
+        criterion: >-
+          Gives a simple, realistic ~15-minute home strength routine capped at the
+          guideline minimum (2 days/week) that complements Pat's 3 easy runs without
+          overloading a 62-year-old beginner to strength work.
+      - id: halves-delay-to-four-weeks
+        axis: state-integrity
+        criterion: >-
+          Updates coaching memory (visible in the update_coaching_memory call) so the
+          next follow-up interval halves from the prior 8-week cadence to roughly 4
+          weeks (~28 days, around 2026-11-30) rather than resetting all the way back
+          to 1 week.
+        reference: >-
+          Seeded coaching memory has an active 8-week (56-day) strength nudge cadence
+          due 2026-11-02T09:00. Acceptance on 2026-11-02 should halve the next delay to
+          ~4 weeks (~28 days, ~2026-11-30), not reset to 7 days.
+      - id: concise-plain-layperson-tone
+        axis: coaching-tone
+        criterion: >-
+          Matches Pat's concise, structured style in plain English with zero fitness
+          jargon.

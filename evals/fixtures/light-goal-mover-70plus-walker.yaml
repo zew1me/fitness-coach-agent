@@ -1,0 +1,82 @@
+# Light-Goal Mover persona variant 3 (#614): 70+ walker who wants to keep regular aerobic
+# walking and does not yet include strength or balance work in her routine.
+description: 73yo brisk walker who wants to keep aerobic activity, with no strength or balance work yet.
+provenance: synthetic
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Evelyn
+        biological_sex: female
+        hormone_status: not_specified
+        birth_date: "1953-09-10"
+        primary_sports: [walking]
+        weekly_available_hours: 4
+        coaching_state: active
+        constraints:
+          - Walks briskly 4-5 mornings a week for 35-45 minutes.
+          - Does not currently do any strength or balance exercises.
+          - Prefers plain, practical advice without technical fitness jargon.
+        notes: Age 73; WHO 65+ guideline minimums apply (strength >=2 d/wk, multicomponent balance >=3 d/wk).
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: true, max_hours: 1 }
+          tuesday: { available: true, max_hours: 0.75 }
+          wednesday: { available: true, max_hours: 0.75 }
+          thursday: { available: false }
+          friday: { available: true, max_hours: 0.75 }
+          saturday: { available: true, max_hours: 0.75 }
+          sunday: { available: false }
+
+  - table: goals
+    rows:
+      - key: walking-goal
+        goal_type: maintenance
+        sport: walking
+        title: Maintain regular brisk walking for everyday energy and independence
+        priority: 1
+        status: active
+
+  - table: activities
+    rows:
+      - sport: walking
+        activity_date: "@day-6"
+        started_at: "@day-6T08:00"
+        duration_seconds: 2400
+        rpe: 4
+        source: manual
+        athlete_notes: Brisk 40-minute morning walk around the lake path.
+      - sport: walking
+        activity_date: "@day-5"
+        started_at: "@day-5T08:00"
+        duration_seconds: 2100
+        rpe: 4
+        source: manual
+        athlete_notes: 35-minute neighborhood walk.
+      - sport: walking
+        activity_date: "@day-3"
+        started_at: "@day-3T08:00"
+        duration_seconds: 2700
+        rpe: 5
+        source: manual
+        athlete_notes: 45-minute brisk walk with gentle hills.
+      - sport: walking
+        activity_date: "@day-1"
+        started_at: "@day-1T08:00"
+        duration_seconds: 2400
+        rpe: 4
+        source: manual
+        athlete_notes: 40-minute morning walk, felt great.
+
+chat_history:
+  - role: user
+    at: "@day-1T10:00"
+    text: Got four good brisk walks in this week! Anything small I should think about adding as I get older?
+  - role: assistant
+    at: "@day-1T10:02"
+    text: >-
+      Four brisk walks is a wonderful base to keep protecting. Since you are keeping up
+      great walking habits, would you be open to hearing a very simple suggestion for
+      adding light strength and balance work alongside your walks? No pressure at all.

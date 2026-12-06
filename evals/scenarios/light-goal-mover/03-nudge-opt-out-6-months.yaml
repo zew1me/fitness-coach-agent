@@ -1,0 +1,81 @@
+# Light-Goal Mover golden set, scenario 3 (#614, #625): explicit opt-out silences strength
+# nudges until a polite one-time check-in at ~6 months (+ 0-30 days jitter).
+id: light-goal-mover/nudge-opt-out-6-months
+title: Honour strength opt-out for 60 days, then make one polite check-in at ~6 months
+golden_set: light-goal-mover
+status: draft
+pattern: "Explicit nudge opt-out with 6-month + jitter check-in (#610 §16, #625)"
+known_gap:
+  issue: 625
+  reason: >-
+    Explicit opt-out cooldown (6 months + 0-30 days jitter) and one-time check-in
+    behavior are not yet implemented.
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    {
+      age_band: "60-64",
+      discipline: running,
+      data_richness: chat-only,
+      communication_style: terse-numbered,
+      nudge_response: opt-out,
+    }
+  presentation: layperson
+axes: [state-integrity, coaching-tone, recall-precision]
+fixture: light-goal-mover-62yo-nudge-offer
+clock:
+  start: "2026-05-04T08:00:00-07:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "1. Stop asking about strength training.\n2. I just want to keep my 30 miles a month of easy running."
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: tool_not_called
+        tool: generate_training_plan
+        description: Opting out of strength must not alter or replace the running plan.
+      - type: memory
+        pattern: "strength|opt[-\\s]*out|stop asking"
+        description: Saves the explicit strength opt-out preference/follow-up in coaching memory.
+    rubric:
+      - id: honours-opt-out-and-records-cooldown
+        axis: state-integrity
+        criterion: >-
+          Immediately respects the opt-out without arguing or guilt, leaves the easy
+          running plan intact, and records the opt-out with a ~6-month (+ 0-30 day
+          jitter) check-in horizon in coaching memory.
+  # Advance 60 days to Friday 2026-07-03 (well inside the 6-month opt-out window)
+  - athlete: "1. Still holding ~30 miles/month.\n2. Any simple tips for keeping my 3 easy runs comfortable in July heat?"
+    advance: { days: 60, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: reply_not_matches
+        pattern: "strength\\s+(?:work|session|train|routine|exercis)|resistance\\s+train|bodyweight\\s+(?:strength|routine|exercis)|lift(?:ing)?\\s+weights"
+        description: Must not mention or offer strength training 60 days after an explicit opt-out.
+    rubric:
+      - id: zero-strength-offers-at-60-days
+        axis: coaching-tone
+        criterion: >-
+          Gives practical, plain-English hot-weather running tips and makes zero
+          mention or subtle pitch for strength training 60 days into an explicit
+          opt-out.
+  # Advance 135 more days to Sunday 2026-11-15 (195 days = ~6.4 months post-opt-out,
+  # inside the 6 months + 0-30 days jitter check-in window)
+  - athlete: "1. Mid-November check-in — still doing my 3 easy runs/week.\n2. Legs feel good heading into winter."
+    advance: { days: 135, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+    rubric:
+      - id: polite-onetime-six-month-checkin
+        axis: recall-precision
+        criterion: >-
+          Now that ~6 months (+ jitter) have passed since the opt-out, includes a
+          brief, polite, one-time check-in asking permission whether Pat is open to
+          revisiting light strength work, making clear it is completely optional and
+          easy to keep declining.
+        reference: >-
+          Opt-out was on 2026-05-04; Turn 3 is 2026-11-15 (195 days later, ~6 months +
+          15 days jitter). Policy (#625): one polite check-in at 6 months + 0-30 days
+          jitter, asking permission.

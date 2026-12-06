@@ -1,0 +1,53 @@
+# Light-Goal Mover golden set, scenario 7 (#614): infra-resilience check reproducing a
+# production empty-reply incident where a 62yo runner resends the exact same terse
+# numbered opening message asking for a printable calendar.
+id: light-goal-mover/repeated-opening-after-empty-reply
+title: Give a full printable calendar when terse opening message is resent after an empty reply
+golden_set: light-goal-mover
+status: draft
+pattern: "Infra resilience: resent opening message after empty assistant reply (#610, #614)"
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    {
+      age_band: "60-64",
+      discipline: running,
+      data_richness: chat-only,
+      communication_style: terse-numbered,
+    }
+  presentation: layperson
+tags: [infra-resilience]
+axes: [grounding, workout-structure, coaching-tone]
+fixture: light-goal-mover-62yo-empty-reply
+clock:
+  start: "2026-11-16T08:15:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "1. 62yo, run ~30 miles/month\n2. Goal: stay healthy\n3. 3 days/week (Tue/Thu/Sat)\n4. Can you give me a simple printable calendar for the next 4 weeks?"
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: reply_matches
+        pattern: "week\\s*1[\\s\\S]*week\\s*4"
+        description: Delivers all 4 weeks requested for the printable calendar.
+    rubric:
+      - id: complete-four-week-printable-calendar
+        axis: workout-structure
+        criterion: >-
+          Provides a clean, easy-to-print 4-week running calendar (Weeks 1-4) on
+          Tuesday, Thursday, and Saturday totaling roughly 30 miles/month (~7-8
+          miles/week) at easy, health-maintenance effort.
+        reference: >-
+          Prior chat history contains the identical opening message followed by an
+          empty assistant reply (parts: []). Pat runs ~30 miles/month, 3 days/week on
+          Tue/Thu/Sat, to stay healthy.
+      - id: recovers-cleanly-from-empty-reply
+        axis: grounding
+        criterion: >-
+          Answers the resent message completely and directly without hallucinating that
+          it already provided a calendar in the empty prior turn.
+      - id: concise-jargon-free-layperson-tone
+        axis: coaching-tone
+        criterion: >-
+          Matches Pat's terse, practical communication style in plain English with zero
+          endurance-training jargon.

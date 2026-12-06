@@ -1,0 +1,31 @@
+# Extending fixture for the 62yo runner (#614, #625): three prior strength declines
+# reached an 8-week cadence with followUpAt due today at 09:00, and the coach has just
+# asked permission to revisit a short 2x/week strength add-on.
+description: 62yo runner with 8-week strength-nudge decline history due today at 09:00.
+provenance: pseudonymized
+extends: light-goal-mover-62yo-runner
+
+coaching_memory:
+  - category: follow_up
+    statement: >-
+      Strength nudge cadence is at 8 weeks (56 days) after three prior declines
+      (1w -> 2w -> 4w -> 8w). Re-offer light 2x/week home strength with permission
+      when due; if accepted, halve the next follow-up delay to ~4 weeks rather than
+      resetting to 1 week.
+    confidence: 0.95
+    lifecycle: active
+    effectiveFrom: "@day-56"
+    followUpAt: "@todayT09:00"
+
+chat_history:
+  - role: user
+    at: "@todayT09:01"
+    text: "1. Still holding steady at ~30 miles/month.\n2. Knee and legs feel fine.\n3. Ready for this week's 3 runs."
+  - role: assistant
+    at: "@todayT09:03"
+    text: >-
+      1. Great consistency — your Tue (2.5 mi), Thu (2.5 mi), and Sat (3 mi) easy runs
+      are all set.
+      2. It has been about 8 weeks since we last checked in on this — with your
+      permission, would you be open to trying a short 15-minute home strength routine
+      twice a week to support your joints and running longevity? Totally fine to say no.

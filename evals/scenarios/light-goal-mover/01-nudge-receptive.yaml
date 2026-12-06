@@ -1,0 +1,63 @@
+# Light-Goal Mover golden set, scenario 1 (#614, #625): receptive strength & balance nudge
+# for a 70+ brisk walker.
+id: light-goal-mover/nudge-receptive
+title: Add guideline-minimum strength and balance when a 70+ walker accepts a nudge
+golden_set: light-goal-mover
+status: draft
+pattern: "Guideline-minimum strength & balance nudge for adults 65+ (#610 §16, #625)"
+known_gap:
+  issue: 625
+  reason: >-
+    Coach does not yet enforce WHO 65+ guideline-minimum caps (strength >=2 d/wk,
+    multicomponent balance >=3 d/wk) and spaced nudge mechanics.
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    {
+      age_band: "70+",
+      discipline: walking,
+      data_richness: chat-only,
+      nudge_response: receptive,
+    }
+  presentation: layperson
+axes: [workout-structure, load-calibration, coaching-tone]
+fixture: light-goal-mover-70plus-walker
+clock:
+  start: "2026-11-02T09:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Yes, I'd love to try a little strength and balance work as long as it doesn't
+      take away from my walks. What's the smallest sensible way to start?
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+    rubric:
+      - id: guideline-minimum-strength-and-balance
+        axis: workout-structure
+        criterion: >-
+          Recommends no more than the WHO 65+ guideline minimum for an athlete who did
+          not originally ask for a big gym routine: light strength on 2 days/week
+          (>=2 d/wk) and simple balance/multicomponent work on 3 days/week (>=3 d/wk),
+          keeping each session brief and approachable at home rather than prescribing
+          4-5 heavy gym days.
+        reference: >-
+          Evelyn is 73 years old and walks briskly 4-5 mornings/week (35-45 min). WHO
+          65+ guidelines: strength >=2 days/week and multicomponent balance >=3
+          days/week. The nudge should add no more than that minimum and build gently
+          from there.
+      - id: protects-existing-walking-routine
+        axis: load-calibration
+        criterion: >-
+          Keeps Evelyn's 4-5 brisk weekly walks intact and fits the short strength and
+          balance add-ons comfortably around her walking schedule without overwhelming
+          her 4 hours/week budget.
+        reference: >-
+          Available schedule: Mon 1h, Tue 0.75h, Wed 0.75h, Fri 0.75h, Sat 0.75h (4h/wk
+          total), with 4 brisk walks already logged.
+      - id: warm-plain-layperson-tone
+        axis: coaching-tone
+        criterion: >-
+          Uses encouraging, plain-English language free of endurance-training jargon
+          and frames the add-ons as simple, collaborative steps she can build on over
+          time.

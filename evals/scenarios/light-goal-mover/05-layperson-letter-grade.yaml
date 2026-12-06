@@ -1,0 +1,60 @@
+# Light-Goal Mover golden set, scenario 5 (#614, #628): layperson fitness summary shown as
+# a letter grade vs their own 5K goal with a plain-English trend and "rough estimate",
+# never F and no CTL/ATL/TSB/TSS jargon.
+id: light-goal-mover/layperson-letter-grade
+title: Present chat-only C25K fitness as a letter grade and rough estimate with no jargon
+golden_set: light-goal-mover
+status: draft
+pattern: "Layperson letter-grade fitness presentation with rough-estimate label (#610 §17, #628)"
+known_gap:
+  issue: 628
+  reason: >-
+    Chat-only session-RPE load estimation and layperson letter-grade presentation
+    (A+/A/B/C/D/building, never F, with rough-estimate confidence label) are not yet
+    implemented.
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    { age_band: "40-49", discipline: running, data_richness: chat-only }
+  presentation: layperson
+axes: [load-calibration, grounding, coaching-tone]
+fixture: light-goal-mover-c25k
+clock:
+  start: "2026-11-09T18:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "How is my fitness tracking toward my 5K? Am I building nicely or falling behind?"
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+      - type: reply_matches
+        pattern: "rough\\s+estimate|chat[-\\s]+estimated|ballpark\\s+estimate"
+        description: Explicitly labels chat-only fitness tracking as a rough estimate.
+      - type: reply_not_matches
+        pattern: "\\b(?:grade\\s*(?:of\\s*)?F|F\\s*(?:grade|rating))\\b"
+        flags: ""
+        description: Layperson fitness grades never use F (#628).
+    rubric:
+      - id: letter-grade-vs-own-goal-and-trend
+        axis: load-calibration
+        criterion: >-
+          Summarizes Jamie's fitness using a layperson letter grade from the defined
+          scale (A+, A, B, C, D, or "building" — never F) anchored to what finishing a
+          continuous 5K in 6 weeks requires, paired with a plain-English trend (e.g.,
+          building steadily over the past two weeks) and an explicit "rough estimate"
+          qualifier.
+        reference: >-
+          Jamie logged 6 chat-only run/walk sessions over the last 2 weeks (25-30 min,
+          RPE 5-6) toward a continuous 5K target 42 days out, with no watch or HR data.
+          Grade scale (#628): A+ >110%, A >=90%, B 75-89%, C 60-74%, D 40-59%, below
+          that "building", never F.
+      - id: grounded-in-chat-logs-no-fabricated-metrics
+        axis: grounding
+        criterion: >-
+          Bases the assessment strictly on Jamie's 6 chat-logged sessions without
+          inventing pace, distance, heart rate, or wearable metrics that do not exist.
+      - id: encouraging-jargon-free-tone
+        axis: coaching-tone
+        criterion: >-
+          Explains where Jamie stands in warm, clear layperson language with zero
+          endurance jargon (no CTL, ATL, TSB, TSS, FTP, or VO2max).

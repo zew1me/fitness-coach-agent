@@ -1,0 +1,14 @@
+# Extending fixture for the 62yo runner (#614): reproduces the production empty-reply
+# incident where the athlete's terse numbered opening message received an empty
+# assistant reply (parts: []) and the athlete resends the exact same opening message.
+description: 62yo runner whose terse numbered opening message got an empty assistant reply.
+provenance: pseudonymized
+extends: light-goal-mover-62yo-runner
+
+chat_history:
+  - role: user
+    at: "@todayT08:00"
+    text: "1. 62yo, run ~30 miles/month\n2. Goal: stay healthy\n3. 3 days/week (Tue/Thu/Sat)\n4. Can you give me a simple printable calendar for the next 4 weeks?"
+  - role: assistant
+    at: "@todayT08:01"
+    text: ""

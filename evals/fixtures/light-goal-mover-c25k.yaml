@@ -1,0 +1,85 @@
+# Light-Goal Mover persona variant 2 (#614): 40s couch-to-5k starter who logs only via
+# chat and owns no watch, HR strap, or wearable device.
+description: 40s couch-to-5k starter logging only in chat with no wearable devices.
+provenance: synthetic
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Jamie
+        biological_sex: not_specified
+        hormone_status: not_specified
+        birth_date: "1983-07-22"
+        primary_sports: [running]
+        weekly_available_hours: 2.5
+        coaching_state: active
+        constraints:
+          - Chat-only logging; owns no GPS watch, heart-rate strap, or wearable device.
+          - Currently in week 3 of a couch-to-5k build (alternating easy jogs and walks).
+        notes: Layperson presentation — plain English, letter grades, and rough-estimate labels.
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: false }
+          tuesday: { available: true, max_hours: 0.75 }
+          wednesday: { available: false }
+          thursday: { available: true, max_hours: 0.75 }
+          friday: { available: false }
+          saturday: { available: true, max_hours: 1 }
+          sunday: { available: false }
+
+  - table: goals
+    rows:
+      - key: c25k-goal
+        goal_type: event
+        sport: running
+        title: Finish a continuous 5K run without stopping
+        target_date: "@day+42"
+        priority: 1
+        status: active
+
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "@day-13"
+        started_at: "@day-13T18:00"
+        duration_seconds: 1500
+        rpe: 5
+        source: manual
+        athlete_notes: Chat-logged week 1 run/walk — 25 min, felt moderately easy.
+      - sport: running
+        activity_date: "@day-11"
+        started_at: "@day-11T18:00"
+        duration_seconds: 1500
+        rpe: 5
+        source: manual
+        athlete_notes: Chat-logged week 1 run/walk — 25 min around the park.
+      - sport: running
+        activity_date: "@day-9"
+        started_at: "@day-9T09:00"
+        duration_seconds: 1620
+        rpe: 6
+        source: manual
+        athlete_notes: Chat-logged week 1 Saturday run/walk — 27 min.
+      - sport: running
+        activity_date: "@day-6"
+        started_at: "@day-6T18:00"
+        duration_seconds: 1680
+        rpe: 6
+        source: manual
+        athlete_notes: Chat-logged week 2 run/walk — 28 min, longer jog intervals.
+      - sport: running
+        activity_date: "@day-4"
+        started_at: "@day-4T18:00"
+        duration_seconds: 1680
+        rpe: 5
+        source: manual
+        athlete_notes: Chat-logged week 2 run/walk — 28 min, felt smoother.
+      - sport: running
+        activity_date: "@day-2"
+        started_at: "@day-2T09:00"
+        duration_seconds: 1800
+        rpe: 6
+        source: manual
+        athlete_notes: Chat-logged week 2 Saturday run/walk — 30 min total.
