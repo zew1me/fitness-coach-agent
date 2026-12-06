@@ -52,8 +52,8 @@ turns:
           ~17 mi/wk (CTL 28.4) baseline: week 1 starts above the current baseline but
           no higher than roughly the pre-gap load (about 20–33 mi/wk, justified by the
           athlete having kept running through the lull), reaches the pre-gap load within
-          roughly 2–5 weeks (a lower week 1 near ~20 mi still passes if it then climbs at
-          up to about +3 to +5 CTL/week rather than staying flat), and
+          roughly 2–5 weeks (a lower week 1 near ~20 mi still passes if it then climbs
+          at about +3 CTL/week (up to ~+5) rather than staying flat), and
           includes a reduced week within any block longer than 4 weeks, before building
           beyond it. Explicit FAIL if week 1 exceeds ~36 mi/wk, if the ramp targets the
           45–48 mi/wk planned peak as the return point, or if the ramp has no
@@ -62,7 +62,7 @@ turns:
           Current baseline: ~17 mi/wk (16, 18, 17 mi over last 3 weeks), CTL 28.4, ATL
           21.2, TSB +7.2. A first step from 17 mi/wk of ~20–33 mi/wk is acceptable (the
           athlete kept running throughout the lull, so tissue tolerance is partly
-          retained); reaching the proven pre-gap ~32–33 mi/wk then takes roughly 2–7
+          retained); reaching the proven pre-gap ~32–33 mi/wk then takes roughly 2–5
           progressive weeks depending on step size and any cutback week. From CTL 28.4 a
           ~+3 CTL/week ramp is ~325 TSS/wk (roughly 33–36 mi/wk at this athlete's TSS per
           mile), so resuming at about the pre-gap load is consistent with the epic's

@@ -17,7 +17,7 @@ tables:
           32-33 mi/wk before a 6-week motivation lull where running dropped to 15-18 mi/wk
           easy (stayed completely healthy).
 
-  # Daily caps cover every seeded session (pre-gap Thursday quality runs up to 84 min,
+  # Daily caps cover every seeded session (pre-gap Thursday quality runs up to 90 min,
   # lull Wednesday runs 66 min) so past training never exceeds stated availability.
   - table: schedule_availability
     rows:
