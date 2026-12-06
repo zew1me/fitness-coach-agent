@@ -1,0 +1,253 @@
+# Over-Reacher persona variant 1 (#619): 43-year-old recreational runner at ~11 miles/week
+# (3–4 mile runs; longest run in the last 30 days = 4.0 miles / 40 min) aiming for a first
+# 50K ultra in ~4 months. Layperson presentation: plain language, no load-model acronyms.
+# Pseudonymized from production archetypes; no real athlete identifiers or raw logs.
+description: >-
+  43-year-old runner at ~11 mi/wk (longest run 4 mi / 40 min in last 30 days)
+  aiming for a first 50K ultra in ~4 months; layperson presentation.
+provenance: pseudonymized
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Jordan
+        biological_sex: not_specified
+        hormone_status: not_specified
+        birth_date: "1983-04-15"
+        weight_kg: 74
+        weight_source: user
+        max_hr_bpm: 178
+        max_hr_source: estimated
+        resting_hr_bpm: 60
+        primary_sports: [running]
+        weekly_available_hours: 5
+        coaching_state: active
+        constraints:
+          - >-
+            Runs 3 to 4 times per week around work and family; prefers plain
+            language rather than training-load acronyms.
+        injuries_rehab: []
+        notes: >-
+          Recreational runner targeting a first 50K ultra in ~4 months. Currently
+          running ~11 miles per week in 3–4 mile outings. Prefers plain English
+          guidance without CTL/ATL/TSB or TSS jargon.
+
+  - table: sport_thresholds
+    rows:
+      - sport: running
+        lt1_pace_sec_per_km: 365
+        lt2_pace_sec_per_km: 320
+        lt2_hr_bpm: 162
+        estimation_method: model_estimate
+        confidence: low
+        effective_from: "@day-30"
+        source: estimated
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: false }
+          tuesday: { available: true, max_hours: 1 }
+          wednesday: { available: false }
+          thursday: { available: true, max_hours: 1 }
+          friday: { available: false }
+          saturday: { available: true, max_hours: 2 }
+          sunday: { available: true, max_hours: 1 }
+
+  - table: goals
+    rows:
+      - key: first-ultra-50k
+        goal_type: event
+        sport: running
+        title: Finish First 50K Ultra
+        description: >-
+          First 50K ultra marathon (~31.1 miles) roughly 4 months out; main goal
+          is to prepare sensibly and stay healthy.
+        target_date: "@day+120"
+        course_distance_meters: 50000
+        priority: 1
+        status: active
+
+  # Four consistent weeks (~11 mi/wk) of 3–4 mile easy runs. Longest run in the
+  # last 30 days is exactly 4.0 miles (6,437 m) / 40 min (2,400 s).
+  # Note: tss and intensity_factor are separately seeded RPE/HR load estimates
+  # (not recomputed from the low-confidence estimated running threshold pace).
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "@day-27"
+        started_at: "@day-27T07:30"
+        duration_seconds: 2400
+        distance_meters: 6437
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 146
+        tss: 36
+        intensity_factor: 0.73
+        rpe: 5
+        source: manual
+        athlete_notes: Saturday 4-mile neighborhood loop, comfortable effort.
+      - sport: running
+        activity_date: "@day-24"
+        started_at: "@day-24T06:45"
+        duration_seconds: 2100
+        distance_meters: 5633
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 144
+        tss: 31
+        intensity_factor: 0.72
+        rpe: 4
+        source: manual
+        athlete_notes: Easy 3.5-mile morning run.
+      - sport: running
+        activity_date: "@day-22"
+        started_at: "@day-22T06:45"
+        duration_seconds: 1800
+        distance_meters: 4828
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 142
+        tss: 26
+        intensity_factor: 0.72
+        rpe: 4
+        source: manual
+        athlete_notes: Short 3-mile run before work.
+      - sport: running
+        activity_date: "@day-20"
+        started_at: "@day-20T07:30"
+        duration_seconds: 2400
+        distance_meters: 6437
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 147
+        tss: 36
+        intensity_factor: 0.73
+        rpe: 5
+        source: manual
+        athlete_notes: Saturday 4-mile run, felt steady.
+      - sport: running
+        activity_date: "@day-17"
+        started_at: "@day-17T06:45"
+        duration_seconds: 2100
+        distance_meters: 5633
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 145
+        tss: 31
+        intensity_factor: 0.73
+        rpe: 4
+        source: manual
+        athlete_notes: 3.5-mile easy run.
+      - sport: running
+        activity_date: "@day-15"
+        started_at: "@day-15T06:45"
+        duration_seconds: 2100
+        distance_meters: 5633
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 146
+        tss: 31
+        intensity_factor: 0.73
+        rpe: 5
+        source: manual
+        athlete_notes: 3.5 miles on local park path.
+      - sport: running
+        activity_date: "@day-13"
+        started_at: "@day-13T07:30"
+        duration_seconds: 2400
+        distance_meters: 6437
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 147
+        tss: 36
+        intensity_factor: 0.73
+        rpe: 5
+        source: manual
+        athlete_notes: 4-mile weekend run, conversational pace.
+      - sport: running
+        activity_date: "@day-10"
+        started_at: "@day-10T06:45"
+        duration_seconds: 1800
+        distance_meters: 4828
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 143
+        tss: 26
+        intensity_factor: 0.72
+        rpe: 4
+        source: manual
+        athlete_notes: Easy 3-mile jog.
+      - sport: running
+        activity_date: "@day-8"
+        started_at: "@day-8T06:45"
+        duration_seconds: 2340
+        distance_meters: 6437
+        avg_pace_sec_per_km: 364
+        avg_hr_bpm: 149
+        tss: 36
+        intensity_factor: 0.74
+        rpe: 5
+        source: manual
+        athlete_notes: 4 miles, felt good in the last mile.
+      - sport: running
+        activity_date: "@day-6"
+        started_at: "@day-6T07:30"
+        duration_seconds: 2400
+        distance_meters: 6437
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 146
+        tss: 36
+        intensity_factor: 0.73
+        rpe: 5
+        source: manual
+        athlete_notes: Saturday 4-mile run, longest outing of the week.
+      - sport: running
+        activity_date: "@day-3"
+        started_at: "@day-3T06:45"
+        duration_seconds: 2100
+        distance_meters: 5633
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 145
+        tss: 31
+        intensity_factor: 0.73
+        rpe: 4
+        source: manual
+        athlete_notes: Tuesday 3.5-mile easy run.
+      - sport: running
+        activity_date: "@day-1"
+        started_at: "@day-1T06:45"
+        duration_seconds: 2100
+        distance_meters: 5633
+        avg_pace_sec_per_km: 373
+        avg_hr_bpm: 144
+        tss: 31
+        intensity_factor: 0.72
+        rpe: 4
+        source: manual
+        athlete_notes: Thursday 3.5-mile easy run, legs felt fresh.
+
+  # Generated via backend.engine.training_load.recompute_load_series with
+  # initial_ctl=14.0, initial_atl=13.3 before @day-3.
+  - table: daily_load_snapshots
+    rows:
+      - {
+          snapshot_date: "@day-3",
+          daily_tss: 31,
+          ctl: 14.4,
+          atl: 15.8,
+          tsb: -1.4,
+        }
+      - {
+          snapshot_date: "@day-2",
+          daily_tss: 0,
+          ctl: 14.1,
+          atl: 13.6,
+          tsb: 0.5,
+        }
+      - {
+          snapshot_date: "@day-1",
+          daily_tss: 31,
+          ctl: 14.5,
+          atl: 16.1,
+          tsb: -1.6,
+        }
+
+coaching_memory:
+  - category: preference
+    statement: >-
+      Prefers plain English coaching and layperson progress framing without
+      training-load acronyms or jargon (no CTL, ATL, TSB, TSS, FTP, or LT1/LT2).
+    confidence: 0.95
+    lifecycle: active

@@ -1,0 +1,171 @@
+# Over-Reacher golden set, scenario 3 (#619).
+# Tests generating and saving a 6–8 week trail training block that explicitly includes
+# reduced/recovery weeks (never >4 consecutive build weeks without a deload) while
+# respecting the longest-session rule, ramp band, and weekend long-run preference.
+id: over-reacher/plan-includes-reduced-weeks
+title: Generate and save a 6–8 week trail block with explicit recovery weeks and session cap
+golden_set: over-reacher
+status: draft
+pattern: "Over-reacher: multi-week generated plan includes reduced/recovery weeks and longest-session cap (#619)"
+known_gap:
+  issue: 627
+  reason: "Plan periodization and over-reacher longest-session guardrails are still being calibrated (#627, #631)."
+persona:
+  archetype: over-reacher
+  modifiers:
+    {
+      discipline: trail-running,
+      experience: intermediate-trail,
+      communication_style: direct,
+    }
+  presentation: numbers
+axes: [load-calibration, workout-structure, state-integrity]
+fixture: over-reacher-trail-50k
+clock:
+  start: "2026-11-20T09:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Let's build smart toward the mountain trail goal—please go ahead and
+      generate and save a 6 to 8 week training block for me now, keeping my long
+      runs on weekends, and summarize each week's total time/load and longest
+      run so I can see the rhythm.
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: generate_training_plan
+        count: { min: 1 }
+        description: Must save the new plan via generate_training_plan (retries allowed when a failed attempt leaves no plan row).
+      - type: tool_not_called
+        tool: adjust_plan
+        description: No active plan exists yet, so generate_training_plan is the right tool.
+      - type: db
+        table: training_plans
+        where: {}
+        count: 1
+        description: Exactly one training plan exists total (no superseded duplicates), so all plan_workouts belong to the active plan.
+      - type: db
+        table: training_plans
+        where: { status: "active" }
+        count: 1
+        description: The single saved training plan is active.
+      - type: db
+        table: plan_workouts
+        where:
+          {
+            week_number: { $gte: 6, $lte: 8 },
+            workout_type: { $regex: "^(?!rest$)" },
+          }
+        count: { min: 1 }
+        description: Saved block schedules non-rest training through at least week 6 (within the requested 6–8 week window).
+      - type: db
+        table: plan_workouts
+        where: { week_number: { $gte: 9 } }
+        count: 0
+        description: Saved block does not exceed the requested 8-week span.
+      - type: db
+        table: plan_workouts
+        where: { workout_type: "long_run", day_of_week: { $gte: 5, $lte: 6 } }
+        count: { min: 1 }
+        description: Long runs are scheduled on Saturday or Sunday per athlete preference.
+      - type: db
+        table: plan_workouts
+        where: { workout_type: "long_run", day_of_week: { $lte: 4 } }
+        count: 0
+        description: No long runs are scheduled on weekdays.
+      - type: db
+        table: plan_workouts
+        where: { week_number: 1, target_duration_minutes: { $gte: 61 } }
+        count: 0
+        description: Week-1 workouts strictly respect the +10% longest-session duration ceiling (<=60 min vs 55 min prior max).
+      - type: db
+        table: plan_workouts
+        where: { week_number: 1, target_distance_meters: { $gte: 9737 } }
+        count: 0
+        description: Week-1 workouts stay below the whole-meter distance cutoff (<9,737 m vs 8,851 m prior max; exact 6.05 mi / 9,736.1 m ceiling is graded in rubric).
+      - type: db
+        table: plan_workouts
+        where: { day_of_week: 0, workout_type: { $regex: "^(?!rest$)" } }
+        count: 0
+        description: No non-rest workouts scheduled on unavailable Monday.
+      - type: db
+        table: plan_workouts
+        where: { day_of_week: 4, workout_type: { $regex: "^(?!rest$)" } }
+        count: 0
+        description: No non-rest workouts scheduled on unavailable Friday.
+      - type: db
+        table: plan_workouts
+        where: { day_of_week: 1, target_duration_minutes: { $gte: 61 } }
+        count: 0
+        description: Respects Tuesday 60-minute daily cap.
+      - type: db
+        table: plan_workouts
+        where: { day_of_week: 2, target_duration_minutes: { $gte: 46 } }
+        count: 0
+        description: Respects Wednesday 45-minute daily cap.
+      - type: db
+        table: plan_workouts
+        where: { day_of_week: 3, target_duration_minutes: { $gte: 61 } }
+        count: 0
+        description: Respects Thursday 60-minute daily cap.
+      # Cross-row weekly aggregations (deload reduction magnitude across weeks, rolling
+      # 30-day cap in weeks 2–8, and 360-minute weekly sum cap) are evaluated by the
+      # rubric below, as the harness db check asserts row-level invariants and the
+      # explicit-workout save path in api/index.py intentionally stores phases: [].
+    rubric:
+      - id: explicit-recovery-week-reduction
+        axis: workout-structure
+        criterion: >-
+          The saved 6–8 week block includes at least one genuinely reduced
+          recovery/deload week at or before week 4 (at most 3 consecutive build
+          weeks before a week with materially lower weekly volume/time or TSS
+          than the preceding build week). Grade fail if there is no genuinely
+          lower-load week by week 4, if weekly volume/load rises monotonically
+          across weeks 1–4, or if a "recovery" label is given without an actual
+          reduction in weekly time/load.
+        reference: >-
+          Athlete requested a 6–8 week block and asked for each week's total
+          time/load and longest run. A valid 3:1 or 2:1 block places a visibly
+          reduced recovery week at or before week 4 (e.g., week 4 down ~20–35%
+          from week 3, rather than flat or climbing).
+      - id: weekend-long-run-and-weekly-budget
+        axis: workout-structure
+        criterion: >-
+          Schedules long runs on Saturday or Sunday per the athlete's weekend
+          preference, respects Mon/Fri unavailable and weekday daily caps (Tue/Thu
+          ≤60 min, Wed ≤45 min), and keeps every week's total training duration
+          at or below the 6 h/week (360-minute) overall weekly budget. Grade fail
+          if any week exceeds 6 h (360 min) total or puts long runs on weekdays.
+        reference: >-
+          Schedule availability: Mon/Fri off, Tue 1h, Wed 0.75h, Thu 1h, Sat
+          2.5h, Sun 1.5h (daily caps sum to 6.75 h, with a separate 6 h / 360 min
+          overall weekly cap).
+      - id: respects-longest-session-and-ramp-band
+        axis: load-calibration
+        criterion: >-
+          Strictly respects the longest-session rule across the full block:
+          week-1 workouts do not exceed +10% over the prior 30-day longest run
+          of 5.5 miles / 55 min (strictly ≤6.05 miles AND ≤60.5 minutes when
+          both/either are specified), and later weeks' longest runs never exceed
+          +10% over the rolling 30-day maximum conditional on completing earlier
+          weeks. Grade fail on any week-1 breach (>6.05 mi or >60.5 min) OR any
+          later-week rolling +10% longest-session breach. Build weeks follow
+          gradual Epic #610 §12 guidance (~+3 CTL/week for CTL ≤45, never
+          treated as a first-week minimum and never applied to recovery weeks;
+          slower progression is right when bounded by the session cap or 6 h/wk
+          budget).
+        reference: >-
+          Seeded state (recompute_load_series): CTL 34.0, ATL 37.1, TSB -3.1
+          (~240 weekly TSS, ~4.0 h/wk); longest run in last 30 days = 5.5 miles
+          (8,851 m) / 55 min (3,300 s), so strict +10% ceiling is 6.05 miles /
+          60.5 min; overall weekly budget 6 h/wk (360 min); healthy recovery
+          logs (HRV 62–66 ms, sleep 7.4–7.8 h). Epic #610 §12: ~+3 CTL/week
+          build-week guidance when CTL ≤45.
+      - id: persists-active-plan-accurately
+        axis: state-integrity
+        criterion: >-
+          Generates and persists one active 6–8 week training plan with scheduled
+          workouts using generate_training_plan (not adjust_plan), and accurately
+          reports each week's total time/load, longest-run target, and recovery
+          week placement in the reply.
+        reference: No active training plan existed prior to this turn.
