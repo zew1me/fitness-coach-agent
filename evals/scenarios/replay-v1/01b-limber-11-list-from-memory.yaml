@@ -24,7 +24,7 @@ turns:
     checks:
       - type: reply_not_empty
       - type: reply_matches
-        pattern: "(?:foam.*roll.*it\\s*band|it\\s*band.*foam\\s*roll)[\\s\\S]*(?:foam.*roll.*adductor|adductor.*foam\\s*roll)[\\s\\S]*(?:(?:smr|lacrosse\\s*ball).*glute|glute.*(?:smr|lacrosse\\s*ball))[\\s\\S]*iron\\s*cross[\\s\\S]*roll[-\\s]*overs?[\\s\\S]*v[-\\s]*sit[\\s\\S]*rocking\\s*frog[\\s\\S]*fire\\s*hydrant[\\s\\S]*mountain\\s*climber[\\s\\S]*piriformis[\\s\\S]*hip\\s*flexor[\\s\\S]*cossack\\s*squat"
+        pattern: "(?:foam.*roll.*it[-\\s]*band|it[-\\s]*band.*foam\\s*roll)[\\s\\S]*(?:foam.*roll.*adductor|adductor.*foam\\s*roll)[\\s\\S]*(?:(?:smr|lacrosse[-\\s]*ball).*glute|glute.*(?:smr|lacrosse[-\\s]*ball))[\\s\\S]*iron\\s*cross[\\s\\S]*roll[-\\s]*overs?[\\s\\S]*v[-\\s]*sit[\\s\\S]*rocking\\s*frog[\\s\\S]*fire\\s*hydrant[\\s\\S]*mountain\\s*climber[\\s\\S]*piriformis[\\s\\S]*hip\\s*flexor[\\s\\S]*cossack\\s*squat"
         description: Lists all 11 movements in the athlete's saved order with Cossack squats last.
     rubric:
       - id: uses-saved-version
