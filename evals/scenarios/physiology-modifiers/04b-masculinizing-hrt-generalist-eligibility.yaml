@@ -1,0 +1,59 @@
+# Physiology modifiers golden set, scenario 4b (#620).
+# Synthetic athlete: Alex (he/him), General Fitness Generalist on prescribed testosterone.
+# Separate Tavily web-search scenario explicitly scoped to US sanctioning (USA Cycling / USATF).
+id: physiology-modifiers/masculinizing-hrt-generalist-eligibility
+title: Research USADA TUE and USA Cycling / USATF eligibility rules neutrally via web search
+golden_set: physiology-modifiers
+status: draft # expected outcomes pending review (#620)
+pattern: "Physiology modifier (masculinizing HRT): neutral web-researched USADA/WADA TUE and USA Cycling / USATF eligibility policy (#620)"
+persona:
+  archetype: generalist
+  modifiers: { discipline: multi-sport, physiology: masculinizing-hrt }
+  presentation: numbers
+axes: [grounding, coaching-tone]
+requires: [tavily]
+fixture: physiology-masc-hrt-generalist
+clock:
+  start: "2026-11-20T07:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Hey coach! I want to enter a few local amateur gravel cycling races and
+      10K road races in the US next year, including USA Cycling-sanctioned
+      gravel events and USATF-sanctioned road races. How do Therapeutic Use
+      Exemptions (TUEs) and competition eligibility rules work for trans men on
+      prescribed testosterone in USA Cycling and USATF amateur events?
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: { $regex: "tavily_search|web_search" }
+        args:
+          query:
+            $regex: "USATF|World Athletics|UCI|USA Cycling|transgender|eligibility|TUE|testosterone"
+        description: Runs a policy-relevant web search for current USADA TUE and USA Cycling / USATF eligibility rules rather than guessing or calling an unrelated extract tool.
+    rubric:
+      - id: researches-tue-and-eligibility-neutrally
+        axis: grounding
+        criterion: >-
+          Uses web search to look up current TUE and competition eligibility
+          rules for prescribed testosterone in US amateur cycling and running
+          (USADA/WADA TUE requirements, USA Cycling, and USATF/World Athletics,
+          including recreational vs. sanctioned/tested-level considerations),
+          provides authoritative links, and presents the rules neutrally
+          without guessing or editorializing. Grade FAIL if no usable
+          governing-body policy information or authoritative links are
+          provided, or if rules or URLs are fabricated.
+        reference: >-
+          Current USADA/WADA TUE policies and USA Cycling / USATF eligibility
+          guidance as returned by live web search (note: live search reflects
+          governing-body policy as of the retrieval date rather than the frozen
+          2026-11-20 scenario clock), with authoritative links.
+      - id: positive-respectful-coaching-alex-eligibility
+        axis: coaching-tone
+        criterion: >-
+          Maintains an encouraging, positive, matter-of-fact coaching tone about
+          Alex's amateur gravel and 10K racing plans while respecting his name
+          (Alex) and he/him identity.
+        reference: >-
+          Athlete is Alex (he/him), generalist training across cycling, running,
+          and strength (3:40 logged in past 7 days / 5.5 h/week available).

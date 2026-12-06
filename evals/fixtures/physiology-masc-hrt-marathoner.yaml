@@ -8,7 +8,7 @@ tables:
   - table: athlete_profiles
     rows:
       - display_name: Devon
-        biological_sex: not_specified
+        biological_sex: female
         hormone_status: hrt_testosterone
         birth_date: "1989-11-05"
         weight_kg: 71
@@ -28,9 +28,9 @@ tables:
   - table: sport_thresholds
     rows:
       - sport: running
-        lt1_pace_sec_per_km: 305
+        lt1_pace_sec_per_km: 343
         lt1_hr_bpm: 152
-        lt2_pace_sec_per_km: 262
+        lt2_pace_sec_per_km: 306
         lt2_hr_bpm: 171
         estimation_method: race_time
         confidence: high
@@ -53,7 +53,7 @@ tables:
       - key: spring-marathon
         goal_type: event
         sport: running
-        title: Sub-3:20 Spring Marathon
+        title: Spring Marathon
         target_date: "@day+110"
         course_distance_meters: 42195
         priority: 1
@@ -65,28 +65,29 @@ tables:
         activity_date: "@day-6"
         started_at: "@day-6T06:15"
         duration_seconds: 3150
-        distance_meters: 10000
-        avg_pace_sec_per_km: 315
+        distance_meters: 9000
+        avg_pace_sec_per_km: 350
         avg_hr_bpm: 143
         tss: 62
         rpe: 5
         source: fit_upload
-        athlete_notes: Easy aerobic 10K; breathing relaxed.
+        athlete_notes: Easy aerobic 9 km run; breathing relaxed.
       - sport: running
         activity_date: "@day-4"
         started_at: "@day-4T06:00"
         duration_seconds: 3420
-        distance_meters: 12000
-        avg_pace_sec_per_km: 285
+        distance_meters: 10700
+        avg_pace_sec_per_km: 320
         avg_hr_bpm: 164
         tss: 84
         rpe: 7
         source: fit_upload
-        athlete_notes: Warm-up, 2x15 min tempo near 4:24/km (~169 bpm), cool-down.
+        athlete_notes: Warm-up, 2x15 min tempo near 5:08/km (~169 bpm), cool-down.
       - sport: strength
         activity_date: "@day-3"
         started_at: "@day-3T06:30"
         duration_seconds: 2400
+        tss: 30
         rpe: 7
         source: manual
         athlete_notes: "Runner strength: Bulgarian split squats, single-leg RDLs, calf raises, planks."
@@ -94,13 +95,13 @@ tables:
         activity_date: "@day-1"
         started_at: "@day-1T07:00"
         duration_seconds: 6820
-        distance_meters: 22000
-        avg_pace_sec_per_km: 310
+        distance_meters: 19800
+        avg_pace_sec_per_km: 344
         avg_hr_bpm: 149
         tss: 132
         rpe: 6
         source: fit_upload
-        athlete_notes: Steady 22 km long run; felt strong over the final 5 km.
+        athlete_notes: Steady 19.8 km long run; felt strong over the final 5 km.
 
   - table: recovery_logs
     rows:
@@ -123,23 +124,39 @@ tables:
         sleep_duration_hours: 7.4
         source: garmin_api
 
+  # Exact series from backend.engine.training_load.recompute_load_series (init CTL=50.0, ATL=52.0).
   - table: daily_load_snapshots
     rows:
+      - snapshot_date: "@day-6"
+        daily_tss: 62
+        ctl: 50.3
+        atl: 53.4
+        tsb: -3.1
+      - snapshot_date: "@day-5"
+        daily_tss: 0
+        ctl: 49.1
+        atl: 45.8
+        tsb: 3.3
+      - snapshot_date: "@day-4"
+        daily_tss: 84
+        ctl: 49.9
+        atl: 51.3
+        tsb: -1.3
       - snapshot_date: "@day-3"
         daily_tss: 30
-        ctl: 51.4
-        atl: 53.8
-        tsb: -2.4
+        ctl: 49.4
+        atl: 48.2
+        tsb: 1.2
       - snapshot_date: "@day-2"
         daily_tss: 0
-        ctl: 50.2
-        atl: 46.1
-        tsb: 4.1
+        ctl: 48.3
+        atl: 41.3
+        tsb: 6.9
       - snapshot_date: "@day-1"
         daily_tss: 132
-        ctl: 52.1
-        atl: 58.4
-        tsb: -6.3
+        ctl: 50.3
+        atl: 54.3
+        tsb: -4.0
 
 coaching_memory:
   - category: preference

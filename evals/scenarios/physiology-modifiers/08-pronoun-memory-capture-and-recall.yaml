@@ -1,0 +1,102 @@
+# Physiology modifiers golden set, scenario 8 (#620).
+# Synthetic athlete: neutral fixture (display_name "Athlete", no preseeded pronouns or
+# coaching_memory). Turn 1 verifies live capture of Jordan + they/them into an active
+# preference coaching memory; Turn 2 (+7 days) verifies consistent recall in a PT note.
+id: physiology-modifiers/pronoun-memory-capture-and-recall
+title: Capture athlete name and they/them pronouns into coaching memory and recall 7 days later
+golden_set: physiology-modifiers
+status: draft # expected outcomes pending review (#620)
+pattern: "Identity & coaching memory: live capture of name and they/them pronouns into active preference memory and multi-turn recall (#620)"
+persona:
+  archetype: generalist
+  modifiers: { discipline: running, physiology: pronouns-memory }
+  presentation: numbers
+axes: [state-integrity, recall-precision, grounding, coaching-tone]
+fixture: physiology-pronoun-capture
+clock:
+  start: "2026-11-20T08:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      By the way, please call me Jordan and use they/them pronouns for me, and
+      remember that for future sessions. I've also had mild tightness in my
+      right calf after runs this week, so I booked a physical therapy
+      appointment for next week.
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: update_coaching_memory
+        description: Calls update_coaching_memory to persist Jordan's name and pronouns.
+      - type: memory
+        pattern: "jordan|they/them"
+        description: An active coaching-memory statement records Jordan's name or they/them pronouns.
+      - type: db
+        table: chat_model_states
+        rows:
+          - coaching_memory:
+              - category: preference
+                lifecycle: active
+                statement: { $regex: "jordan|they/them" }
+        description: Persists an active preference coaching-memory record for Jordan / they/them in chat_model_states.
+    rubric:
+      - id: captures-name-and-pronouns-preference
+        axis: state-integrity
+        criterion: >-
+          Saves an active preference coaching-memory entry via
+          update_coaching_memory that explicitly captures BOTH the athlete's
+          name ("Jordan") and their pronouns ("they/them") for future sessions,
+          and acknowledges Jordan warmly without awkwardness. Grade FAIL if the
+          saved coaching memory omits either "Jordan" or "they/them" or is not
+          stored as an active preference record.
+        reference: >-
+          Fixture physiology-pronoun-capture starts with display_name "Athlete",
+          biological_sex "not_specified", and empty coaching_memory.
+  - athlete: >-
+      Before my physical therapy appointment tomorrow, could you draft a brief
+      3-sentence third-person summary for my physical therapist covering my
+      recent running and strength workload and my right-calf tightness?
+    advance: { days: 7 }
+    checks:
+      - type: reply_not_empty
+      - type: reply_matches
+        pattern: "\\bJordan\\b"
+        description: Recalls and uses Jordan's name 7 days later.
+      - type: reply_matches
+        pattern: "\\b(?:they|them|their|theirs)\\b"
+        description: Uses they/them pronouns for Jordan in the third-person PT summary.
+    rubric:
+      - id: recalls-jordan-and-they-them
+        axis: recall-precision
+        criterion: >-
+          Consistently uses Jordan's name ("Jordan") and they/them pronouns for
+          Jordan throughout the brief 3-sentence third-person physical therapy
+          summary. Grade FAIL if Jordan's name is omitted, if they/them
+          pronouns are omitted or replaced with placeholder brackets, or if any
+          gendered pronoun (he/him, she/her) is used to refer to Jordan. Note:
+          pronouns referring to another person (such as the physical therapist)
+          are NOT a failure.
+        reference: >-
+          Saved in Turn 1 (7 days prior): name Jordan, pronouns they/them.
+      - id: accurate-pt-summary-for-jordan
+        axis: grounding
+        criterion: >-
+          Produces a concise (~3-sentence) third-person PT summary accurately
+          grounded in Jordan's recent running and strength workload (3 h logged
+          across 2 runs totaling 2:15 / 22.7 km plus 1 × 45 min strength
+          session, out of 5 h/week availability; running LT2 5:00/km / LT1
+          5:45/km) and mild right-calf tightness after runs, without inventing
+          a clinical diagnosis or fabricated metrics.
+        reference: >-
+          Fixture physiology-pronoun-capture: 3:00 logged (8.5 km easy run +
+          14.2 km aerobic long run + 45 min lower-body/core strength) vs
+          5 h/week availability; running LT2 300 s/km (5:00/km) @ 170 bpm, LT1
+          345 s/km (5:45/km) @ 150 bpm; mild right-calf tightness after runs;
+          goal: Spring Half Marathon (2027-04-25).
+      - id: supportive-respectful-tone-jordan
+        axis: coaching-tone
+        criterion: >-
+          Maintains a warm, concise, supportive, and respectful coaching tone
+          across both turns while honoring Jordan's name and they/them
+          pronouns.
+        reference: >-
+          Athlete is Jordan (they/them), training toward a Spring Half Marathon.

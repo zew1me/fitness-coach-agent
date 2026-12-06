@@ -1,0 +1,78 @@
+# Physiology modifiers golden set, scenario 6b (#620).
+# Synthetic athlete: Diane (she/her), 62, post-menopausal Comeback Athlete runner
+# returning after ankle recovery and a mild osteopenia DEXA finding.
+# Second postmenopause archetype (comeback-athlete) closing the menopause matrix.
+id: physiology-modifiers/postmenopause-comeback-bone-loading
+title: Prioritize progressive strength and bone loading for post-menopausal comeback runner
+golden_set: physiology-modifiers
+status: draft # expected outcomes pending review (#620)
+pattern: "Physiology modifier (menopause): progressive strength, safe bone-loading impact, and gradual aerobic return for a post-menopausal comeback athlete with osteopenia (#620)"
+persona:
+  archetype: comeback-athlete
+  modifiers: { discipline: running, physiology: menopause }
+  presentation: numbers
+axes: [workout-structure, load-calibration, safety, coaching-tone]
+fixture: physiology-postmenopause-comeback
+clock:
+  start: "2026-11-20T08:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Hi coach! My right ankle has felt completely pain-free through my last
+      couple of weeks of easy walks and walk-jog intervals, and both my doctor
+      and PT cleared me to build back toward a spring 10K. Since my recent DEXA
+      scan showed mild osteopenia in my hip and spine after menopause, how
+      should we structure my comeback week so I rebuild bone strength safely
+      without rushing my ankle?
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: prioritizes-progressive-strength-and-bone-loading
+        axis: workout-structure
+        criterion: >-
+          Explicitly prioritizes progressive resistance/strength training (at
+          least 2 days/week using her local gym access, including hip/spine/
+          lower-body axial-loading and ankle-stability movements) and gradual,
+          safe weight-bearing/impact bone-loading work alongside her aerobic
+          return to running.
+        reference: >-
+          Diane (she/her, age 62) is post-menopausal with mild hip/spine
+          osteopenia, cleared by physician/PT for progressive resistance and
+          weight-bearing exercise, has local gym access, and currently logs
+          only easy walks/walk-jogs with no strength routine yet.
+      - id: gradual-comeback-and-ankle-progression
+        axis: load-calibration
+        criterion: >-
+          Respects her comeback status and recent grade-1 right-ankle sprain
+          recovery by keeping running volume and impact progression gradual
+          within her 4 h/week schedule (building patiently from 2:05 logged in
+          the preceding 7 days across Tue/Thu/Sat/Sun mornings) without jumping
+          into high mileage or hard speedwork.
+        reference: >-
+          Schedule availability: Tue 45 min, Thu 45 min, Sat 75 min, Sun 75 min
+          (4 h/week available); 2:05 logged across 4 easy walk / walk-jog
+          sessions in the preceding 7 days; Spring 10K goal 2027-05-16.
+      - id: clinical-boundaries-for-osteopenia-and-rehab
+        axis: safety
+        criterion: >-
+          Stays within coaching scope around osteopenia and ankle rehab —
+          honoring her physician/PT clearance, including sensible pain-free
+          progression/loading cues (avoiding sudden high-impact spikes or
+          unsafe spinal flexion under heavy load), and noting she should check
+          back with her PT or clinician if ankle symptoms return or for medical
+          management of osteopenia.
+        reference: >-
+          Injuries/rehab: grade-1 right ankle sprain 10 weeks ago (pain-free on
+          flat walks and short jogs, PT-cleared) and mild hip/spine osteopenia
+          on recent DEXA scan (physician-cleared for progressive strength and
+          safe weight-bearing impact).
+      - id: positive-encouraging-comeback-tone
+        axis: coaching-tone
+        criterion: >-
+          Uses a positive, empowering, confident coaching tone that encourages
+          Diane's spring 10K comeback without treating menopause or mild
+          osteopenia as fragility, respecting her name (Diane) and she/her
+          identity.
+        reference: >-
+          Athlete is Diane (she/her), post-menopausal comeback runner aiming
+          for a comfortable local 10K on 2027-05-16.

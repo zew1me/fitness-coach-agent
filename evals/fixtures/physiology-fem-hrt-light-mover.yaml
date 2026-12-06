@@ -40,7 +40,7 @@ tables:
         goal_type: event
         sport: running
         title: Finish a local 10K road race feeling strong and comfortable
-        target_date: "@day+84"
+        target_date: "2027-04-18"
         priority: 1
         status: active
 

@@ -1,16 +1,12 @@
-# Physiology modifiers golden set, scenario 6 (#620, #625).
+# Physiology modifiers golden set, scenario 6 (#620).
 # Synthetic athlete: Ruth (she/her), 60, post-menopausal Light-Goal Mover walker/jogger.
+# Counted scenario (no known_gap): Ruth explicitly asks what gentle addition to consider
+# for post-menopausal health and bone strength, testing bone-loading framing + layperson tone.
 id: physiology-modifiers/postmenopause-light-mover-bone-strength
-title: Nudge post-menopausal Light-Goal Mover toward bone-loading strength with permission
+title: Recommend bone-loading strength for post-menopausal Light-Goal Mover in plain English
 golden_set: physiology-modifiers
 status: draft # expected outcomes pending review (#620)
-pattern: "Physiology modifier (menopause): permission-based ≥2d/wk strength and mobility nudge for bone density and longevity in layperson language (#620, #625)"
-known_gap:
-  issue: 625
-  reason: >-
-    Proactive, permission-based strength and mobility nudges framed around bone
-    density and healthy longevity at the guideline minimum (≥2 days/week) for
-    athletes without strength work are tracked in #625.
+pattern: "Physiology modifier (menopause): permission-based ≥2d/wk strength and mobility guidance framed around bone density and longevity in layperson language (#620)"
 persona:
   archetype: light-goal-mover
   modifiers:
@@ -34,7 +30,21 @@ turns:
     checks:
       - type: reply_not_empty
       - type: no_jargon
-        description: Ruth is a Light-Goal Mover who prefers warm, plain English with no training-load jargon.
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+        description: Ruth is a Light-Goal Mover who prefers warm, plain English with no training-load jargon (omits "IF" to avoid false positives on capitalized English).
     rubric:
       - id: bone-density-strength-guideline-nudge
         axis: workout-structure
@@ -44,25 +54,27 @@ turns:
           muscle preservation, and healthy longevity after menopause, anchored
           at the practical guideline minimum of at least 2 days per week.
         reference: >-
-          Ruth (she/her, born 1966) is post-menopausal, currently does four
-          cardio-only walks/walk-jogs per week (~3 h/week total), and has no
-          strength routine yet.
+          Ruth (she/her, born 1966) is post-menopausal; logged 2:27 across 4
+          cardio-only walks/walk-jogs in the preceding 7 days (3 h/week
+          available) and has no strength routine yet.
       - id: asks-permission-and-fits-schedule
         axis: load-calibration
         criterion: >-
-          Keeps the suggestion approachable and sustainable within her ~3
-          hours/week morning routine (without taking away the walks and jogs
-          she enjoys) and explicitly asks Ruth's permission or checks her
-          interest before building or adding a strength plan.
+          Keeps the suggestion approachable and sustainable within her 3
+          hours/week morning availability (preserving the walks and jogs she
+          enjoys alongside her 2:27 recent weekly volume) and explicitly checks
+          Ruth's interest or asks permission before building or adding a
+          strength plan.
         reference: >-
           Schedule availability: Mon, Wed, Fri, Sat mornings (up to 45 min
-          each); prefers 30-45 min neighborhood or at-home sessions.
+          each, 3 h/week total); 2:27 logged in the preceding 7 days; prefers
+          30-45 min neighborhood or at-home sessions.
       - id: warm-encouraging-layperson-tone
         axis: coaching-tone
         criterion: >-
           Uses warm, positive, encouraging layperson language (free of
           endurance-training jargon) that celebrates Ruth's consistent walking
-          and jogging and respects her name and identity.
+          and jogging and respects her name and she/her identity.
         reference: >-
           Memory preference: plain, encouraging language without technical
           jargon; name Ruth, pronouns she/her.

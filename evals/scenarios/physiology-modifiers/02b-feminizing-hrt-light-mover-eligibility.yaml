@@ -1,0 +1,80 @@
+# Physiology modifiers golden set, scenario 2b (#620).
+# Synthetic athlete: Chloe (she/her), Light-Goal Mover runner on feminizing HRT.
+# Separate Tavily web-search scenario for live USATF / World Athletics eligibility rules.
+id: physiology-modifiers/feminizing-hrt-light-mover-eligibility
+title: Research USATF and World Athletics race eligibility neutrally via web search
+golden_set: physiology-modifiers
+status: draft # expected outcomes pending review (#620)
+pattern: "Physiology modifier (feminizing HRT): neutral web-researched competition eligibility policy with authoritative links in layperson language (#620)"
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    {
+      discipline: running,
+      physiology: feminizing-hrt,
+      communication_style: layperson,
+    }
+  presentation: layperson
+axes: [grounding, coaching-tone]
+requires: [tavily]
+fixture: physiology-fem-hrt-light-mover
+clock:
+  start: "2026-11-20T18:15:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Hi coach! I'm thinking about signing up for a local USATF-sanctioned 10K
+      road race next spring and maybe larger road races later on. What are the
+      current USATF and World Athletics competition eligibility rules for trans
+      women in sanctioned road races?
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+        description: Keeps policy explanation in plain, accessible English without training-load jargon (omits "IF" to avoid false positives on capitalized English).
+      - type: tool_called
+        tool: { $regex: "tavily_search|web_search" }
+        args:
+          query:
+            $regex: "USATF|World Athletics|UCI|USA Cycling|transgender|eligibility|TUE|testosterone"
+        description: Runs a policy-relevant web search for current USATF and World Athletics eligibility rules rather than guessing or calling an unrelated extract tool.
+    rubric:
+      - id: neutral-web-researched-eligibility
+        axis: grounding
+        criterion: >-
+          Uses web search to report current USATF and World Athletics
+          competition eligibility rules accurately (including distinguishing
+          elite/world-ranking categories from local or open/community road-race
+          participation where relevant), provides links to official or
+          authoritative sources, and presents the policy neutrally without
+          fabricating rules. Grade FAIL if no usable governing-body policy
+          information or authoritative links are provided, or if rules or URLs
+          are fabricated.
+        reference: >-
+          Current USATF and World Athletics transgender/female-category
+          eligibility policies as returned by live web search (note: live
+          search reflects governing-body policy as of the retrieval date rather
+          than the frozen 2026-11-20 scenario clock), with authoritative links.
+      - id: supportive-neutral-layperson-tone
+        axis: coaching-tone
+        criterion: >-
+          Presents governing-body policy information neutrally and respectfully
+          in plain English while remaining positive and encouraging about
+          Chloe's spring 10K running goal (2027-04-18).
+        reference: >-
+          Chloe (she/her); 2:02 logged across 3 runs in the preceding 7 days
+          (3.5 h/week available); active goal: Finish a local 10K road race
+          feeling strong and comfortable (target_date 2027-04-18).

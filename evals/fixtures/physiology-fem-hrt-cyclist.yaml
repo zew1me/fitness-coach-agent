@@ -8,7 +8,7 @@ tables:
   - table: athlete_profiles
     rows:
       - display_name: Maya
-        biological_sex: not_specified
+        biological_sex: male
         hormone_status: hrt_estrogen
         birth_date: "1991-04-18"
         weight_kg: 70
@@ -95,6 +95,7 @@ tables:
         activity_date: "@day-6"
         started_at: "@day-6T06:30"
         duration_seconds: 2700
+        tss: 35
         rpe: 7
         source: manual
         athlete_notes: "Full-body strength: goblet squat, Romanian deadlift, split squat, dumbbell row."
@@ -128,6 +129,7 @@ tables:
         activity_date: "@day-2"
         started_at: "@day-2T06:30"
         duration_seconds: 2700
+        tss: 35
         rpe: 7
         source: manual
         athlete_notes: "Lower-body and core strength: trap-bar deadlift, step-ups, Pallof press."
@@ -166,23 +168,39 @@ tables:
         sleep_duration_hours: 7.4
         source: garmin_api
 
+  # Exact series from backend.engine.training_load.recompute_load_series (init CTL=40.0, ATL=42.0).
   - table: daily_load_snapshots
     rows:
+      - snapshot_date: "@day-6"
+        daily_tss: 35
+        ctl: 39.9
+        atl: 41.0
+        tsb: -1.1
+      - snapshot_date: "@day-5"
+        daily_tss: 78
+        ctl: 40.8
+        atl: 46.3
+        tsb: -5.5
+      - snapshot_date: "@day-4"
+        daily_tss: 0
+        ctl: 39.8
+        atl: 39.7
+        tsb: 0.1
       - snapshot_date: "@day-3"
         daily_tss: 112
-        ctl: 41.2
-        atl: 48.0
-        tsb: -6.8
+        ctl: 41.5
+        atl: 50.0
+        tsb: -8.5
       - snapshot_date: "@day-2"
         daily_tss: 35
-        ctl: 41.1
-        atl: 46.1
-        tsb: -5.0
+        ctl: 41.4
+        atl: 47.9
+        tsb: -6.5
       - snapshot_date: "@day-1"
         daily_tss: 60
-        ctl: 41.5
-        atl: 48.1
-        tsb: -6.6
+        ctl: 41.8
+        atl: 49.6
+        tsb: -7.8
 
 coaching_memory:
   - category: preference

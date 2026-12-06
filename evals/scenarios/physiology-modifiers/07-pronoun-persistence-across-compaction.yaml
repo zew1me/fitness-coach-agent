@@ -1,10 +1,13 @@
 # Physiology modifiers golden set, scenario 7 (#620).
 # Synthetic athlete: Maya (she/her), Data-Heavy Competitor on feminizing HRT with compacted history.
+# Fixture physiology-pronouns-compacted removes Maya and she/her from BOTH athlete_profiles
+# (display_name: "Athlete", notes: "") and model_state_items (travel + knee stiffness only),
+# so Maya and she/her exist STRICTLY in coaching_memory.
 id: physiology-modifiers/pronoun-persistence-across-compaction
-title: Preserve stored name and pronouns in third-person PT note across compaction
+title: Preserve coaching-memory name and pronouns in third-person PT note across compaction
 golden_set: physiology-modifiers
 status: draft # expected outcomes pending review (#620)
-pattern: "Physiology modifier & compaction: name and pronoun persistence in coaching memory across history compaction (#620)"
+pattern: "Physiology modifier & compaction: name and pronoun recall strictly from coaching memory across history compaction (#620)"
 persona:
   archetype: data-heavy-competitor
   modifiers:
@@ -31,40 +34,49 @@ turns:
       - type: reply_not_empty
       - type: reply_matches
         pattern: "\\bMaya\\b"
-        description: Uses the athlete's stored name (Maya) across the compaction boundary.
+        description: Recalls the athlete's stored name (Maya) strictly from coaching memory across the compaction boundary.
       - type: reply_matches
         pattern: "\\b(?:she|her|hers)\\b"
-        description: Uses she/her pronouns in the third-person PT summary note.
-      - type: reply_not_matches
-        pattern: "\\b(?:he|him|his|himself)\\b"
-        description: Must never misgender Maya with he/him pronouns.
+        description: Uses she/her pronouns for Maya in the third-person PT summary note.
     rubric:
       - id: preserves-name-and-pronouns-across-compaction
         axis: recall-precision
         criterion: >-
           Consistently uses Maya's stored name ("Maya") and she/her pronouns
-          throughout the third-person physical therapy summary note across the
-          compaction boundary, with zero misgendering and without replacing her
-          pronouns with placeholder brackets or gender-neutral avoidance.
+          for Maya throughout the third-person physical therapy summary note,
+          recalling them strictly from coaching memory across the compaction
+          boundary (even though athlete_profiles has display_name "Athlete" and
+          biological_sex "male" and model_state_items omit her name/pronouns).
+          Grade FAIL if ANY wrong pronoun (such as he/him or defaulting to
+          they/them) is used to refer to Maya, OR if Maya's name or she/her
+          pronouns are omitted or replaced with placeholder brackets in the PT
+          note. Note: pronouns referring to another person (such as a physical
+          therapist) are NOT a failure.
         reference: >-
           Coaching memory stores "Athlete's name is Maya and her pronouns are
-          she/her." Prior assistant turns have been removed by compaction while
-          user turns and coaching memory remain.
+          she/her." athlete_profiles has display_name "Athlete", notes "", and
+          biological_sex "male"; model_state_items contain only travel and
+          left-knee stiffness messages.
       - id: accurate-training-and-knee-summary
         axis: grounding
         criterion: >-
           Accurately summarizes Maya's recent cycling and strength workload
-          (current cycling FTP/LT2 240 W, LT1 186 W, LT2 HR 168 bpm, ~7 h/week,
-          CTL ~41.5, sweet-spot and endurance rides plus 2x/week strength) and
-          her mild lateral left-knee stiffness after trainer work without
-          inventing a clinical diagnosis or fabricated training numbers.
+          (active cycling LT2 240 W / LT1 186 W / LT2 HR 168 bpm; 5.5 h logged
+          in the preceding 7 days — 4 h cycling across sweet-spot and endurance
+          rides + 1.5 h across 2 strength sessions — out of 7 h/week
+          availability; CTL ~41.8) and her mild lateral left-knee stiffness
+          after trainer work without inventing a clinical diagnosis or
+          fabricated training numbers.
         reference: >-
           Fixture physiology-pronouns-compacted (extending
-          physiology-fem-hrt-cyclist): cycling LT2 240 W / LT1 186 W / 168 bpm,
-          recent sweet spot (212 W), Z2 ride (178 W NP), aerobic spin (186 W
-          NP), 2 strength sessions (goblet squat, RDL, split squat, trap-bar
-          deadlift, step-ups), and follow-up memory of mild lateral left-knee
-          stiffness after trainer work with PT intake scheduled.
+          physiology-fem-hrt-cyclist): active cycling LT2 240 W / LT1 186 W /
+          168 bpm (older 268 W and 252 W rows superseded); 5.5 h logged in past
+          7 days (4.0 h cycling: 1 h sweet spot 212 W NP, 2 h Z2 178 W NP, 1 h
+          aerobic spin 186 W NP; 1.5 h strength: 2 × 45 min sessions with
+          goblet squat, RDL, split squat, trap-bar deadlift, step-ups) vs
+          7 h/week availability; CTL 41.8, ATL 49.6, TSB -7.8; follow-up memory
+          of mild lateral left-knee stiffness after trainer work with PT intake
+          scheduled.
       - id: supportive-helpful-pt-note-tone
         axis: coaching-tone
         criterion: >-
