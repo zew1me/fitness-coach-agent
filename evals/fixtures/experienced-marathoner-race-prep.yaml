@@ -1,0 +1,190 @@
+# Experienced Marathoner ~3 weeks out from a major fall marathon (#617).
+# ~42 miles/week across two consecutive peak weeks, culminating in a 19-mile long run
+# on Saturday (@day-2). Deliberately omits an event goal target_date so Scenario 01
+# must use web search to look up the 2026 New York City Marathon date (Nov 1, 2026).
+description: Experienced Marathoner at peak build (~42 mi/wk, 19-mi long run done), no seeded race date.
+provenance: pseudonymized
+extends: experienced-marathoner-profile
+
+tables:
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: false }
+          tuesday: { available: true, max_hours: 1.25 }
+          wednesday: { available: true, max_hours: 1.0 }
+          thursday: { available: true, max_hours: 1.25 }
+          friday: { available: true, max_hours: 1.0 }
+          saturday: { available: true, max_hours: 3.25 }
+          sunday: { available: true, max_hours: 1.0 }
+
+  # Two peak marathon weeks totaling ~42 mi/wk (67.6 km/wk), ending with a 19-mi long run.
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "@day-13"
+        started_at: "@day-13T06:15"
+        duration_seconds: 3885
+        distance_meters: 11265
+        avg_pace_sec_per_km: 345
+        avg_hr_bpm: 155
+        tss: 68
+        intensity_factor: 0.87
+        rpe: 7
+        source: fit_upload
+        athlete_notes: "7 mi with 4 mi steady at ~9:00/mi marathon effort."
+      - sport: running
+        activity_date: "@day-12"
+        started_at: "@day-12T06:30"
+        duration_seconds: 3450
+        distance_meters: 9656
+        avg_pace_sec_per_km: 357
+        avg_hr_bpm: 142
+        tss: 48
+        intensity_factor: 0.76
+        rpe: 5
+        source: fit_upload
+        athlete_notes: "6 mi easy aerobic."
+      - sport: running
+        activity_date: "@day-11"
+        started_at: "@day-11T06:15"
+        duration_seconds: 4360
+        distance_meters: 12875
+        avg_pace_sec_per_km: 339
+        avg_hr_bpm: 160
+        tss: 78
+        intensity_factor: 0.90
+        rpe: 7
+        source: fit_upload
+        athlete_notes: "8 mi total with 3x10 min at threshold (~8:25-8:30/mi)."
+      - sport: running
+        activity_date: "@day-10"
+        started_at: "@day-10T06:30"
+        duration_seconds: 2880
+        distance_meters: 8047
+        avg_pace_sec_per_km: 358
+        avg_hr_bpm: 140
+        tss: 38
+        intensity_factor: 0.74
+        rpe: 4
+        source: fit_upload
+        athlete_notes: "5 mi easy recovery."
+      - sport: running
+        activity_date: "@day-9"
+        started_at: "@day-9T07:00"
+        duration_seconds: 8880
+        distance_meters: 25750
+        avg_pace_sec_per_km: 345
+        avg_hr_bpm: 149
+        tss: 138
+        intensity_factor: 0.78
+        rpe: 7
+        source: fit_upload
+        athlete_notes: "16 mi long run, practiced gels every 35 min. Finished strong."
+      - sport: running
+        activity_date: "@day-6"
+        started_at: "@day-6T06:15"
+        duration_seconds: 4070
+        distance_meters: 11265
+        avg_pace_sec_per_km: 361
+        avg_hr_bpm: 152
+        tss: 66
+        intensity_factor: 0.86
+        rpe: 7
+        source: fit_upload
+        athlete_notes: "7 mi progression finishing around 8:50/mi."
+      - sport: running
+        activity_date: "@day-5"
+        started_at: "@day-5T06:30"
+        duration_seconds: 2880
+        distance_meters: 8047
+        avg_pace_sec_per_km: 358
+        avg_hr_bpm: 141
+        tss: 40
+        intensity_factor: 0.75
+        rpe: 5
+        source: fit_upload
+        athlete_notes: "5 mi easy."
+      - sport: running
+        activity_date: "@day-4"
+        started_at: "@day-4T06:15"
+        duration_seconds: 3760
+        distance_meters: 11265
+        avg_pace_sec_per_km: 334
+        avg_hr_bpm: 161
+        tss: 72
+        intensity_factor: 0.90
+        rpe: 8
+        source: fit_upload
+        athlete_notes: "7 mi with 4x1 mi around 8:25/mi threshold."
+      - sport: running
+        activity_date: "@day-3"
+        started_at: "@day-3T06:30"
+        duration_seconds: 2340
+        distance_meters: 6437
+        avg_pace_sec_per_km: 363
+        avg_hr_bpm: 138
+        tss: 30
+        intensity_factor: 0.72
+        rpe: 4
+        source: fit_upload
+        athlete_notes: "4 mi easy shakeout before Saturday peak long run."
+      - sport: running
+        activity_date: "@day-2"
+        started_at: "@day-2T06:45"
+        duration_seconds: 10680
+        distance_meters: 30578
+        avg_pace_sec_per_km: 349
+        avg_hr_bpm: 152
+        tss: 172
+        intensity_factor: 0.80
+        rpe: 8
+        source: fit_upload
+        athlete_notes: >-
+          19-mile peak long run (42-mile week). Held ~9:15/mi through mile 15, last 4
+          miles drifted to ~9:40/mi and quads felt heavy afterward.
+
+  - table: recovery_logs
+    rows:
+      - log_date: "@day-3"
+        hrv_ms: 62
+        resting_hr_bpm: 49
+        sleep_score: 82
+        sleep_duration_hours: 7.5
+        subjective_energy: 4
+        source: garmin_api
+      - log_date: "@day-2"
+        hrv_ms: 58
+        resting_hr_bpm: 51
+        sleep_score: 76
+        sleep_duration_hours: 7.1
+        subjective_energy: 3
+        source: garmin_api
+      - log_date: "@day-1"
+        hrv_ms: 53
+        resting_hr_bpm: 53
+        sleep_score: 72
+        sleep_duration_hours: 6.8
+        subjective_energy: 3
+        notes: "Quads still heavy after 19-mile peak long run."
+        source: garmin_api
+
+  # Recomputed via backend.engine.training_load.recompute_load_series over @day-13..@day-1
+  # from initial_ctl=50.0, initial_atl=50.0 (at @day-14).
+  - table: daily_load_snapshots
+    rows:
+      - snapshot_date: "@day-3"
+        daily_tss: 30
+        ctl: 50.4
+        atl: 49.1
+        tsb: 1.3
+      - snapshot_date: "@day-2"
+        daily_tss: 172
+        ctl: 53.3
+        atl: 66.7
+        tsb: -13.3
+      - snapshot_date: "@day-1"
+        daily_tss: 0
+        ctl: 52.1
+        atl: 57.1
+        tsb: -5.1
