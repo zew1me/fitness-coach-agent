@@ -1135,30 +1135,30 @@ def _add_work_lap_metrics(summary: dict[str, Any], work_laps: list[FitLap]) -> N
     _add_phase_duration_metrics(summary, "work", work_laps)
     _add_work_distance(summary, work_laps)
 
-    power_laps = [lap for lap in work_laps if lap.avg_power_watts is not None]
     positive_power_pairs = [
         (lap.avg_power_watts, dur)
-        for lap in power_laps
+        for lap in work_laps
         if lap.avg_power_watts is not None and (dur := _lap_duration(lap)) is not None and dur > 0
     ]
     avg_power = _weighted_mean_int(positive_power_pairs)
     if avg_power is not None:
         summary["work_avg_power_watts"] = avg_power
-        if len(positive_power_pairs) < len(power_laps):
+        if len(positive_power_pairs) < len(work_laps):
             summary["work_avg_power_partial"] = True
         if len(positive_power_pairs) >= _MIN_WORK_POWER_SPREAD_LAPS:
             powers = [val for val, _ in positive_power_pairs]
             summary["work_min_power_watts"] = min(powers)
             summary["work_max_power_watts"] = max(powers)
 
-    hr_pairs = [
-        (lap.avg_hr_bpm, _lap_duration(lap)) for lap in work_laps if lap.avg_hr_bpm is not None
+    positive_hr_pairs = [
+        (lap.avg_hr_bpm, dur)
+        for lap in work_laps
+        if lap.avg_hr_bpm is not None and (dur := _lap_duration(lap)) is not None and dur > 0
     ]
-    avg_hr = _weighted_mean_int(hr_pairs)
+    avg_hr = _weighted_mean_int(positive_hr_pairs)
     if avg_hr is not None:
         summary["work_avg_hr_bpm"] = avg_hr
-        # Like the duration totals, flag a mean that could not weight every lap.
-        if any(weight is None or weight <= 0 for _, weight in hr_pairs):
+        if len(positive_hr_pairs) < len(work_laps):
             summary["work_avg_hr_partial"] = True
 
     max_hrs = [lap.max_hr_bpm for lap in work_laps if lap.max_hr_bpm is not None]

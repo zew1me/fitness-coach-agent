@@ -888,6 +888,29 @@ def test_parse_fit_marks_work_distance_partial_only_for_missing_distance(
     assert summary.get("work_distance_partial") is (True if second_distance is None else None)
 
 
+@pytest.mark.parametrize("power, hr", [(None, 150), (250, None), (250, 150)])
+def test_parse_fit_marks_work_averages_partial_for_missing_measurements(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+    power: int | None,
+    hr: int | None,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport="cycling", total_timer_time=400)]
+    _patch_fitparse["lap"] = [
+        _fit_message(total_timer_time=300, avg_power=350, avg_heart_rate=170, intensity=5),
+        _fit_message(total_timer_time=100, avg_power=power, avg_heart_rate=hr, intensity=5),
+    ]
+
+    activity = parse_fit(tmp_path / "partial-means.fit")
+    assert isinstance(activity, ParsedActivity)
+    summary = activity.interval_summary
+    assert summary is not None
+    assert summary["work_avg_power_watts"] == (350 if power is None else 325)
+    assert summary["work_avg_hr_bpm"] == (170 if hr is None else 165)
+    assert summary.get("work_avg_power_partial") is (True if power is None else None)
+    assert summary.get("work_avg_hr_partial") is (True if hr is None else None)
+
+
 def test_parse_fit_work_metrics_omitted_when_no_lap_has_a_duration(
     _patch_fitparse: dict[str, list[_FakeMessage]],
     tmp_path: Path,
