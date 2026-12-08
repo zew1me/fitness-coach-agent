@@ -370,6 +370,8 @@ and sets are capped at `MAX_SERIALIZED_FIT_LAPS`/`MAX_SERIALIZED_FIT_SETS` (with
 `activity_summary.session` carries `lap_count`, `set_count` (working sets only; Garmin's
 interleaved rest sets are `rest_set_count`) and `interval_summary`. A lap's phase falls back to
 its `wkt_step_index` → `workout_step` intensity when the lap itself only says `active`.
+For a multisport file with a unique interval summary, `session_number` is the 1-based
+FIT session ordinal, and `session_sport` is the selected session's decoded sport when known.
 
 Responses carrying many activities (`get-recent-activities`, `/api/calendar`, zip uploads)
 keep lap/set arrays only for the first few activities that have them (none for the calendar)

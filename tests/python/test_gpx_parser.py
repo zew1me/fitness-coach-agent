@@ -1088,9 +1088,11 @@ def test_parse_fit_lap_phase_from_workout_step_masks_flag_bits(
     assert activity.interval_summary["work_lap_count"] == 1
 
 
-def test_parse_fit_multisport_interval_summary_stays_within_one_session(
+@pytest.mark.parametrize("run_intensity", ["active", "interval"])
+def test_parse_fit_multisport_interval_summary_identifies_a_unique_session(
     _patch_fitparse: dict[str, list[_FakeMessage]],
     tmp_path: Path,
+    run_intensity: str,
 ) -> None:
     start = datetime(2026, 7, 20, 6, 0, tzinfo=UTC)
     _patch_fitparse["session"] = [
@@ -1113,15 +1115,20 @@ def test_parse_fit_multisport_interval_summary_stays_within_one_session(
         _fit_message(message_index=0, total_timer_time=300.0, avg_power=150, intensity="warmup"),
         _fit_message(message_index=1, total_timer_time=300.0, avg_power=320, intensity=5),
         _fit_message(message_index=2, total_timer_time=300.0, avg_power=140, intensity="recovery"),
-        # Run laps auto-split at a steady effort: no phase tags, no interval structure.
-        _fit_message(message_index=3, total_timer_time=300.0, intensity="active"),
-        _fit_message(message_index=4, total_timer_time=300.0, intensity="active"),
+        _fit_message(message_index=3, total_timer_time=300.0, intensity=run_intensity),
+        _fit_message(message_index=4, total_timer_time=300.0, intensity=run_intensity),
     ]
 
     activity = parse_fit(tmp_path / "brick.fit")
 
     assert isinstance(activity, ParsedActivity)
+    assert activity.sport == "running"
+    if run_intensity == "interval":
+        assert activity.interval_summary is None
+        return
     assert activity.interval_summary is not None
+    assert activity.interval_summary["session_number"] == 1
+    assert activity.interval_summary["session_sport"] == "cycling"
     assert activity.interval_summary["total_laps"] == 3
     assert activity.interval_summary["work_lap_count"] == 1
     assert activity.interval_summary["work_avg_power_watts"] == 320

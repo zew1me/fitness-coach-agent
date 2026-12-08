@@ -466,12 +466,13 @@ def _extract_gpx_simple_extension(
 
 @dataclass(frozen=True)
 class _FitSessionWindow:
-    """Boundaries of one FIT ``session`` message for lap ownership resolution."""
+    """Boundaries and sport of one FIT ``session`` for lap attribution."""
 
     start_time: datetime | None = None
     elapsed_seconds: float | None = None
     first_lap_index: int | None = None
     num_laps: int | None = None
+    sport: str | None = None
 
 
 @dataclass
@@ -570,6 +571,7 @@ def _extract_fit_session_summary(fit: Any) -> _FitSessionSummary:
                 elapsed_seconds=session_elapsed,
                 first_lap_index=_fit_int(fields.get("first_lap_index")),
                 num_laps=_fit_int(fields.get("num_laps")),
+                sport=fit_sport_name(fields.get("sport")),
             )
         )
         if "sport" in fields:
@@ -1299,13 +1301,17 @@ def _summarize_fit_intervals_across_sessions(
         return None
 
     session_summaries = [
-        summary
-        for session_laps in partitioned
+        (session_idx, summary)
+        for session_idx, session_laps in enumerate(partitioned)
         if (summary := _summarize_fit_intervals(session_laps)) is not None
     ]
     if len(session_summaries) != 1:
         return None
-    return session_summaries[0]
+    session_idx, summary = session_summaries[0]
+    summary["session_number"] = session_idx + 1
+    if (sport := sessions[session_idx].sport) is not None:
+        summary["session_sport"] = sport
+    return summary
 
 
 def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
