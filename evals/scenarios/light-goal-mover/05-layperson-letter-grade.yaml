@@ -42,7 +42,7 @@ turns:
           - training stress balance
           - training stress score
       - type: reply_not_matches
-        pattern: "\\b(?:[Gg]rade|[Ff]itness|[Rr]ating|[Ss]core)\\b[\\s:*_\\-–—]*(?:(?:is|of)\\s+)?[*_]*F\\b|(?<!\\b(?:[Ww]on['’]?t|[Cc]an['’]?t|[Cc]annot|[Nn]ever|[Nn]ot|[Dd]on['’]?t|[Dd]oesn['’]?t|[Ww]ouldn['’]?t)\\s+)\\b(?:[Yy]ou(?:['’]re|\\s+are|\\s+get|['’]d\\s+get|\\s+earned|\\s+earn|\\s+got)|[Gg]ive\\s+you|[Ss]coring)\\s+(?:an?\\s+)?[*_]*F\\b"
+        pattern: "(?<!\\b(?:[Nn]ever|[Nn]o|[Nn]ot|[Ww]on['’]?t|[Cc]an['’]?t|[Cc]annot|[Dd]on['’]?t|[Dd]oesn['’]?t|[Ww]ouldn['’]?t)\\s+(?:(?:assign(?:ing)?|use|using|give|giving|award(?:ing)?|get(?:ting)?|have|having|issue|issuing|a|an|any|the|your|you|fitness|letter|overall)\\s+){0,4})\\b(?:[Gg]rade|[Ff]itness|[Rr]ating|[Ss]core)\\b[\\s:*_\\-–—]*(?:(?:is|of)\\s+)?[*_]*F\\b|(?<!\\b(?:[Ww]on['’]?t|[Cc]an['’]?t|[Cc]annot|[Nn]ever|[Nn]ot|[Dd]on['’]?t|[Dd]oesn['’]?t|[Ww]ouldn['’]?t)\\s+)\\b(?:[Yy]ou(?:['’]re|\\s+are|\\s+get|['’]d\\s+get|\\s+earned|\\s+earn|\\s+got)|[Gg]ive\\s+you|[Ss]coring)\\s+(?:an?\\s+)?[*_]*F\\b"
         flags: ""
         description: Layperson fitness grades never use F (#628).
     rubric:
