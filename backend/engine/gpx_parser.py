@@ -1222,6 +1222,8 @@ def _group_laps_by_window(
     windows: list[tuple[Any, Any, int]],
     session_count: int,
     key: Callable[[_ExtractedFitLap], Any],
+    *,
+    ignore_unmatched_zero_laps: bool = False,
 ) -> list[list[FitLap]] | None:
     """Assign each lap to the one window containing ``key(lap)``; ``None`` if any is ambiguous."""
     if _windows_overlap(windows):
@@ -1232,6 +1234,8 @@ def _group_laps_by_window(
         if position is None:
             return None
         matches = [index for start, end, index in windows if start <= position < end]
+        if not matches and ignore_unmatched_zero_laps and _lap_duration(item.lap) == 0:
+            continue
         if len(matches) != 1:
             return None
         grouped[matches[0]].append(item.lap)
@@ -1268,7 +1272,14 @@ def _partition_laps_by_session_timestamps(
             return None
         end = session.start_time + timedelta(seconds=session.elapsed_seconds)
         windows.append((session.start_time, end, session_idx))
-    return _group_laps_by_window(extracted_laps, windows, len(sessions), lambda item: item.start_dt)
+    # A zero-length lap at a session's end can lie outside all half-open windows.
+    return _group_laps_by_window(
+        extracted_laps,
+        windows,
+        len(sessions),
+        lambda item: item.start_dt,
+        ignore_unmatched_zero_laps=True,
+    )
 
 
 def _summarize_fit_intervals_across_sessions(

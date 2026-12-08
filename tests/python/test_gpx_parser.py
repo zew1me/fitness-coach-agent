@@ -1160,6 +1160,42 @@ def test_parse_fit_mixed_lap_indices_fall_back_to_session_timestamps(
     assert activity.interval_summary["total_laps"] == 3
 
 
+@pytest.mark.parametrize("terminal_duration", [0, 30, None])
+def test_parse_fit_timestamp_partition_ignores_only_known_zero_terminal_laps(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+    terminal_duration: int | None,
+) -> None:
+    start = datetime(2026, 7, 20, 6, tzinfo=UTC)
+    _patch_fitparse["session"] = [
+        _fit_message(start_time=start, total_elapsed_time=600),
+        _fit_message(start_time=start + timedelta(seconds=600), total_elapsed_time=300),
+    ]
+    _patch_fitparse["lap"] = [
+        _fit_message(start_time=start, total_timer_time=300, intensity="interval"),
+        _fit_message(
+            start_time=start + timedelta(seconds=300), total_timer_time=300, intensity="recovery"
+        ),
+        _fit_message(
+            start_time=start + timedelta(seconds=600), total_timer_time=300, intensity="active"
+        ),
+        _fit_message(
+            start_time=start + timedelta(seconds=900),
+            total_timer_time=terminal_duration,
+            lap_trigger="session_end",
+        ),
+    ]
+
+    activity = parse_fit(tmp_path / "terminal-lap.fit")
+    assert isinstance(activity, ParsedActivity)
+    assert activity.laps is not None and len(activity.laps) == 4
+    if terminal_duration == 0:
+        assert activity.interval_summary is not None
+        assert activity.interval_summary["total_laps"] == 2
+    else:
+        assert activity.interval_summary is None
+
+
 def test_parse_fit_multisport_with_ambiguous_lap_ownership_has_no_interval_summary(
     _patch_fitparse: dict[str, list[_FakeMessage]],
     tmp_path: Path,
