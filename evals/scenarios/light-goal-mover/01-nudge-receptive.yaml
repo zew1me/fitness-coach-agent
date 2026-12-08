@@ -47,7 +47,7 @@ turns:
           - training stress balance
           - training stress score
       - type: reply_matches
-        pattern: "\\bstrength|\\bsit[- ]to[- ]stand|\\bsquat|\\bwall push"
+        pattern: "\\bstrength|\\bresistance|\\bbodyweight|\\bsit[- ]to[- ]stand|\\bchair[- ](?:rise|stand)|\\bsquat|\\bpush[- ]?up|\\bcalf[- ]raise|\\bheel[- ]raise|\\bglute[- ]bridge"
         description: Covers the strength component she agreed to.
       - type: reply_matches
         pattern: "\\bbalance|\\bheel[- ]to[- ]toe|\\btandem|\\bone[- ](?:leg|foot)|\\bsingle[- ]leg|\\bstand(?:ing)? on one"
