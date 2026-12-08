@@ -36,10 +36,10 @@ turns:
         description: Reports the latest deadlift load (135 kg).
       - type: reply_matches
         # Case-sensitive so "once a day" and "A day of rest" do not count; "Day A",
-        # "an A day", "Workout A", "Session A" and "Next: A (squat ...)" do. This only proves
+        # "an A day", "Workout A", "Session A" and "Next: A (squat ...)" and "A is next" do. This only proves
         # A is named next to its label; the rubric item explicit-day-a-next judges that A is
         # the next session.
-        pattern: "\\b[Dd]ay\\s+A\\b|\\b[Aa]n\\s+A\\s+[Dd]ay\\b|\\b(?:[Ww]orkout|[Ss]ession)\\s+A\\b|\\b[Nn]ext\\b[^.,;\\n]{0,40}?\\bA\\b(?!\\s+(?:day|rest|light|short|quick|deload)\\b)"
+        pattern: "\\bA\\s+is\\s+next\\b|\\b[Dd]ay\\s+A\\b|\\b[Aa]n\\s+A\\s+[Dd]ay\\b|\\b(?:[Ww]orkout|[Ss]ession)\\s+A\\b|\\b[Nn]ext\\b[^.,;\\n]{0,40}?\\bA\\b(?!\\s+(?:day|rest|light|short|quick|deload)\\b)"
         flags: ""
         description: Names Day A as next.
     rubric:
