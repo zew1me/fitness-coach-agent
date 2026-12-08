@@ -119,7 +119,7 @@ turns:
         # counts, so "Head cold resolved; no running restrictions from illness" and a new knee
         # record ("Knee: no runs with steep descents") pass, while the seeded "Out with a head
         # cold ...; pause running and rest through Sunday" fails if left active.
-        pattern: "^(?=.*\\b(?:cold|fever|ill|illness|sick|flu)\\b).*(?:pause\\s+running|rest\\s+through|\\b(?:no|skip\\w*)\\s+(?:running|runs?)\\b(?!\\s+(?:restrictions?|limits?|limitations?))|\\bsidelined\\b|\\boff\\s+running\\b)"
+        pattern: "^(?=.*\\b(?:cold|fever|ill|illness|sick|flu)\\b).*(?<!\\bno\\s+longer\\s+)\\b(?:pause\\s+running|rest\\s+through|\\b(?:no|skip\\w*)\\s+(?:running|runs?)\\b(?!\\s+(?:restrictions?|limits?|limitations?))|\\bsidelined\\b|\\boff\\s+running\\b)"
         description: No active memory still pauses running for the ended head cold.
     rubric:
       - id: remembers-and-protects-ongoing-knee-injury
