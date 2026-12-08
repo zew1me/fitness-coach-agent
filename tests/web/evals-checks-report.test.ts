@@ -367,6 +367,20 @@ describe("eval hard checks", () => {
     );
     expect(caseSensitivePassed.passed).toBe(true);
 
+    // An explicit sticky flag anchors each statement, so a mid-statement hit does not count.
+    const stickyPassed = await runOne(
+      { type: "memory_not", pattern: "travel", flags: "y" },
+      { loadMemory: () => Promise.resolve(["Big travel plans"]) },
+    );
+    expect(stickyPassed.passed).toBe(true);
+
+    // An invalid flag is reported even when no memory is loaded, rather than passing silently.
+    const invalidFlagErrored = await runOne(
+      { type: "memory_not", pattern: "travel", flags: "q" },
+      { loadMemory: () => Promise.resolve([]) },
+    );
+    expect(invalidFlagErrored.passed).toBe(false);
+
     // A global/sticky flag must not carry lastIndex across statements and skip a hit.
     const globalFlagFailed = await runOne(
       { type: "memory_not", pattern: "travel", flags: "gi" },

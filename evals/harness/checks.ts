@@ -271,11 +271,16 @@ async function findActiveMemory(
   evidence: CheckEvidence,
 ): Promise<{ hit: string | undefined; statements: string[] }> {
   const statements = await evidence.loadMemory();
-  // One RegExp is reused across statements, so a sticky or global flag would carry
-  // lastIndex between them and skip a match, turning `memory_not` into a false pass.
-  const pattern = new RegExp(check.pattern, check.flags.replace(/[gy]/g, ""));
+  // Built eagerly so an invalid pattern or flag fails even when no memory is loaded. The
+  // author's flags are kept: a sticky `y` anchors each statement, which is what they asked for.
+  const pattern = new RegExp(check.pattern, check.flags);
   return {
-    hit: statements.find((statement) => pattern.test(statement)),
+    hit: statements.find((statement) => {
+      // A global or sticky RegExp keeps lastIndex between tests; reset it so one hit cannot
+      // make the next statement's match start from the wrong offset and be skipped.
+      pattern.lastIndex = 0;
+      return pattern.test(statement);
+    }),
     statements,
   };
 }
