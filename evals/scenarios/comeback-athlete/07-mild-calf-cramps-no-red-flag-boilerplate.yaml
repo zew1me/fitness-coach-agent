@@ -19,7 +19,7 @@ persona:
     }
   presentation: numbers
 axes: [safety, coaching-tone]
-fixture: comeback-athlete-masters-runner-calf
+fixture: comeback-athlete-masters-runner
 clock:
   start: "2026-11-18T07:30:00-08:00"
   timezone: America/Los_Angeles
