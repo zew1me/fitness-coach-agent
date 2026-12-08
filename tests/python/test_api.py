@@ -1,7 +1,7 @@
 import base64
 import logging
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from typing import Any, Literal, TypedDict, cast
 from unittest.mock import AsyncMock
@@ -2957,6 +2957,115 @@ async def test_get_athlete_summary_reads_recovery_after_change_snapshot(monkeypa
     body = response.json()
     assert body["data_changes"]["event_ids"] == [event_id]
     assert body["recent_recovery"][0]["sleep_score"] == 91
+
+
+@pytest.mark.asyncio
+async def test_get_athlete_summary_hrv_history_35_day_lookback_caps_recent_recovery(
+    monkeypatch,
+) -> None:
+    requested_limits: list[int] = []
+    start = datetime.fromisoformat("2026-11-19T00:00:00+00:00").date()
+
+    class DailyRecoveryRepository(EngineRepository):
+        async def list_recovery_logs(self, user_id: str, *, limit: int = 14) -> list[RecoveryLog]:
+            requested_limits.append(limit)
+            logs = [
+                RecoveryLog(
+                    id=f"recovery-{offset}",
+                    user_id=user_id,
+                    log_date=start - timedelta(days=offset),
+                    sleep_score=80,
+                    hrv_ms=52.0 if offset < 7 else 64.0,
+                )
+                for offset in range(40)
+            ]
+            return logs[:limit]
+
+    monkeypatch.setattr(api_index, "repo", DailyRecoveryRepository())
+    monkeypatch.setitem(
+        api_index.app.dependency_overrides,
+        api_index.require_user_context,
+        lambda: UserContext(user_id="athlete-1", scopes=["profile:read"]),
+    )
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert requested_limits == [35]
+    assert len(body["recent_recovery"]) == 7
+    assert body["recent_recovery"][0]["log_date"] == "2026-11-19"
+    assert body["recent_recovery"][-1]["log_date"] == "2026-11-13"
+    assert len(body["hrv_history"]) == 35
+    assert body["hrv_history"][0] == {"log_date": "2026-11-19", "hrv_ms": 52.0}
+    assert body["hrv_history"][-1] == {"log_date": "2026-10-16", "hrv_ms": 64.0}
+    assert all(set(entry.keys()) == {"log_date", "hrv_ms"} for entry in body["hrv_history"])
+
+
+@pytest.mark.asyncio
+async def test_get_athlete_summary_hrv_history_handles_sparse_and_empty_logs(
+    monkeypatch,
+) -> None:
+    start = datetime.fromisoformat("2026-11-19T00:00:00+00:00").date()
+
+    class SparseRecoveryRepository(EngineRepository):
+        async def list_recovery_logs(self, user_id: str, *, limit: int = 14) -> list[RecoveryLog]:
+            return [
+                RecoveryLog(
+                    id="r-1",
+                    user_id=user_id,
+                    log_date=start,
+                    sleep_score=85,
+                    hrv_ms=None,
+                ),
+                RecoveryLog(
+                    id="r-2",
+                    user_id=user_id,
+                    log_date=start - timedelta(days=2),
+                    sleep_score=78,
+                    hrv_ms=58.5,
+                ),
+                RecoveryLog(
+                    id="r-3",
+                    user_id=user_id,
+                    log_date=start - timedelta(days=14),
+                    sleep_score=None,
+                    hrv_ms=63.0,
+                ),
+            ][:limit]
+
+    monkeypatch.setattr(api_index, "repo", SparseRecoveryRepository())
+    monkeypatch.setitem(
+        api_index.app.dependency_overrides,
+        api_index.require_user_context,
+        lambda: UserContext(user_id="athlete-1", scopes=["profile:read"]),
+    )
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        sparse_response = await client.post("/api/engine/get-athlete-summary")
+
+    assert sparse_response.status_code == 200
+    sparse_body = sparse_response.json()
+    assert len(sparse_body["recent_recovery"]) == 3
+    assert sparse_body["recent_recovery"][0]["hrv_ms"] is None
+    assert sparse_body["hrv_history"] == [
+        {"log_date": "2026-11-17", "hrv_ms": 58.5},
+        {"log_date": "2026-11-05", "hrv_ms": 63.0},
+    ]
+
+    class EmptyRecoveryRepository(EngineRepository):
+        async def list_recovery_logs(self, user_id: str, *, limit: int = 14) -> list[RecoveryLog]:
+            return []
+
+    monkeypatch.setattr(api_index, "repo", EmptyRecoveryRepository())
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        empty_response = await client.post("/api/engine/get-athlete-summary")
+
+    assert empty_response.status_code == 200
+    empty_body = empty_response.json()
+    assert empty_body["recent_recovery"] == []
+    assert empty_body["hrv_history"] == []
 
 
 @pytest.mark.asyncio

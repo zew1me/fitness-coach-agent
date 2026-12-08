@@ -2344,6 +2344,10 @@ def _build_fitness_metrics(
     return metrics
 
 
+_SUMMARY_RECENT_RECOVERY_LIMIT = 7
+_SUMMARY_HRV_LOOKBACK_LIMIT = 35
+
+
 @app.post("/api/engine/get-athlete-summary")
 async def get_athlete_summary(
     user_context: UserContext = Depends(require_user_context),
@@ -2362,7 +2366,13 @@ async def get_athlete_summary(
     latest_load = await repo.get_latest_load(user_id)
     # Recovery values for captured events must be read after the event snapshot.
     data_changes = await repo.get_coach_data_changes(user_id)
-    recovery = await repo.list_recovery_logs(user_id, limit=7)
+    recovery_logs = await repo.list_recovery_logs(user_id, limit=_SUMMARY_HRV_LOOKBACK_LIMIT)
+    recent_recovery = recovery_logs[:_SUMMARY_RECENT_RECOVERY_LIMIT]
+    hrv_history = [
+        {"log_date": r.log_date.isoformat(), "hrv_ms": r.hrv_ms}
+        for r in recovery_logs
+        if r.hrv_ms is not None
+    ]
     schedule = await repo.get_schedule(user_id)
     active_plan = await repo.get_active_plan(user_id)
 
@@ -2384,7 +2394,8 @@ async def get_athlete_summary(
         "fitness_metrics": _build_fitness_metrics(profile, thresholds),
         "goals": [g.model_dump(mode="json") for g in goals],
         "current_load": latest_load.model_dump(mode="json") if latest_load else None,
-        "recent_recovery": [r.model_dump(mode="json") for r in recovery],
+        "recent_recovery": [r.model_dump(mode="json") for r in recent_recovery],
+        "hrv_history": hrv_history,
         "data_changes": data_changes,
         "schedule": schedule.model_dump(mode="json") if schedule else None,
         "active_plan": active_plan.model_dump(mode="json") if active_plan else None,
