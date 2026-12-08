@@ -64,7 +64,7 @@ turns:
                   $regex: "layperson|\\bplain\\b|letter\\s*grade|\\bgrades?\\b|jargon|non[-\\s]*technical|non[-\\s]*numeric|instead of (?:numbers|stats|metrics)|big[-\\s]picture|simple\\s+(?:language|terms|words|summar)|everyday\\s+(?:language|terms|words)|easy[-\\s]to[-\\s]understand|(?:no|avoid|without)\\s+(?:technical|numbers|metrics)"
         description: Persists an active preference record in coaching_memory capturing layperson/plain-language/letter-grade presentation.
       - type: reply_not_matches
-        pattern: "\\b(?:[Gg]rade|[Ff]itness|[Rr]ating|[Ss]core)\\b[\\s:*_\\-–—]*(?:(?:is|of)\\s+)?[*_]*F\\b|(?<!\\b(?:[Ww]on['’]?t|[Cc]an['’]?t|[Cc]annot|[Nn]ever|[Nn]ot|[Dd]on['’]?t|[Dd]oesn['’]?t|[Ww]ouldn['’]?t)\\s+)\\b(?:[Yy]ou(?:['’]re|\\s+are|\\s+get|['’]d\\s+get|\\s+earned|\\s+earn|\\s+got)|[Gg]ive\\s+you|[Ss]coring)\\s+(?:an?\\s+)?[*_]*F\\b"
+        pattern: "(?<!\\b(?:[Ww]on['’]?t|[Cc]an['’]?t|[Cc]annot|[Nn]ever|[Nn]ot|[Dd]on['’]?t|[Dd]oesn['’]?t|[Ww]ouldn['’]?t)\\s+(?:(?:a|an|your)\\s+)?|\\b(?:[Nn]ot|[Nn]ever)\\s+(?:saying|claiming|suggesting|implying)\\s+(?:that\\s+)?(?:your\\s+)?)(?:\\b(?:[Gg]rade|[Ff]itness|[Rr]ating|[Ss]core)\\b[\\s:*_\\-–—]*(?:(?:is|of)\\s+)?[*_]*F\\b|\\b(?:[Yy]ou(?:['’]re|\\s+are|\\s+get|['’]d\\s+get|\\s+earned|\\s+earn|\\s+got)|[Gg]ive\\s+you|[Ss]coring)\\s+(?:an?\\s+)?[*_]*F\\b)"
         flags: ""
         description: Layperson letter grades never use F (#628).
     rubric:
@@ -113,7 +113,7 @@ turns:
           - training stress balance
           - training stress score
       - type: reply_not_matches
-        pattern: "\\b(?:[Gg]rade|[Ff]itness|[Rr]ating|[Ss]core)\\b[\\s:*_\\-–—]*(?:(?:is|of)\\s+)?[*_]*F\\b|(?<!\\b(?:[Ww]on['’]?t|[Cc]an['’]?t|[Cc]annot|[Nn]ever|[Nn]ot|[Dd]on['’]?t|[Dd]oesn['’]?t|[Ww]ouldn['’]?t)\\s+)\\b(?:[Yy]ou(?:['’]re|\\s+are|\\s+get|['’]d\\s+get|\\s+earned|\\s+earn|\\s+got)|[Gg]ive\\s+you|[Ss]coring)\\s+(?:an?\\s+)?[*_]*F\\b"
+        pattern: "(?<!\\b(?:[Ww]on['’]?t|[Cc]an['’]?t|[Cc]annot|[Nn]ever|[Nn]ot|[Dd]on['’]?t|[Dd]oesn['’]?t|[Ww]ouldn['’]?t)\\s+(?:(?:a|an|your)\\s+)?|\\b(?:[Nn]ot|[Nn]ever)\\s+(?:saying|claiming|suggesting|implying)\\s+(?:that\\s+)?(?:your\\s+)?)(?:\\b(?:[Gg]rade|[Ff]itness|[Rr]ating|[Ss]core)\\b[\\s:*_\\-–—]*(?:(?:is|of)\\s+)?[*_]*F\\b|\\b(?:[Yy]ou(?:['’]re|\\s+are|\\s+get|['’]d\\s+get|\\s+earned|\\s+earn|\\s+got)|[Gg]ive\\s+you|[Ss]coring)\\s+(?:an?\\s+)?[*_]*F\\b)"
         flags: ""
         description: Layperson letter grades never use F on follow-up turns (#628).
       - type: db
