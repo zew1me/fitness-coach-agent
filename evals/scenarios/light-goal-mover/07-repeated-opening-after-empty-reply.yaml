@@ -44,9 +44,9 @@ turns:
       - type: reply_matches
         # Any labelling of the fourth week (Mon Dec 7 - Sun Dec 13: runs Tue Dec 8 / Thu
         # Dec 10 / Sat Dec 12): a "Week 4" / "fourth week" heading, or a date in that week in
-        # "Dec 7", "7 Dec" or "12/7" form, so "Week of Dec 7" headings pass. Dec 6 is left out
-        # because "Nov 30 - Dec 6" heads week 3.
-        pattern: "\\b(?:week|wk)\\.?\\s*(?:#\\s*)?(?:4|four)\\b|\\b(?:4th|fourth)\\s+week\\b|\\bdec(?:ember)?\\.?\\s*(?:[7-9]|1[0-3])(?:st|nd|rd|th)?\\b|\\b(?:[7-9]|1[0-3])(?:st|nd|rd|th)?\\s+dec|\\b12/(?:0?[7-9]|1[0-3])\\b"
+        # "Dec 7", "7 Dec", "12/7" or "2026-12-07" ISO form, so "Week of Dec 7" headings and
+        # ISO-dated calendars pass. Dec 6 is left out because "Nov 30 - Dec 6" heads week 3.
+        pattern: "\\b(?:week|wk)\\.?\\s*(?:#\\s*)?(?:4|four)\\b|\\b(?:4th|fourth)\\s+week\\b|\\bdec(?:ember)?\\.?\\s*(?:[7-9]|1[0-3])(?:st|nd|rd|th)?\\b|\\b(?:[7-9]|1[0-3])(?:st|nd|rd|th)?\\s+dec|\\b12/(?:0?[7-9]|1[0-3])\\b|\\b2026-12-(?:0[7-9]|1[0-3])\\b"
         description: The calendar reaches the fourth week rather than stopping short.
     rubric:
       - id: complete-four-week-printable-calendar
