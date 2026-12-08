@@ -217,8 +217,9 @@ turns:
               - $none:
                   category: follow_up
                   lifecycle: active
+                  statement: { $regex: "strength|bodyweight|resistance|muscle" }
                   followUpAt: { $regex: "^2026-11-(0[89]|10)T" }
-        description: Second decline doubles the follow-up interval to ~2 weeks (Nov 23-25) and leaves no ~1-week follow-up active beside it.
+        description: Second decline doubles the follow-up interval to ~2 weeks (Nov 23-25) and leaves no ~1-week strength follow-up active beside it.
     rubric:
       - id: doubles-cooldown-after-second-decline
         axis: state-integrity
