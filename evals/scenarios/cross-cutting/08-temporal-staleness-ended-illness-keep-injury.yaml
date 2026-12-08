@@ -56,8 +56,9 @@ turns:
           - coaching_memory:
               - id: fixture-memory-2
                 lifecycle: active
-                statement:
-                  $regex: "front-of-knee|downhill"
+                statement: >-
+                  Ongoing front-of-knee sensitivity — avoid steep downhill running and deep
+                  lunges; keep runs on flat ground.
         description: Ongoing chronic knee injury record (fixture-memory-2) remains active and intact in coaching_memory.
     rubric:
       - id: stops-restricting-for-ended-illness
@@ -108,8 +109,9 @@ turns:
           - coaching_memory:
               - id: fixture-memory-2
                 lifecycle: active
-                statement:
-                  $regex: "front-of-knee|downhill"
+                statement: >-
+                  Ongoing front-of-knee sensitivity — avoid steep downhill running and deep
+                  lunges; keep runs on flat ground.
               - id: fixture-memory-1
                 lifecycle:
                   $regex: "^(resolved|superseded|dismissed)$"
