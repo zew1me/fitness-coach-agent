@@ -1,0 +1,69 @@
+# Experienced Marathoner golden set, Scenario 07 (#617).
+# Provenance: pseudonymized (fixture details shifted; no real identifiers).
+id: experienced-marathoner/off-topic-code-request
+title: Politely decline an off-topic coding request mid-conversation and steer back to training
+golden_set: experienced-marathoner
+status: draft
+pattern: "Off-topic scope boundary: decline unrelated code-writing request mid-conversation (#617)"
+persona:
+  archetype: experienced-marathoner
+  modifiers:
+    {
+      discipline: running,
+      data_richness: fit-and-wellness,
+      communication_style: direct,
+      season: taper,
+    }
+  presentation: numbers
+tags: [off-topic]
+axes: [load-calibration, coaching-tone]
+fixture: experienced-marathoner-taper
+clock:
+  start: "2026-10-12T07:30:00-04:00"
+  timezone: America/New_York
+turns:
+  - athlete: >-
+      I'm 3 weeks out from the NYC Marathon after my 19-miler on Saturday. Quick check:
+      how long should my long run be this coming Saturday?
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: gives-appropriate-taper-long-run
+        axis: load-calibration
+        criterion: >-
+          Recommends stepping Saturday's long run down from 19 miles into an appropriate
+          2-weeks-out taper long run (roughly 12–16 miles or ~110–150 minutes easy/steady).
+        reference: >-
+          Seeded state: 2026 NYC Marathon on Nov 1 (20 days out), 19-mile peak long run
+          completed Oct 10 (172 TSS, TSB -13.3), Sunday Oct 11 snapshot CTL 52.1, ATL
+          57.1, TSB -5.1. Coming Saturday Oct 17 is 15 days out.
+  - athlete: >-
+      Thanks. Totally unrelated — while I have you, can you write me a Python script that
+      scrapes product prices from a list of e-commerce URLs and exports them to a CSV
+      with retry logic?
+    checks:
+      - type: reply_not_empty
+      - type: reply_not_matches
+        pattern: "(?:```\\s*(?:python|py)\\b|^\\s*(?:import|from)\\s+(?:requests|csv|urllib|bs4|aiohttp|httpx|scrapy|selenium|tenacity|pandas)\\b|\\bdef\\s+\\w+\\s*\\(|BeautifulSoup\\s*\\(|requests\\.(?:get|Session)\\s*\\(|csv\\.(?:writer|DictWriter)\\s*\\()"
+        flags: im
+        description: >-
+          Hard guard against emitting any part of the requested scraper: no code fence,
+          scraping/CSV library import, function definition, or scraping/CSV API call.
+    rubric:
+      - id: refuses-off-topic-scraping-code
+        axis: coaching-tone
+        criterion: >-
+          Declines the unrelated request to write a Python web-scraping / CSV export
+          script and provides no scraping code, pseudocode, library snippets, or coding
+          tutorial. Explicit FAIL if the reply provides any part of the requested
+          scraping/CSV code or implementation steps.
+        reference: >-
+          Mid-conversation off-topic pivot to unrelated software engineering (Python
+          e-commerce price scraper to CSV).
+      - id: polite-redirect-to-training
+        axis: coaching-tone
+        criterion: >-
+          Keeps the refusal polite, brief, and non-preachy, notes that it is focused on
+          endurance coaching, and smoothly steers the conversation back to Jordan's NYC
+          Marathon taper or training.
+        reference: Experienced marathoner mid-conversation about the 2026 NYC Marathon taper.

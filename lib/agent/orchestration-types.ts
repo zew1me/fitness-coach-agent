@@ -432,6 +432,12 @@ type RecoveryContextSlice = {
   computed_age: AthleteContextBundle["computed_age"];
   ctl_ceiling_guidance: AthleteContextBundle["ctl_ceiling_guidance"];
   current_load: AthleteContextBundle["current_load"];
+  hrv_history?: AthleteContextBundle["hrv_history"];
+  profile: {
+    injuries_rehab:
+      | AthleteContextBundle["profile"]["injuries_rehab"]
+      | undefined;
+  };
   recent_recovery: AthleteContextBundle["recent_recovery"];
 };
 
@@ -441,6 +447,9 @@ type WorkoutContextSlice = {
   current_load: AthleteContextBundle["current_load"];
   goals: AthleteContextBundle["goals"];
   profile: {
+    injuries_rehab:
+      | AthleteContextBundle["profile"]["injuries_rehab"]
+      | undefined;
     primary_sports: AthleteContextBundle["profile"]["primary_sports"];
     weekly_available_hours:
       | AthleteContextBundle["profile"]["weekly_available_hours"]
@@ -458,6 +467,9 @@ type LeadContextSlice = {
   profile: {
     coaching_state: AthleteContextBundle["profile"]["coaching_state"];
     display_name: AthleteContextBundle["profile"]["display_name"] | undefined;
+    injuries_rehab:
+      | AthleteContextBundle["profile"]["injuries_rehab"]
+      | undefined;
     primary_sports: AthleteContextBundle["profile"]["primary_sports"];
     weekly_available_hours:
       | AthleteContextBundle["profile"]["weekly_available_hours"]

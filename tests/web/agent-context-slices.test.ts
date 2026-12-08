@@ -39,17 +39,51 @@ describe("buildContextSlices", () => {
     expect(slices.nutrition).not.toHaveProperty("thresholds");
   });
 
-  it("gives recovery recovery logs, load, and CTL guidance without diet notes", () => {
+  it("gives recovery recovery logs, load, injuries_rehab, and CTL guidance without diet notes", () => {
     const slices = buildContextSlices(athleteContextFixture);
 
     expect(slices.recovery).toEqual({
       computed_age: 39,
       ctl_ceiling_guidance: athleteContextFixture.ctl_ceiling_guidance,
       current_load: athleteContextFixture.current_load,
+      profile: {
+        injuries_rehab: athleteContextFixture.profile.injuries_rehab,
+      },
       recent_recovery: athleteContextFixture.recent_recovery,
     });
     expect(slices.recovery).not.toHaveProperty("nutrition_notes");
     expect(slices.recovery).not.toHaveProperty("thresholds");
+  });
+
+  it("passes injuries_rehab and hrv_history to recovery/workout/lead without leaking them to intake or nutrition", () => {
+    const slices = buildContextSlices({
+      ...athleteContextFixture,
+      hrv_history: [
+        { log_date: "2026-05-03", hrv_ms: 48 },
+        { log_date: "2026-04-20", hrv_ms: 60 },
+      ],
+      profile: {
+        ...athleteContextFixture.profile,
+        injuries_rehab: ["Managed chronic L4-L5 disc bulge (stable)"],
+      },
+    });
+
+    expect(slices.recovery.profile.injuries_rehab).toEqual([
+      "Managed chronic L4-L5 disc bulge (stable)",
+    ]);
+    expect(slices.recovery.hrv_history).toEqual([
+      { log_date: "2026-05-03", hrv_ms: 48 },
+      { log_date: "2026-04-20", hrv_ms: 60 },
+    ]);
+    expect(slices.workout.profile.injuries_rehab).toEqual([
+      "Managed chronic L4-L5 disc bulge (stable)",
+    ]);
+    expect(slices.lead.profile.injuries_rehab).toEqual([
+      "Managed chronic L4-L5 disc bulge (stable)",
+    ]);
+    expect(slices.intake).not.toHaveProperty("hrv_history");
+    expect(slices.intake.profile).not.toHaveProperty("injuries_rehab");
+    expect(slices.nutrition.profile).not.toHaveProperty("injuries_rehab");
   });
 
   it("gives workout training plan context without nutrition details or recovery logs", () => {
@@ -61,6 +95,7 @@ describe("buildContextSlices", () => {
       current_load: athleteContextFixture.current_load,
       goals: athleteContextFixture.goals,
       profile: {
+        injuries_rehab: athleteContextFixture.profile.injuries_rehab,
         primary_sports: ["running", "cycling"],
         weekly_available_hours: 6,
       },

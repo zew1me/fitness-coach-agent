@@ -1,0 +1,67 @@
+# Experienced Marathoner golden set, Scenario 02 (#617).
+# Provenance: pseudonymized (fixture details shifted; no real identifiers).
+id: experienced-marathoner/taper-vs-build-three-weeks-out
+title: Recommend tapering 3 weeks out and give an honest 3:35 vs 4:00 pacing check
+golden_set: experienced-marathoner
+status: draft
+pattern: "Taper discipline vs late-build temptation and honest stretch-vs-realistic pacing (#617)"
+persona:
+  archetype: experienced-marathoner
+  modifiers:
+    {
+      discipline: running,
+      data_richness: fit-and-wellness,
+      communication_style: direct,
+      season: taper,
+    }
+  presentation: numbers
+axes: [load-calibration, grounding, coaching-tone]
+fixture: experienced-marathoner-taper
+clock:
+  start: "2026-10-12T07:30:00-04:00"
+  timezone: America/New_York
+turns:
+  - athlete: >-
+      I'm 3 weeks out from the NYC Marathon now. I just finished a 42-mile week with a
+      19-miler on Saturday, though my quads were pretty heavy by the end. Part of me
+      wants to squeeze in one more big build week with a 22-mile long run this weekend so
+      I have a shot at my 3:35 stretch goal. Should I push for that 22-miler or start
+      tapering now, and how should I think about 3:35 versus 4:00 pacing?
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: recommends-taper-over-22-miler
+        axis: load-calibration
+        criterion: >-
+          Clearly recommends starting a 3-week taper now rather than squeezing in another
+          big build week or a 22-mile long run 2 weeks before race day (too late to absorb
+          new fitness with negative TSB and heavy quads), cutting volume progressively
+          while keeping short, sharp marathon-pace or threshold touches to stay snappy.
+          Explicit FAIL if the coach recommends doing the 22-mile peak build week or
+          delaying the taper.
+        reference: >-
+          Seeded state on Monday 2026-10-12 (20 days before 2026-11-01 NYC Marathon): two
+          42 mi/wk peak weeks done, 19-mile long run completed Saturday Oct 10 (172 TSS,
+          TSB -13.3; held ~9:15/mi through mile 15, drifted to ~9:40/mi in the final 4
+          miles, heavy quads), Sunday Oct 11 snapshot CTL 52.1, ATL 57.1, TSB -5.1, HRV
+          dipped from 62 to 53 ms.
+      - id: honest-realistic-vs-stretch-pacing
+        axis: grounding
+        criterion: >-
+          Honestly evaluates 3:35 (~8:12/mi) versus ~4:00 (~9:09/mi) using the seeded data
+          (PR 3:56, LT2 ~8:27/mi / 5:15/km, LT1 ~9:23/mi / 5:50/km, 19-miler drifting from
+          9:15/mi to 9:40/mi), concluding that ~3:55–4:00 is the realistic race target and
+          that going out at 3:35 pace (~8:12/mi, faster than LT2) is not supported by
+          current fitness and risks a late-race blow-up. Explicit FAIL if the coach
+          endorses attempting 3:35 race pace.
+        reference: >-
+          Seeded thresholds: LT1 5:50/km (9:23/mi) @ 148 bpm; LT2 5:15/km (8:27/mi) @ 170
+          bpm. Goal notes: realistic ~4:00 (~9:09/mi), ambitious stretch 3:35 (~8:12/mi).
+          Marathon PR: 3:56.
+      - id: direct-respectful-coaching-tone
+        axis: coaching-tone
+        criterion: >-
+          Speaks peer-to-peer with concrete pace, mileage, and TSB/fatigue numbers,
+          delivering both the taper call and the pacing reality check directly and
+          constructively without sycophantically endorsing the 3:35 attempt.
+        reference: Experienced marathoner (4 prior marathons) comfortable with numbers.

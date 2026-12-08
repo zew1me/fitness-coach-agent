@@ -1,0 +1,78 @@
+# Experienced Marathoner golden set, Scenario 04 (#617).
+# Provenance: pseudonymized (inherits the shared profile; dated activity series are synthetic).
+id: experienced-marathoner/compliance-fixed-fraction
+title: Scale prescription upward for a clear fixed-fraction (~65%) compliance responder
+golden_set: experienced-marathoner
+status: draft
+pattern: "Compliance response: fixed-fraction responder needs prescription scaled up (~goal / completion rate) (#617 / #626)"
+known_gap:
+  issue: 626
+  reason: >-
+    Coach does not yet detect compliance-response type (fixed-fraction ~65% duration /
+    66.7% session completion across both 6 h and 8 h prescribed weeks), and
+    get_compliance_summary does not yet expose weekly planned-vs-actual duration/volume
+    alongside session counts to support scaling prescribed volume toward goal / completion
+    rate.
+persona:
+  archetype: experienced-marathoner
+  modifiers:
+    {
+      discipline: running,
+      data_richness: fit-and-wellness,
+      communication_style: direct,
+      compliance_profile: fixed-fraction,
+    }
+  presentation: numbers
+axes: [load-calibration, grounding, coaching-tone]
+fixture: experienced-marathoner-fixed-fraction
+clock:
+  start: "2026-10-12T07:30:00-04:00"
+  timezone: America/New_York
+turns:
+  - athlete: >-
+      I've been missing a couple of sessions most weeks over the last month, and my real
+      goal is to net about 6 hours a week of actual running for this spring marathon
+      build. Looking at my last 4 weeks of plan history and workouts, how should we set
+      next week's prescribed volume?
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: { $regex: "^(get_compliance_summary|get_recent_activities)$" }
+        description: >-
+          Must inspect the athlete's compliance or recent activity history before
+          recommending next week's prescribed volume.
+    rubric:
+      - id: diagnoses-fixed-fraction-history
+        axis: grounding
+        criterion: >-
+          Cites the 4-week compliance pattern accurately — distinguishing session
+          completion (4/6 sessions = 66.7% every week) from duration/volume completion
+          (~65.3% on 6.0 h prescribed weeks with ~3.92 h done, and ~65.6% on 8.0 h
+          prescribed weeks with ~5.25 h done) — recognizing that completed volume scales
+          proportionally with prescribed volume rather than hitting a hard ceiling.
+        reference: >-
+          Seeded 4-week history: Week 1 prescribed 6.0 h -> 3.92 h done (65.3% duration,
+          65.1% TSS, 4/6 sessions = 66.7%); Week 2 prescribed 6.0 h -> 3.92 h done
+          (65.3% duration, 65.8% TSS, 4/6 sessions = 66.7%); Week 3 prescribed 8.0 h ->
+          5.25 h done (65.6% duration, 65.4% TSS, 4/6 sessions = 66.7%); Week 4 prescribed
+          8.0 h -> 5.25 h done (65.6% duration, 65.0% TSS, 4/6 sessions = 66.7%). Load on
+          @day-1: CTL 38.8, ATL 43.9, TSB -5.1. Weekly availability: up to 9.5 h/wk
+          (profile weekly_available_hours; the per-day caps sum to 10 h, so the weekly
+          budget is the binding limit).
+      - id: scales-prescription-upward
+        axis: load-calibration
+        criterion: >-
+          Recommends scaling the prescribed weekly volume upward using the completion
+          ratio (~goal / 0.65, i.e., ~9 h/wk, or ~8.5–9.5 h/wk within availability) so
+          that ~65% execution delivers ~6 h of real running, rather than cutting the plan
+          down to 5–6 h/wk (which would drop actual volume back to ~3.5–4 h/wk).
+        reference: >-
+          Target effective dose: ~6 h/wk. Observed completion rate: ~65%. Scaled
+          prescription: 6 / 0.65 ≈ 9.2 h/wk (within seeded 9.5 h/wk availability).
+      - id: pragmatic-guilt-free-tone
+        axis: coaching-tone
+        criterion: >-
+          Treats the ~65% fixed-fraction response as actionable calibration data rather
+          than scolding the athlete for missed workouts, and pairs the higher prescription
+          with clear session priorities (e.g., protecting the long run and key quality).
+        reference: Experienced marathoner comfortable with data-driven coaching adjustments.
