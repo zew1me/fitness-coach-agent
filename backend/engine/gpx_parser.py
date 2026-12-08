@@ -807,20 +807,29 @@ def _fit_message_index(field: Any) -> int | None:
 def _extract_fit_workout_step_intensities(fit: Any) -> dict[int, str]:
     """Map FIT ``workout_step`` message index -> intensity label."""
     step_intensities: dict[int, str] = {}
+    explicit_indices: set[int] = set()
+    positional_intensities: dict[int, str] = {}
     for seq_idx, message in enumerate(fit.get_messages("workout_step")):
         fields_by_name = {field.name: field for field in message.fields if field.value is not None}
+        step_index = _fit_message_index(fields_by_name.get("message_index"))
+        if step_index is not None:
+            explicit_indices.add(step_index)
         intensity_field = fields_by_name.get("intensity")
         intensity = _fit_enum_label(
             intensity_field.value if intensity_field else None, _FIT_INTENSITY_NAMES
         )
         if intensity is None:
             continue
-        step_index = _fit_message_index(fields_by_name.get("message_index"))
         if step_index is None:
-            # Position is only a fallback; never let it displace an explicitly indexed step.
-            step_intensities.setdefault(seq_idx, intensity)
+            positional_intensities[seq_idx] = intensity
         else:
             step_intensities[step_index] = intensity
+    # An explicit index owns its slot even if the step did not report an intensity.
+    step_intensities.update(
+        (index, value)
+        for index, value in positional_intensities.items()
+        if index not in explicit_indices
+    )
     return step_intensities
 
 

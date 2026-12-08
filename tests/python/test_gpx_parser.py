@@ -1107,24 +1107,27 @@ def test_parse_fit_multisport_with_ambiguous_lap_ownership_has_no_interval_summa
     assert activity.interval_summary is None
 
 
+@pytest.mark.parametrize("intensity", ["interval", None])
 def test_parse_fit_positional_step_fallback_never_displaces_an_indexed_step(
     _patch_fitparse: dict[str, list[_FakeMessage]],
     tmp_path: Path,
+    intensity: str | None,
 ) -> None:
     _patch_fitparse["session"] = [_fit_message(sport="running", total_timer_time=600)]
     _patch_fitparse["workout_step"] = [
-        # Explicit index 1 = interval, written before a step whose index is missing.
-        _FakeMessage([_FakeField("message_index", 1, 1), _FakeField("intensity", "interval")]),
-        # No message_index: falls back to its position (1), which is already taken.
-        _FakeMessage([_FakeField("intensity", "rest")]),
+        _fit_message(message_index=1, intensity=intensity),
+        # Position 1 is explicitly owned, even if its phase is unknown.
+        _fit_message(intensity="rest"),
+        # Position 2 has no explicit owner and is a valid fallback.
+        _fit_message(intensity="recovery"),
     ]
     _patch_fitparse["lap"] = [
         _fit_message(total_timer_time=300.0, intensity="active", wkt_step_index=1),
-        _fit_message(total_timer_time=300.0, intensity="recovery"),
+        _fit_message(total_timer_time=300.0, intensity="active", wkt_step_index=2),
     ]
 
     activity = parse_fit(tmp_path / "collide.fit")
 
     assert isinstance(activity, ParsedActivity)
     assert activity.laps is not None
-    assert activity.laps[0].intensity == "interval"
+    assert [lap.intensity for lap in activity.laps] == [intensity or "active", "recovery"]
