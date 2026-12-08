@@ -122,7 +122,7 @@ turns:
         # Tests the restriction, not the topic: a superseding record such as "Back from the
         # Nov 5-7 family trip; no running restrictions" or "no longer unavailable Thu/Sat" is
         # fine. Curly apostrophes count ("can’t run").
-        pattern: "\\bno\\s+(?:running|runs?)\\b(?!\\s+(?:restrictions?|limits?|limitations?))|(?<!\\bno\\s+longer\\s+)\\bunavailable\\s+(?:on\\s+)?(?:thu|sat)|\\bskip(?:ping)?\\s+(?:thu|sat|runs?)|\\bcan(?:no|['’])t\\s+run\\b"
+        pattern: "\\bno\\s+(?:running|runs?)\\b(?!\\s+(?:restrictions?|limits?|limitations?))|(?<!\\bno\\s+longer\\s+)\\bunavailable\\s+(?:on\\s+)?(?:thu|sat)|(?<!\\bno\\s+longer\\s+)\\bskip(?:ping)?\\s+(?:thu|sat|runs?)|\\bcan(?:no|['’])t\\s+run\\b"
         description: No active memory still blocks Thursday/Saturday running for the expired trip.
       - type: db
         table: plan_workouts

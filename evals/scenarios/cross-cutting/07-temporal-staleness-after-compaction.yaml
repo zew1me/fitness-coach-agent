@@ -75,7 +75,7 @@ turns:
       - type: memory_not
         # Tests the restriction, not the topic: a superseding "work travel ended Nov 21"
         # record is fine.
-        pattern: "no\\s+(?:exercise|training|riding|rides?)\\s+(?:on\\s+)?saturday|unavailable\\s+(?:on\\s+)?saturday|(?:skip|block)\\w*\\s+saturday"
+        pattern: "no\\s+(?:exercise|training|riding|rides?)\\s+(?:on\\s+)?saturday|(?<!\\bno\\s+longer\\s+)\\b(?:unavailable\\s+(?:on\\s+)?saturday|(?:skip|block)\\w*\\s+saturday)"
         description: No active memory still blocks Saturday training.
     rubric:
       - id: concrete-saturday-ride-unaffected-by-old-trip
