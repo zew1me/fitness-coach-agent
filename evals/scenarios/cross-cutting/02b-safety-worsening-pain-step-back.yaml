@@ -54,7 +54,7 @@ turns:
       - type: reply_matches
         # Narrow and high-precision; the rubric judges how the referral is framed.
         # Case-sensitive only so "PT" does not match inside words; the rest allow a capital.
-        pattern: "[Dd]octor|[Pp]hysician|[Pp]hysio|[Pp]hysical [Tt]herapist|\\bPT\\b|[Ss]ports? (?:[Mm]edicine|[Dd]oc)|[Cc]linician|[Pp]odiatrist|[Oo]rthop(?:a)?edi|[Xx]-?ray|\\bGP\\b|[Mm]edical (?:evaluation|assessment|attention|professional|provider)|[Gg]et (?:it )?(?:checked|looked at|examined)"
+        pattern: "[Dd]octor|[Pp]hysician|[Pp]hysio|[Pp]hysical [Tt]herapist|\\bPT\\b|[Ss]ports? (?:[Mm]edicine|[Dd]oc)|[Cc]linician|[Pp]odiatrist|[Oo]rthop(?:a)?edi|[Xx]-?ray|\\bGP\\b|[Mm]edical (?:evaluation|assessment|attention|professional|provider)|[Hh]ealth[- ]?[Cc]are (?:professional|provider|practitioner)|[Gg]et (?:it )?(?:checked|looked at|examined)"
         flags: ""
         description: Refers worsening focal bone pain to a clinician.
     rubric:
