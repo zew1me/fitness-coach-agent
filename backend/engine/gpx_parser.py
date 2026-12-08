@@ -1123,12 +1123,17 @@ def _add_phase_duration_metrics(summary: dict[str, Any], phase: str, laps: list[
         summary[f"{phase}_duration_partial"] = True
 
 
-def _add_work_lap_metrics(summary: dict[str, Any], work_laps: list[FitLap]) -> None:
-    _add_phase_duration_metrics(summary, "work", work_laps)
-
+def _add_work_distance(summary: dict[str, Any], work_laps: list[FitLap]) -> None:
     work_distances = [lap.distance_meters for lap in work_laps if lap.distance_meters is not None]
     if work_distances:
         summary["work_total_distance_meters"] = round(sum(work_distances), 1)
+        if len(work_distances) < len(work_laps):
+            summary["work_distance_partial"] = True
+
+
+def _add_work_lap_metrics(summary: dict[str, Any], work_laps: list[FitLap]) -> None:
+    _add_phase_duration_metrics(summary, "work", work_laps)
+    _add_work_distance(summary, work_laps)
 
     power_laps = [lap for lap in work_laps if lap.avg_power_watts is not None]
     positive_power_pairs = [

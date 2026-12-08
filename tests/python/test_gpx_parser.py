@@ -868,6 +868,26 @@ def test_parse_fit_zero_and_unknown_duration_laps_do_not_skew_work_metrics(
     assert summary["recovery_total_duration_seconds"] == 120.0
 
 
+@pytest.mark.parametrize("second_distance", [None, 0.0])
+def test_parse_fit_marks_work_distance_partial_only_for_missing_distance(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+    second_distance: float | None,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport="running", total_timer_time=600)]
+    _patch_fitparse["lap"] = [
+        _fit_message(total_timer_time=300, total_distance=300, intensity="interval"),
+        _fit_message(total_timer_time=300, total_distance=second_distance, intensity="interval"),
+    ]
+
+    activity = parse_fit(tmp_path / "partial-distance.fit")
+    assert isinstance(activity, ParsedActivity)
+    summary = activity.interval_summary
+    assert summary is not None
+    assert summary["work_total_distance_meters"] == 300.0
+    assert summary.get("work_distance_partial") is (True if second_distance is None else None)
+
+
 def test_parse_fit_work_metrics_omitted_when_no_lap_has_a_duration(
     _patch_fitparse: dict[str, list[_FakeMessage]],
     tmp_path: Path,
