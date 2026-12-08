@@ -402,6 +402,17 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("Red (>5/10");
     expect(prompt).toContain("altering movement/gait");
     expect(prompt).toContain("clinician/PT if persisting >~2 weeks");
+    // Regression: a mild calf-cramp report drew a chest-pain/DVT disclaimer.
+    expect(prompt).toContain(
+      "the Red-flag tier below applies ONLY when the athlete reports one of the listed signs",
+    );
+    expect(prompt).toContain(
+      "never append generic emergency or red-flag disclaimers",
+    );
+    expect(prompt).toContain("do not append a safety paragraph");
+    // Acute emergencies stay urgent: carved out of the no-boilerplate rule.
+    expect(prompt).toContain("sudden severe breathing difficulty");
+    expect(prompt).toContain("never covered by the no-boilerplate rule below");
     expect(prompt).toContain("Red flags (chest pain");
     expect(prompt).toContain("fainting/near-syncope");
     expect(prompt).toContain("saddle anesthesia");
