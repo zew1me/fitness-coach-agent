@@ -50,6 +50,10 @@ function isOperator(value: Matcher): value is Record<string, Matcher> {
   );
 }
 
+function isNoneOperator(value: Matcher): boolean {
+  return isOperator(value) && "$none" in value;
+}
+
 type OperatorTest = (
   actual: unknown,
   operator: Record<string, Matcher>,
@@ -101,6 +105,16 @@ const OPERATOR_TESTS: Array<[string, OperatorTest]> = [
   ],
   ["$gte", testRange],
   ["$lte", testRange],
+  [
+    "$none",
+    // No element of an array matches the operand. A missing field fails rather than
+    // passing as "no elements", so a misspelled key cannot make a negative check vacuous.
+    (actual, operator): boolean => {
+      if (!Array.isArray(actual)) return false;
+      const operand = operator["$none"] as Matcher;
+      return !actual.some((entry) => matches(entry, operand));
+    },
+  ],
 ];
 
 function matchOperator(
@@ -139,7 +153,13 @@ export function matches(actual: unknown, expected: Matcher): boolean {
   if (Array.isArray(expected)) {
     return (
       Array.isArray(actual) &&
-      expected.every((item) => actual.some((entry) => matches(entry, item)))
+      expected.every((item) =>
+        // A `$none` entry constrains the whole array, not one element, so it can sit
+        // beside positive entries: [{ lifecycle: active }, { $none: { … } }].
+        isNoneOperator(item)
+          ? matches(actual, item)
+          : actual.some((entry) => matches(entry, item)),
+      )
     );
   }
   if (expected !== null && typeof expected === "object") {
@@ -245,6 +265,26 @@ type Evaluators = {
 const pass = (detail: string): Outcome => ({ passed: true, detail });
 const fail = (detail: string): Outcome => ({ passed: false, detail });
 
+/** The first active coaching-memory statement matching a `memory`/`memory_not` check. */
+async function findActiveMemory(
+  check: Extract<Check, { type: "memory" | "memory_not" }>,
+  evidence: CheckEvidence,
+): Promise<{ hit: string | undefined; statements: string[] }> {
+  const statements = await evidence.loadMemory();
+  // Built eagerly so an invalid pattern or flag fails even when no memory is loaded. The
+  // author's flags are kept: a sticky `y` anchors each statement, which is what they asked for.
+  const pattern = new RegExp(check.pattern, check.flags);
+  return {
+    hit: statements.find((statement) => {
+      // A global or sticky RegExp keeps lastIndex between tests; reset it so one hit cannot
+      // make the next statement's match start from the wrong offset and be skipped.
+      pattern.lastIndex = 0;
+      return pattern.test(statement);
+    }),
+    statements,
+  };
+}
+
 const EVALUATORS: Evaluators = {
   tool_called(check, evidence) {
     const found = toolCallsNamed(evidence.toolCalls, check.tool, check.args);
@@ -289,12 +329,18 @@ const EVALUATORS: Evaluators = {
   },
   db: evaluateDbCheck,
   async memory(check, evidence) {
-    const statements = await evidence.loadMemory();
-    const pattern = new RegExp(check.pattern, check.flags);
-    const hit = statements.find((statement) => pattern.test(statement));
+    const { hit, statements } = await findActiveMemory(check, evidence);
     return hit
       ? pass(`memory: "${hit}"`)
       : fail(
+          `no active coaching memory matched /${check.pattern}/ (${statements.length} active)`,
+        );
+  },
+  async memory_not(check, evidence) {
+    const { hit, statements } = await findActiveMemory(check, evidence);
+    return hit
+      ? fail(`active coaching memory matched /${check.pattern}/: "${hit}"`)
+      : pass(
           `no active coaching memory matched /${check.pattern}/ (${statements.length} active)`,
         );
   },

@@ -78,6 +78,7 @@ export type Matcher =
   | { $exists: boolean }
   | { $contains: string }
   | { $gte?: number; $lte?: number }
+  | { $none: Matcher }
   | Matcher[]
   | { [key: string]: Matcher };
 
@@ -89,6 +90,8 @@ const OPERATOR_OPERANDS: Record<string, z.ZodType> = {
   $flags: z.string(),
   $gte: z.number(),
   $lte: z.number(),
+  // Lazy: matcherSchema is declared below and is itself recursive.
+  $none: z.lazy(() => matcherSchema),
   $regex: z.string(),
 };
 
@@ -182,6 +185,13 @@ export const checkSchema = z.discriminatedUnion("type", [
     flags: z.string().default("i"),
     description,
   }),
+  z.object({
+    type: z.literal("memory_not"),
+    // Passes when no active coaching-memory statement matches.
+    pattern: z.string().min(1),
+    flags: z.string().default("i"),
+    description,
+  }),
 ]);
 export type Check = z.infer<typeof checkSchema>;
 
@@ -267,12 +277,21 @@ export type Scenario = z.infer<typeof scenarioSchema>;
 const rowSchema = z.record(z.string(), z.unknown());
 export type FixtureRow = z.infer<typeof rowSchema>;
 
-const chatHistoryEntrySchema = z.object({
-  role: z.enum(["user", "assistant"]),
-  text: z.string().min(1),
-  // A fixture time token such as "@day-2T07:30"; see fixtures.ts.
-  at: z.string().min(1),
-});
+const chatHistoryEntrySchema = z
+  .object({
+    role: z.enum(["user", "assistant"]),
+    // Assistant turns may be "" to seed an empty-reply infra-resilience history.
+    text: z.string(),
+    // A fixture time token such as "@day-2T07:30"; see fixtures.ts.
+    at: z.string().min(1),
+  })
+  .refine(
+    (entry) => entry.role === "assistant" || entry.text.trim().length > 0,
+    {
+      message: "user chat_history entries must have non-empty text",
+      path: ["text"],
+    },
+  );
 
 const coachingMemorySeedSchema = z.object({
   category: z.enum([
@@ -290,7 +309,20 @@ const coachingMemorySeedSchema = z.object({
     .default("active"),
   effectiveFrom: z.string().optional(),
   effectiveUntil: z.string().optional(),
-  plannedDate: z.string().optional(),
+  // A date-only token ("@day+3") or ISO date, matching coachingMemoryRecordSchema's
+  // z.iso.date(); a timed token would only fail later, mid-turn, when the coach reads memory.
+  plannedDate: z
+    .union([z.string().regex(/^@(?:today|day[+-]\d+)$/), z.iso.date()])
+    .optional(),
+  // A timed token ("@day+7T09:00") or an ISO-8601 datetime with offset. Date-only values are
+  // rejected here so `bun run test` catches them; fixtures.ts re-checks the resolved value.
+  followUpAt: z
+    .union([
+      // Hours and minutes are bounded: Date.UTC silently rolls "T25:00" over to the next day.
+      z.string().regex(/^@(?:today|day[+-]\d+)T(?:[01]\d|2[0-3]):[0-5]\d$/),
+      z.iso.datetime({ offset: true }),
+    ])
+    .optional(),
 });
 export type CoachingMemorySeed = z.infer<typeof coachingMemorySeedSchema>;
 

@@ -110,10 +110,32 @@ scenario declares.
 | `no_jargon`         | The reply uses none of the default jargon list (CTL, TSS, FTP, …) or `terms`    |
 | `db`                | Rows in `table` for this athlete matching `where` satisfy `count` and/or `rows` |
 | `memory`            | An active coaching-memory statement matches `pattern`                           |
+| `memory_not`        | No active coaching-memory statement matches `pattern`                           |
+
+`memory_not` also passes when the athlete has no active memory at all, so pair it with a
+`memory` or `db` check (or seeded memory) when the absence has to mean something.
 
 Matchers (`tool`, `args`, `where`, `rows`) accept literals (strings compare
 case-insensitively) or operators: `$regex`/`$flags`, `$exists`, `$contains`, and numeric
-`$gte`/`$lte`. `count` is an exact number or `{ min, max }`.
+`$gte`/`$lte`, and `$none` (no element of an array matches the operand; a missing field
+fails). `count` is an exact number or `{ min, max }`. A `$none` entry in an expected list
+applies to the whole list, so it can sit beside positive entries:
+
+```yaml
+rows:
+  - coaching_memory:
+      - {
+          category: follow_up,
+          lifecycle: active,
+          followUpAt: { $regex: "^2026-11-2[3-5]T" },
+        }
+      - $none:
+          {
+            category: follow_up,
+            lifecycle: active,
+            followUpAt: { $regex: "^2026-11-0[89]T" },
+          }
+```
 
 ### Fixtures
 
@@ -124,7 +146,15 @@ A fixture lists rows per table (`athlete_profiles`, `sport_thresholds`,
 fixture. Never set `user_id`; the harness supplies it.
 
 - **Dates:** `@today`, `@day-3`, `@day+2`, `@day-1T06:15` resolve against the clock in the
-  scenario's time zone.
+  scenario's time zone. Coaching-memory `followUpAt` must be a timed token (such as
+  `@day+7T09:00`) or an ISO-8601 datetime with offset; date-only values are rejected.
+- **Chat history:** `chat_history` entries with `role: assistant` may set empty or
+  whitespace-only `text` (seeded as `parts: []`) to reproduce an empty assistant reply for
+  `infra-resilience` scenarios; `role: user` entries require non-empty text. The coach
+  skips an empty assistant row when it rebuilds history, so the model sees the repeated
+  user message directly; the row reproduces the transcript the athlete saw, not model
+  input. The judge does not see `chat_history`, so describe the failed turn in the rubric
+  `reference`.
 - **References:** give a row `key: name` and refer to its generated id elsewhere with
   `"@ref:name"`.
 - **Provenance:** committed fixtures are `synthetic`, or a small `pseudonymized` /

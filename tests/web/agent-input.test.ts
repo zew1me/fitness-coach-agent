@@ -243,4 +243,20 @@ describe("toAgentInputItems", () => {
       },
     ]);
   });
+
+  it("drops an empty assistant reply so a resent user message follows directly", () => {
+    // The eval harness seeds `parts: []` assistant rows for infra-resilience scenarios
+    // (docs/evals.md); those scenarios rely on the model never seeing the empty turn.
+    const opening = { type: "text" as const, text: "Plan my week" };
+    const messages = [
+      { id: "user-1", role: "user", parts: [opening] },
+      { id: "assistant-empty", role: "assistant", parts: [] },
+      { id: "user-2", role: "user", parts: [opening] },
+    ] as UIMessage[];
+    const items = toAgentInputItems(messages);
+    expect(items).toHaveLength(2);
+    expect(
+      items.map((item) => ("role" in item ? item.role : item.type)),
+    ).toEqual(["user", "user"]);
+  });
 });

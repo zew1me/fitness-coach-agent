@@ -149,6 +149,9 @@ describe("eval fixtures", () => {
     expect(resolveTimeToken("@todayT07:41", clock)).toBe(
       "2026-11-20T15:41:00.000Z",
     );
+    // Out-of-range times are not tokens: Date.UTC would otherwise roll "T25:00" into the next day.
+    expect(resolveTimeToken("@day-1T25:00", clock)).toBeNull();
+    expect(resolveTimeToken("@day-1T09:60", clock)).toBeNull();
     expect(resolveTimeToken("today", clock)).toBeNull();
     expect(resolveTimeToken("@day-x", clock)).toBeNull();
   });
@@ -264,6 +267,188 @@ describe("eval fixtures", () => {
         tables: [{ table: "oauth_grants", rows: [{}] }],
       }).success,
     ).toBe(false);
+  });
+
+  it("allows empty assistant chat_history entries but rejects empty user turns", () => {
+    expect(
+      fixtureSchema.safeParse({
+        description: "empty assistant reply",
+        provenance: "synthetic",
+        chat_history: [
+          { role: "user", text: "Hello", at: "@day-1T08:00" },
+          { role: "assistant", text: "", at: "@day-1T08:01" },
+        ],
+      }).success,
+    ).toBe(true);
+
+    for (const text of ["", "   "]) {
+      const parsed = fixtureSchema.safeParse({
+        description: "empty user turn",
+        provenance: "synthetic",
+        chat_history: [{ role: "user", text, at: "@day-1T08:00" }],
+      });
+      expect(parsed.success).toBe(false);
+    }
+  });
+
+  it("seeds empty assistant replies with parts: [] and resolves/validates followUpAt", async () => {
+    const createFakeDb = (): {
+      db: SupabaseClient;
+      inserts: Array<{ table: string; rows: unknown[] }>;
+    } => {
+      const inserts: Array<{ table: string; rows: unknown[] }> = [];
+      const db = {
+        from(table: string): {
+          insert: (rows: unknown[]) => {
+            select: () => Promise<{ data: Array<{ id: string }>; error: null }>;
+          };
+        } {
+          return {
+            insert(rows: unknown[]): {
+              select: () => Promise<{
+                data: Array<{ id: string }>;
+                error: null;
+              }>;
+            } {
+              inserts.push({ table, rows });
+              return {
+                select: () =>
+                  Promise.resolve({
+                    data: rows.map((_, idx) => ({ id: `${table}-id-${idx}` })),
+                    error: null,
+                  }),
+              };
+            },
+          };
+        },
+      } as unknown as SupabaseClient;
+      return { db, inserts };
+    };
+
+    const { db, inserts } = createFakeDb();
+    await seedAthlete(
+      db,
+      fixture({
+        chat_history: [
+          { role: "user", text: "Need a plan", at: "@day-1T08:00" },
+          { role: "assistant", text: "", at: "@day-1T08:01" },
+          { role: "assistant", text: "  ", at: "@day-1T08:01" },
+          { role: "assistant", text: "Here you go.", at: "@day-1T08:02" },
+        ],
+        coaching_memory: [
+          {
+            category: "follow_up",
+            statement: "Re-offer strength nudge after 1 week.",
+            confidence: 0.9,
+            lifecycle: "active",
+            followUpAt: "@day+7T09:00",
+          },
+          {
+            category: "follow_up",
+            statement: "Check in on knee stiffness.",
+            confidence: 0.9,
+            lifecycle: "active",
+            followUpAt: "2026-11-28T09:00:00-08:00",
+          },
+        ],
+      }),
+      { appBaseUrl: "http://eval.localhost", clock, userId: "athlete-1" },
+    );
+
+    const messages = inserts.find((entry) => entry.table === "chat_messages")
+      ?.rows as Array<{ role: string; parts: unknown[] }> | undefined;
+    expect(messages?.map((m) => ({ role: m.role, parts: m.parts }))).toEqual([
+      { role: "user", parts: [{ type: "text", text: "Need a plan" }] },
+      { role: "assistant", parts: [] },
+      { role: "assistant", parts: [] },
+      { role: "assistant", parts: [{ type: "text", text: "Here you go." }] },
+    ]);
+
+    const modelStates = inserts.find(
+      (entry) => entry.table === "chat_model_states",
+    )?.rows as Array<{ coaching_memory: Array<Record<string, unknown>> }>;
+    expect(modelStates[0]?.coaching_memory).toMatchObject([
+      {
+        statement: "Re-offer strength nudge after 1 week.",
+        followUpAt: "2026-11-27T17:00:00.000Z",
+      },
+      {
+        statement: "Check in on knee stiffness.",
+        followUpAt: "2026-11-28T17:00:00.000Z",
+      },
+    ]);
+
+    for (const badFollowUpAt of [
+      "@day+7",
+      "2026-11-27",
+      "next-week",
+      "@day+7T25:00",
+      "@day+7T09:60",
+    ]) {
+      expect(
+        fixtureSchema.safeParse({
+          description: "bad followUpAt",
+          provenance: "synthetic",
+          coaching_memory: [
+            {
+              category: "follow_up",
+              statement: "Invalid followUpAt",
+              followUpAt: badFollowUpAt,
+            },
+          ],
+        }).success,
+      ).toBe(false);
+
+      // Seeding re-checks the resolved value, as a backstop for fixtures built in code.
+      const unchecked = fixture({
+        coaching_memory: [
+          {
+            category: "follow_up",
+            statement: "Invalid followUpAt",
+            confidence: 0.9,
+            lifecycle: "active",
+          },
+        ],
+      });
+      unchecked.coaching_memory[0]!.followUpAt = badFollowUpAt;
+      const { db: badDb } = createFakeDb();
+      await expect(
+        seedAthlete(badDb, unchecked, {
+          appBaseUrl: "http://eval.localhost",
+          clock,
+          userId: "athlete-1",
+        }),
+      ).rejects.toThrow(FixtureError);
+    }
+  });
+
+  it("accepts only date-only plannedDate seeds", () => {
+    const parses = (plannedDate: string): boolean =>
+      fixtureSchema.safeParse({
+        description: "plannedDate",
+        provenance: "synthetic",
+        coaching_memory: [
+          { category: "commitment", statement: "Race", plannedDate },
+        ],
+      }).success;
+    expect(parses("@day+3")).toBe(true);
+    expect(parses("2026-11-30")).toBe(true);
+    expect(parses("@day+3T09:00")).toBe(false);
+    expect(parses("2026-11-30T09:00:00Z")).toBe(false);
+  });
+
+  it("accepts followUpAt time tokens at the clock boundaries only", () => {
+    const parses = (followUpAt: string): boolean =>
+      fixtureSchema.safeParse({
+        description: "followUpAt bounds",
+        provenance: "synthetic",
+        coaching_memory: [
+          { category: "follow_up", statement: "Bounds", followUpAt },
+        ],
+      }).success;
+    expect(parses("@day+7T00:00")).toBe(true);
+    expect(parses("@day+7T23:59")).toBe(true);
+    expect(parses("@day+7T24:00")).toBe(false);
   });
 });
 
