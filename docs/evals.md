@@ -82,6 +82,7 @@ clock: { start: "2026-11-23T05:30:00-08:00", timezone: America/Los_Angeles }
 turns:
   - athlete: Is today an A or a B day?
     checks:
+      - type: reply_not_empty
       - type: tool_called
         tool: get_recent_activities
       - type: reply_matches
