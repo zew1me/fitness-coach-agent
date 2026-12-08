@@ -1197,8 +1197,9 @@ _FIT_STRUCTURE_NOTE = (
     f"Per-lap and per-set detail is included only for the first "
     f"{_MAX_ACTIVITIES_WITH_FIT_STRUCTURE} activities that carry it; activities marked "
     "fit_structure_omitted keep lap/set counts and the interval summary in "
-    "activity_summary.session. Filter get_recent_activities by sport to bring an older "
-    "session's detail into view."
+    "activity_summary.session. Filtering get_recent_activities by sport can help when newer "
+    "activities are from other sports, but neither sport nor limit can target a specific "
+    "older activity."
 )
 
 
