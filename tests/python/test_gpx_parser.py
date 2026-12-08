@@ -1084,6 +1084,39 @@ def test_parse_fit_multisport_interval_summary_stays_within_one_session(
     assert activity.interval_summary["work_avg_power_watts"] == 320
 
 
+def test_parse_fit_mixed_lap_indices_fall_back_to_session_timestamps(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    start = datetime(2026, 7, 20, 6, tzinfo=UTC)
+    _patch_fitparse["session"] = [
+        _fit_message(start_time=start, total_elapsed_time=900, first_lap_index=1, num_laps=3),
+        _fit_message(
+            start_time=start + timedelta(seconds=900),
+            total_elapsed_time=600,
+            first_lap_index=4,
+            num_laps=2,
+        ),
+    ]
+    # The first lap in session two has no index. Its position (3) collides with
+    # the last index of session one, even though the laps are in timestamp order.
+    _patch_fitparse["lap"] = [
+        _fit_message(
+            message_index=index,
+            start_time=start + timedelta(seconds=300 * position),
+            total_timer_time=300,
+            intensity=intensity,
+        )
+        for position, (index, intensity) in enumerate(
+            [(1, "warmup"), (2, "interval"), (3, "recovery"), (None, "active"), (5, "active")]
+        )
+    ]
+    activity = parse_fit(tmp_path / "mixed-indices.fit")
+    assert isinstance(activity, ParsedActivity)
+    assert activity.interval_summary is not None
+    assert activity.interval_summary["total_laps"] == 3
+
+
 def test_parse_fit_multisport_with_ambiguous_lap_ownership_has_no_interval_summary(
     _patch_fitparse: dict[str, list[_FakeMessage]],
     tmp_path: Path,

@@ -851,6 +851,7 @@ def _resolve_lap_intensity(
 class _ExtractedFitLap:
     lap: FitLap
     fit_lap_index: int
+    has_explicit_index: bool
     start_dt: datetime | None
 
 
@@ -892,6 +893,7 @@ def _extract_fit_lap(
     return _ExtractedFitLap(
         lap=lap,
         fit_lap_index=raw_lap_index if msg_index is None else msg_index,
+        has_explicit_index=msg_index is not None,
         start_dt=_as_naive_utc(raw_start) if isinstance(raw_start, datetime) else None,
     )
 
@@ -1235,6 +1237,10 @@ def _partition_laps_by_session_indices(
     extracted_laps: list[_ExtractedFitLap],
     sessions: list[_FitSessionWindow],
 ) -> list[list[FitLap]] | None:
+    # Positions need not share the explicit indices' origin. Mixing them can move a
+    # lap across a session boundary even when all lap messages are in time order.
+    if len({item.has_explicit_index for item in extracted_laps}) > 1:
+        return None
     windows: list[tuple[int, int, int]] = []
     for session_idx, session in enumerate(sessions):
         if session.first_lap_index is None or session.num_laps is None:
