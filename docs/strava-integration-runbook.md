@@ -137,11 +137,19 @@ reset; retry with the same continuation.
 
 ## Rotating secrets / responding to a leak
 
-Rotate `STRAVA_CLIENT_SECRET` and `STRAVA_TOKEN_ENCRYPTION_SECRET` in the
-environment. Rotating the encryption secret invalidates stored ciphertext, so
-affected athletes must reconnect. On a suspected token leak, disable the
-integration (`STRAVA_INTEGRATION_ENABLED=false`) to stop new connections/pulls,
-then disconnect affected athletes to force remote revocation.
+On a suspected token leak, first disable new connections and pulls
+(`STRAVA_INTEGRATION_ENABLED=false`). Keep the existing
+`STRAVA_TOKEN_ENCRYPTION_SECRET` until affected connections have been revoked.
+The authenticated `DELETE /api/strava/connection` endpoint still works while
+sync is disabled, as long as the application credentials and encryption key
+are configured.
+
+After remote revocation and local cleanup are confirmed, replace the
+application secret and encryption key as needed. If the old encryption key is
+already unavailable, the app cannot decrypt the stored tokens: have affected
+athletes revoke this app in their Strava settings and verify provider-side
+revocation before arranging local cleanup. Reconnecting or rotating the local
+key alone does not revoke access at Strava.
 
 ## Rollback
 
