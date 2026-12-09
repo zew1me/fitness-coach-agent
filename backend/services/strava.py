@@ -246,12 +246,11 @@ class StravaOAuthService:
     ) -> StravaConnectionStatus:
         self._require_enabled()
         state_context = self.validate_state(state)
-        token = await self._exchange_code(code)
-        # Strava reports the granted scope on the callback query, not the token
-        # body; fall back to the default only if the callback omitted it.
-        scopes = normalize_strava_scopes(scope or STRAVA_DEFAULT_SCOPE)
+        # Strava reports the granted scope on the callback query, not the token body.
+        scopes = normalize_strava_scopes(scope or "")
         if not has_required_activity_scope(scopes):
             raise StravaScopeError("Strava activity read scope was not granted.")
+        token = await self._exchange_code(code)
         cipher = self._cipher()
         connection = await run_in_threadpool(
             self._repository.replace_connection,

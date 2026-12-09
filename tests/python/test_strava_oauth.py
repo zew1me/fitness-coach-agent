@@ -252,26 +252,18 @@ async def test_exchange_stores_encrypted_access_and_refresh() -> None:
 
 
 @pytest.mark.asyncio
-async def test_exchange_rejects_missing_activity_scope() -> None:
+@pytest.mark.parametrize("scope", ["read", "", None])
+async def test_exchange_rejects_missing_activity_scope(scope: str | None) -> None:
     repo = InMemoryStravaRepository()
 
     def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "token_type": "Bearer",
-                "access_token": "strava-access",
-                "refresh_token": "strava-refresh",
-                "expires_at": int((datetime.now(UTC) + timedelta(hours=6)).timestamp()),
-                "athlete": {"id": 135168},
-            },
-        )
+        raise AssertionError("must not exchange a code without the required grant")
 
     service = _service(repo, transport=httpx.MockTransport(handler))
     state = service.create_state(user_id="coach-user-1")
 
     with pytest.raises(StravaScopeError):
-        await service.exchange_code_for_connection(code="c", scope="read", state=state)
+        await service.exchange_code_for_connection(code="c", scope=scope, state=state)
     assert repo.rows == []
 
 
