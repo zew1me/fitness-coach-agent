@@ -4056,6 +4056,7 @@ async def resolve_plan_workout(
     try:
         workout = await repo.get_plan_workout(user_id, payload.plan_workout_id)
         updated = await _apply_workout_resolution(user_id, workout, payload)
+        [visible_workout] = await _sanitize_plan_workouts_for_ai(user_id, [updated])
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RepositoryNotConfiguredError as exc:
@@ -4079,7 +4080,7 @@ async def resolve_plan_workout(
         payload.outcome,
         payload.source,
     )
-    return {"workout": updated.model_dump(mode="json")}
+    return {"workout": visible_workout.model_dump(mode="json")}
 
 
 class ConfirmThresholdRequest(BaseModel):

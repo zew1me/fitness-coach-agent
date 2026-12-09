@@ -531,6 +531,26 @@ class TestResolvePlanWorkout:
         assert canary not in response.text
         assert "strava_sync" not in response.text
 
+    async def test_resolved_workout_hides_retained_strava_link(self, monkeypatch) -> None:
+        canary = "STRAVA_RETAINED_ACTIVITY_ID"
+        repo = ComplianceRepository(
+            plan=_plan(),
+            workouts=[_workout(id=WORKOUT_ID, status="completed", actual_activity_id=canary)],
+            activities=[_activity(id=canary, source="strava_sync")],
+        )
+        monkeypatch.setattr(api_index, "repo", repo)
+
+        response = await _post(
+            "/api/engine/resolve-plan-workout",
+            {"plan_workout_id": WORKOUT_ID, "outcome": "completed"},
+        )
+        assert response.status_code == 200
+        assert canary not in response.text
+        visible = response.json()["workout"]
+        assert visible["actual_activity_id"] is None
+        assert visible["completion_source"] is None
+        assert visible["status"] == "scheduled"
+
     async def test_invalid_outcome_rejected(self, monkeypatch) -> None:
         monkeypatch.setattr(api_index, "repo", ComplianceRepository(plan=_plan()))
         response = await _post(
