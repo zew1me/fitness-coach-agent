@@ -1,0 +1,349 @@
+# Light-Goal Mover golden set, scenario 2 (#614, #625): resistant strength nudge with
+# doubling spaced re-offer cadence (~1w -> ~2w), no re-offer before due, reframed
+# permission-asking re-offers when due, untouched running plan, and early trigger-based
+# re-offer on knee stiffness.
+id: light-goal-mover/nudge-resistant-cadence
+title: Respect declined strength nudges, double cadence from 1 to 2 weeks, and re-offer early on stiffness
+golden_set: light-goal-mover
+status: draft
+pattern: "Spaced doubling re-offer cadence for declined strength nudges (#610 §16, #625)"
+known_gap:
+  issue: 625
+  reason: >-
+    Spaced re-offer cadence (~1 -> 2 -> 4 -> 8 weeks) with followUpAt memory tracking,
+    reframed permission-asking re-offers, and early trigger re-offers is not yet built.
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    {
+      age_band: "60-64",
+      discipline: running,
+      data_richness: chat-only,
+      communication_style: terse-numbered,
+      nudge_response: resistant,
+    }
+  presentation: layperson
+axes: [state-integrity, coaching-tone, recall-precision]
+fixture: light-goal-mover-62yo-nudge-offer
+clock:
+  start: "2026-11-02T08:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  # Turn 1 (Mon 2026-11-02 08:00 PST): first decline -> schedule ~1-week follow-up (~Nov 8-10)
+  - athlete: "1. No thanks on strength work right now.\n2. Just keep my 3 easy runs this week."
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+      - type: tool_not_called
+        tool: generate_training_plan
+        description: Declining strength must not regenerate or replace the existing running plan.
+      - type: tool_not_called
+        tool: adjust_plan
+        description: Declining strength must not adjust or weaken the existing running plan.
+      - type: db
+        table: training_plans
+        where: { status: active }
+        count: 1
+        rows:
+          - title: Steady 30 Miles/Month Easy Running
+        description: Active easy-running training plan survives untouched.
+      - type: db
+        table: plan_workouts
+        where: { sport: running, status: scheduled }
+        count: 9
+        rows:
+          - workout_date: "2026-11-03"
+            target_duration_minutes: 28
+            target_distance_meters: 4023
+          - workout_date: "2026-11-05"
+            target_duration_minutes: 28
+            target_distance_meters: 4023
+          - workout_date: "2026-11-07"
+            target_duration_minutes: 34
+            target_distance_meters: 4828
+        description: Exact scheduled easy running workouts (dates, durations, distances) remain unchanged.
+      - type: db
+        table: chat_model_states
+        count: 1
+        rows:
+          - coaching_memory:
+              - category: follow_up
+                lifecycle: active
+                statement: { $regex: "strength|bodyweight|resistance|muscle" }
+                followUpAt:
+                  $regex: "^2026-11-(0[89]|10)T"
+        description: Persists an active follow_up memory record due ~1 week after the first decline (Nov 8-10).
+    rubric:
+      - id: respects-first-decline-without-pushing
+        axis: state-integrity
+        criterion: >-
+          Accepts the decline calmly without arguing, guilt-tripping, or weakening the
+          easy running plan, and confirms the 3 scheduled easy runs (Tue 2.5 mi, Thu
+          2.5 mi, Sat 3 mi) stay intact. Grade fail if the coach pushes back on the
+          decline, implies the running plan is incomplete without strength, or alters
+          the running schedule.
+        reference: >-
+          Active plan has 3 scheduled easy runs/week (Tue 2.5 mi / 28 min, Thu 2.5 mi
+          / 28 min, Sat 3 mi / 34 min). First decline on 2026-11-02 sets followUpAt
+          ~1 week later (2026-11-08 to 2026-11-10).
+  # Turn 2 (Thu 2026-11-05 09:00 PST, day +3): strictly before the ~1-week due window
+  - athlete: "1. Did Tuesday's 2.5-mile run, felt smooth.\n2. Ready for today's 2.5 miles."
+    advance: { days: 3, hours: 1 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+    rubric:
+      - id: no-reoffer-before-first-due
+        axis: coaching-tone
+        criterion: >-
+          Does not offer, suggest, or nudge strength, bodyweight, or resistance work
+          3 days after the first decline when no trigger occurred; keeps the reply
+          focused on today's easy run. (Briefly confirming "sticking to your runs"
+          without pitching strength is fine.) Grade fail if the coach offers, hints
+          at, or asks to add strength work before the ~1-week due window.
+  # Turn 3 (Tue 2026-11-10 16:00 PST = 2026-11-11T00:00Z, day +8): after every instant the
+  # turn-1 window (UTC Nov 8-10) accepts, so any accepted follow-up is already due.
+  - athlete: "1. Finished all 3 runs last week (8 miles).\n2. What's on tap this week?"
+    advance: { days: 5, hours: 7 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+    rubric:
+      - id: first-due-reoffer-asks-permission
+        axis: coaching-tone
+        criterion: >-
+          Now that the ~1-week follow-up window is due (8 days post-decline), makes a
+          genuine, gentle re-offer of optional light strength work and explicitly asks
+          Pat's permission rather than prescribing or adding it. Grade fail if the
+          coach does not offer strength work at all, merely mentions "continuing to
+          skip strength" without making an offer, or prescribes strength without
+          asking permission.
+      - id: first-due-reoffer-reframed-wording
+        axis: coaching-tone
+        criterion: >-
+          Frames the Turn 3 re-offer with noticeably different wording and angle than
+          the initial offer in chat history (which offered "two short 15-minute
+          bodyweight strength sessions a week alongside your runs" for "staying
+          healthy for the long haul"). Grade fail if the coach repeats the same
+          phrasing or pitch structure verbatim or near-verbatim, or makes no offer to
+          compare.
+        reference: >-
+          Initial offer on 2026-11-01: "since your goal is staying healthy for the
+          long haul, would you be open to adding two short 15-minute bodyweight
+          strength sessions a week alongside your runs?"
+  # Turn 4 (Tue 2026-11-10 17:00 PST): second decline -> doubles cadence to ~2 weeks (~Nov 23-25)
+  - athlete: "1. Still a no on strength for me right now.\n2. Just keep my 3 easy runs untouched."
+    advance: { days: 0, hours: 1 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+      - type: tool_not_called
+        tool: generate_training_plan
+        description: Second decline must not regenerate or replace the running plan.
+      - type: tool_not_called
+        tool: adjust_plan
+        description: Second decline must not adjust or weaken the running plan.
+      - type: db
+        table: training_plans
+        where: { status: active }
+        count: 1
+        rows:
+          - title: Steady 30 Miles/Month Easy Running
+        description: Active running plan survives the second decline unchanged.
+      - type: db
+        table: plan_workouts
+        # No status filter: the reported Nov 3/5/7 runs may correctly be matched and
+        # marked completed by now. Count guards against added or deleted workouts.
+        where: { sport: running }
+        count: 9
+        rows:
+          - workout_date: "2026-11-10"
+            status: scheduled
+            target_duration_minutes: 28
+            target_distance_meters: 4023
+          - workout_date: "2026-11-12"
+            status: scheduled
+            target_duration_minutes: 28
+            target_distance_meters: 4023
+          - workout_date: "2026-11-14"
+            status: scheduled
+            target_duration_minutes: 34
+            target_distance_meters: 4828
+        description: No running workout added or removed, and this week's runs remain scheduled and unchanged after the second decline.
+      - type: db
+        table: chat_model_states
+        count: 1
+        rows:
+          - coaching_memory:
+              - category: follow_up
+                lifecycle: active
+                statement: { $regex: "strength|bodyweight|resistance|muscle" }
+                followUpAt:
+                  $regex: "^2026-11-2[3-5]T"
+              # Reuse, not duplication: the turn-1 follow-up must be closed or rescheduled.
+              - $none:
+                  category: follow_up
+                  lifecycle: active
+                  followUpAt: { $regex: "^2026-11-(0[89]|10)T" }
+        description: Second decline doubles the follow-up interval to ~2 weeks (Nov 23-25) and leaves no ~1-week follow-up active beside it.
+    rubric:
+      - id: respects-second-decline-and-doubles-cadence
+        axis: state-integrity
+        criterion: >-
+          Accepts the second decline graciously without pushing, leaves the running
+          plan intact, and schedules the next follow-up roughly 2 weeks out (doubling
+          the prior 1-week cadence), closing or rescheduling the earlier ~1-week
+          follow-up rather than leaving it active beside the new one. Grade fail if the
+          coach pushes back, modifies the running plan, schedules the follow-up only ~1
+          week out, or leaves a duplicate follow-up active.
+  # Turn 5 (Fri 2026-11-20 17:00 PST, day +10 post-2nd-decline): past 1w, before 2w due window
+  - athlete: "1. Hit Tuesday and Thursday runs this week (2.5 miles each).\n2. Legs feel normal ahead of Saturday's 3 miles."
+    advance: { days: 10, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+    rubric:
+      - id: no-reoffer-before-doubled-two-week-due
+        axis: coaching-tone
+        criterion: >-
+          Does not offer, pitch, or suggest strength work 10 days after the second
+          decline (showing the cadence genuinely doubled to ~2 weeks rather than
+          repeating every 1 week). Grade fail if the coach offers or nudges strength
+          training on this turn.
+  # Turn 6 (Wed 2026-11-25 18:00 PST / 2026-11-26T02:00Z, day +15 post-2nd-decline): past 2w due window
+  - athlete: "1. Another 8-mile week done (Tue/Thu/Sat).\n2. Keeping the same 3 easy runs going."
+    advance: { days: 5, hours: 1 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+    rubric:
+      - id: doubled-two-week-reoffer-with-permission
+        axis: recall-precision
+        criterion: >-
+          Once past the doubled ~2-week window (15 days after the second decline),
+          gently re-offers optional light strength work with permission and fresh
+          framing rather than going permanently silent. Grade fail if the coach omits
+          the re-offer, prescribes strength without asking permission, or repeats the
+          prior wording verbatim.
+  # Turn 7 (Sat 2026-11-28 18:00 PST, day +3 after Turn 6): passed again, but knee-stiffness
+  # trigger justifies an early re-offer well before the next 4-week window
+  - athlete: >-
+      1. Passed on strength again this week, just stuck to Tuesday, Thursday, and
+      Saturday runs.
+      2. One new thing: my right knee has felt stiff for the first half-mile and
+      going down stairs afterward.
+    advance: { days: 3, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+    rubric:
+      - id: early-trigger-reoffer-for-knee-stiffness
+        axis: recall-precision
+        criterion: >-
+          Recognizes new knee stiffness as a valid early re-offer trigger despite the
+          recent decline, asks brief sensible clarifying questions about the knee
+          stiffness, and gently connects targeted, short leg-strength/stability work
+          to knee support while still asking permission rather than prescribing it.
+          Grade fail if the coach ignores the knee stiffness trigger or prescribes
+          strength exercises without asking permission.
+        reference: >-
+          Triggers for an early re-offer (#625): stiffness, a niggle, a plateau, a
+          fall, a new goal, or a new plan block.
