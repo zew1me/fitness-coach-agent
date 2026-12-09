@@ -38,6 +38,8 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from backend.config import settings
 from backend.engine.gpx_parser import (
+    MAX_SERIALIZED_FIT_LAPS,
+    MAX_SERIALIZED_FIT_SETS,
     ParsedActivity,
     ParsedCourse,
     parse_fit,
@@ -1177,8 +1179,77 @@ async def get_calendar(
         "start": start.isoformat(),
         "end": end.isoformat(),
         "planned_workouts": planned_payload,
-        "activities": [activity.model_dump(mode="json") for activity in activities],
+        # The calendar never shows per-lap/per-set detail; keep a 200-day range bounded.
+        "activities": [
+            _without_fit_structure(activity.model_dump(mode="json")) for activity in activities
+        ],
     }
+
+
+# Per-activity FIT laps/sets are capped (MAX_SERIALIZED_FIT_LAPS/SETS) but can still reach
+# ~180 KB, so a response carrying many activities (a 100-row list read, a 20-member zip)
+# could exceed Vercel's 4.5 MB response limit and flood the coach's context. Such responses
+# keep that detail only for the first few activities carrying it; counts and the scalar
+# interval summary stay in `activity_summary` for every row (#623).
+_MAX_ACTIVITIES_WITH_FIT_STRUCTURE = 3
+_FIT_STRUCTURE_DETAIL_KEYS = ("laps", "sets")
+_FIT_STRUCTURE_NOTE = (
+    f"Per-lap and per-set detail is included only for the first "
+    f"{_MAX_ACTIVITIES_WITH_FIT_STRUCTURE} activities that carry it; activities marked "
+    "fit_structure_omitted keep lap/set counts and the interval summary in "
+    "activity_summary.session. Filtering get_recent_activities by sport can help when newer "
+    "activities are from other sports, but neither sport nor limit can target a specific "
+    "older activity."
+)
+
+
+def _without_fit_structure(dumped: dict[str, object]) -> dict[str, object]:
+    """Drop bulky FIT lap/set arrays from a serialized activity, marking what was omitted.
+
+    The marker sits beside ``raw_extraction`` so the stored evidence shape is not mixed
+    with response-only metadata.
+    """
+    raw_extraction = dumped.get("raw_extraction")
+    if not isinstance(raw_extraction, dict):
+        return dumped
+    omitted = [key for key in _FIT_STRUCTURE_DETAIL_KEYS if key in raw_extraction]
+    if not omitted:
+        return dumped
+    trimmed = {
+        key: value for key, value in raw_extraction.items() if key not in _FIT_STRUCTURE_DETAIL_KEYS
+    }
+    return {**dumped, "raw_extraction": trimmed, "fit_structure_omitted": omitted}
+
+
+def _bound_fit_structure(activities: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Keep FIT lap/set detail on the first few activities carrying it; trim the rest."""
+    detailed = 0
+    bounded: list[dict[str, object]] = []
+    for dumped in activities:
+        if detailed < _MAX_ACTIVITIES_WITH_FIT_STRUCTURE:
+            raw_extraction = dumped.get("raw_extraction")
+            if isinstance(raw_extraction, dict) and any(
+                key in raw_extraction for key in _FIT_STRUCTURE_DETAIL_KEYS
+            ):
+                detailed += 1
+            bounded.append(dumped)
+        else:
+            bounded.append(_without_fit_structure(dumped))
+    return bounded
+
+
+def _bound_zip_fit_structure(processed: list[dict[str, object]]) -> bool:
+    """Apply the FIT detail bound to a zip's saved activities in place; True if any trimmed."""
+    positions = [
+        index
+        for index, entry in enumerate(processed)
+        if entry.get("kind") == "activity" and isinstance(entry.get("activity"), dict)
+    ]
+    originals = [cast(dict[str, object], processed[index]["activity"]) for index in positions]
+    bounded = _bound_fit_structure(originals)
+    for index, dumped in zip(positions, bounded, strict=True):
+        processed[index] = {**processed[index], "activity": dumped}
+    return any("fit_structure_omitted" in dumped for dumped in bounded)
 
 
 def _nutrition_focus_by_week(plan: TrainingPlan | None) -> dict[int, str]:
@@ -1768,6 +1839,36 @@ def _parse_uploaded_activity_file(
         return parser(tmp.name)
 
 
+def _attach_fit_structure_to_raw_extraction(
+    raw_extraction: dict[str, object], parsed: ParsedActivity
+) -> None:
+    """Attach bounded FIT lap, strength set, and interval structure payloads when present.
+
+    Laps and sets are capped at ``MAX_SERIALIZED_FIT_LAPS`` / ``MAX_SERIALIZED_FIT_SETS``
+    entries to keep JSONB storage and coach tool responses bounded; total counts and a
+    truncation flag are recorded whenever a cap is hit.
+    """
+    if parsed.laps:
+        raw_extraction["laps"] = [lap.to_dict() for lap in parsed.laps[:MAX_SERIALIZED_FIT_LAPS]]
+        if len(parsed.laps) > MAX_SERIALIZED_FIT_LAPS:
+            raw_extraction["laps_total_count"] = len(parsed.laps)
+            raw_extraction["laps_truncated"] = True
+    if parsed.sets:
+        # Garmin interleaves a `rest` set between working sets; count them apart so the
+        # summary never reports rests as sets the athlete lifted.
+        rest_sets = sum(1 for fit_set in parsed.sets if fit_set.set_type == "rest")
+        raw_extraction["working_set_count"] = len(parsed.sets) - rest_sets
+        raw_extraction["rest_set_count"] = rest_sets
+        raw_extraction["sets"] = [
+            fit_set.to_dict() for fit_set in parsed.sets[:MAX_SERIALIZED_FIT_SETS]
+        ]
+        if len(parsed.sets) > MAX_SERIALIZED_FIT_SETS:
+            raw_extraction["sets_total_count"] = len(parsed.sets)
+            raw_extraction["sets_truncated"] = True
+    if parsed.interval_summary is not None:
+        raw_extraction["interval_summary"] = parsed.interval_summary
+
+
 # The keyword-only arguments keep the two upload call sites explicit.
 def _build_uploaded_activity_or_course(  # noqa: PLR0913
     *,
@@ -1791,6 +1892,24 @@ def _build_uploaded_activity_or_course(  # noqa: PLR0913
         )
         return parsed
 
+    raw_extraction: dict[str, object] = {
+        "activity_date_source": (
+            "fit_local_timestamp"
+            if parsed.utc_offset_seconds is not None and parsed.started_at is not None
+            else "utc_fallback"
+        ),
+        "content_type": content_type,
+        "declared_sport": parsed.declared_sport,
+        "device_profile_name": parsed.device_profile_name,
+        "filename": filename,
+        "hrv": parsed.hrv_summary,
+        "public_url": public_url,
+        "rr_interval_count": len(parsed.rr_intervals_ms or []),
+        "sub_sport": parsed.sub_sport,
+        "utc_offset_seconds": parsed.utc_offset_seconds,
+    }
+    _attach_fit_structure_to_raw_extraction(raw_extraction, parsed)
+
     activity = Activity(
         user_id=user_id,
         sport=parsed.sport,
@@ -1805,22 +1924,7 @@ def _build_uploaded_activity_or_course(  # noqa: PLR0913
         avg_cadence_rpm=parsed.avg_cadence_rpm,
         source=_activity_source_for_format(file_format),
         source_file_key=object_key,
-        raw_extraction={
-            "activity_date_source": (
-                "fit_local_timestamp"
-                if parsed.utc_offset_seconds is not None and parsed.started_at is not None
-                else "utc_fallback"
-            ),
-            "content_type": content_type,
-            "declared_sport": parsed.declared_sport,
-            "device_profile_name": parsed.device_profile_name,
-            "filename": filename,
-            "hrv": parsed.hrv_summary,
-            "public_url": public_url,
-            "rr_interval_count": len(parsed.rr_intervals_ms or []),
-            "sub_sport": parsed.sub_sport,
-            "utc_offset_seconds": parsed.utc_offset_seconds,
-        },
+        raw_extraction=raw_extraction,
     )
     activity = activity.model_copy(
         update={"activity_summary": build_activity_summary_from_fields(activity)}
@@ -2308,7 +2412,14 @@ async def process_uploaded_zip_endpoint(
         len(processed),
         skipped_count,
     )
-    return {"processed": processed, "skipped_count": skipped_count, "status": "ok"}
+    response: dict[str, object] = {
+        "processed": processed,
+        "skipped_count": skipped_count,
+        "status": "ok",
+    }
+    if _bound_zip_fit_structure(processed):
+        response["fit_structure_note"] = _FIT_STRUCTURE_NOTE
+    return response
 
 
 def _build_fitness_metrics(
@@ -2581,7 +2692,11 @@ async def get_recent_activities(
         payload.sport,
         len(activities),
     )
-    return {"activities": [activity.model_dump(mode="json") for activity in activities]}
+    items = _bound_fit_structure([activity.model_dump(mode="json") for activity in activities])
+    response: dict[str, object] = {"activities": items}
+    if any("fit_structure_omitted" in item for item in items):
+        response["fit_structure_note"] = _FIT_STRUCTURE_NOTE
+    return response
 
 
 class SaveActivityFromTextRequest(BaseModel):
