@@ -337,3 +337,36 @@ async def test_completed_sync_result_survives_database_timestamp_failure(monkeyp
     assert result["synced"] == 1
     assert result["next_cursor"] is None
     stamp.assert_awaited_once_with(_auth().connection.id)
+
+
+@pytest.mark.asyncio
+async def test_sync_bounds_fit_detail_in_multi_activity_response(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from api import index as api
+    from backend.models.auth import UserContext
+
+    user = UserContext(user_id="athlete", scopes=[], client_id="client", grant_id="grant")
+    monkeypatch.setattr(api, "_MAX_ACTIVITIES_WITH_FIT_STRUCTURE", 1)
+    monkeypatch.setattr(
+        api,
+        "strava_service",
+        SimpleNamespace(
+            resolve_auth=AsyncMock(return_value=_auth()),
+            fetch_activity_page=AsyncMock(return_value=[_summary(id=1), _summary(id=2)]),
+            record_sync=AsyncMock(),
+        ),
+    )
+
+    async def save(activity, _connection_id):
+        # Strava does not emit FIT detail today; simulate a future enriched row.
+        return activity.model_copy(update={"raw_extraction": {"laps": [{"duration_seconds": 12}]}})
+
+    monkeypatch.setattr(api, "_save_strava_activity", save)
+    result = await api.strava_sync(api.StravaSyncRequest(), user)
+    activities = result["activities"]
+    assert isinstance(activities, list)
+    assert len(activities) == 2
+    assert "laps" in activities[0]["raw_extraction"]
+    assert "laps" not in activities[1]["raw_extraction"]

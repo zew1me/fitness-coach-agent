@@ -1116,7 +1116,7 @@ async def _import_strava_page(
     cursor: StravaSyncCursor,
     deadline: float,
 ) -> dict[str, object]:
-    synced_activities: list[object] = []
+    synced_activities: list[dict[str, object]] = []
     skipped_duplicates = 0
     skipped_invalid = 0
     next_cursor = None
@@ -1150,7 +1150,7 @@ async def _import_strava_page(
         "synced": len(synced_activities),
         "skipped_duplicates": skipped_duplicates,
         "skipped_invalid": skipped_invalid,
-        "activities": synced_activities,
+        "activities": _bound_fit_structure(synced_activities),
         "next_cursor": next_cursor.model_dump() if next_cursor else None,
     }
 
