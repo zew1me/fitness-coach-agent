@@ -86,11 +86,11 @@ class StravaRepository:
             return None
         return self._parse_connection(row)
 
-    def touch_last_sync(self, user_id: str) -> None:
+    def touch_last_sync(self, connection_id: str) -> None:
         now = datetime.now(UTC).isoformat()
         self._require_client().table(self._table).update({"last_sync_at": now}).eq(
-            "user_id", user_id
-        ).is_("revoked_at", "null").execute()
+            "id", connection_id
+        ).eq("disconnect_pending", False).is_("revoked_at", "null").execute()
 
     def mark_disconnect_pending(self, connection_id: str) -> StravaConnectionRecord | None:
         response = (

@@ -73,10 +73,10 @@ class InMemoryStravaRepository:
                 return row
         return None
 
-    def touch_last_sync(self, user_id: str) -> None:
-        row = self.get_active_connection(user_id)
-        if row is not None:
-            row.last_sync_at = datetime.now(UTC)
+    def touch_last_sync(self, connection_id: str) -> None:
+        for row in self.rows:
+            if row.id == connection_id and row.revoked_at is None and not row.disconnect_pending:
+                row.last_sync_at = datetime.now(UTC)
 
     def mark_disconnect_pending(self, connection_id: str) -> StravaConnectionRecord | None:
         for row in self.rows:

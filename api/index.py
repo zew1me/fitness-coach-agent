@@ -1081,7 +1081,7 @@ async def strava_sync(
     if result["next_cursor"] is None:
         try:
             async with asyncio.timeout_at(deadline):
-                await strava_service.record_sync(user_id)
+                await strava_service.record_sync(auth.connection.id)
         except (TimeoutError, StravaRepositoryNotConfiguredError, httpx.HTTPError) as exc:
             logger.warning("touch_strava_last_sync failed error_type=%s", type(exc).__name__)
     return result

@@ -182,7 +182,7 @@ class StravaConnectionRepository(Protocol):
         self, *, connection_id: str, expected_expires_at: datetime, rotation: StravaTokenRotation
     ) -> StravaConnectionRecord | None: ...
 
-    def touch_last_sync(self, user_id: str) -> None: ...
+    def touch_last_sync(self, connection_id: str) -> None: ...
 
     def mark_disconnect_pending(self, connection_id: str) -> StravaConnectionRecord | None: ...
 
@@ -295,9 +295,9 @@ class StravaOAuthService:
         connection = await run_in_threadpool(self._repository.get_active_connection, user_id)
         return self._status_from_record(connection)
 
-    async def record_sync(self, user_id: str) -> None:
-        """Best-effort stamp of the last successful sync on the active connection."""
-        await run_in_threadpool(self._repository.touch_last_sync, user_id)
+    async def record_sync(self, connection_id: str) -> None:
+        """Best-effort stamp of the last successful sync on the connection which completed it."""
+        await run_in_threadpool(self._repository.touch_last_sync, connection_id)
 
     async def resolve_auth(self, user_id: str) -> StravaAuthContext:
         self._require_enabled()

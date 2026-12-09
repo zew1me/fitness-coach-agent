@@ -243,7 +243,7 @@ async def test_sync_resumes_at_timed_out_item_and_anchors_query(monkeypatch) -> 
     assert second["next_cursor"] is None
     assert upstream.await_args_list[0] == upstream.await_args_list[1]
     assert seen == [f"strava:{_ATHLETE_ID}:{index}" for index in (1, 2, 2, 3)]
-    record_sync.assert_awaited_once_with("athlete")
+    record_sync.assert_awaited_once_with(_auth().connection.id)
 
 
 @pytest.mark.asyncio
