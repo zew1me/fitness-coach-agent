@@ -1222,6 +1222,42 @@ describe("coachToolDefinitions upload handling", () => {
     );
   });
 
+  it("passes through athlete-authored recovery sources that match the Strava activity source", async () => {
+    const recovery = {
+      log_date: "2026-07-20",
+      source: "strava_sync",
+      hrv_ms: 45,
+    };
+    const { fetchImpl } = createRecordingFetch({ saved: [recovery], count: 1 });
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const tool = tools["save_recovery_data"] as {
+      execute: (input: unknown) => Promise<unknown>;
+    };
+    await expect(
+      tool.execute({ entries: [{ ...recovery, source: "Strava Sync" }] }),
+    ).resolves.toEqual({
+      saved: [recovery],
+      count: 1,
+    });
+
+    const context = createRecordingFetch({ recent_recovery: [recovery] });
+    const contextTools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl: context.fetchImpl,
+    });
+    const summary = contextTools["get_athlete_context"] as {
+      execute: (input: unknown) => Promise<unknown>;
+    };
+    await expect(summary.execute({})).resolves.toEqual({
+      recent_recovery: [recovery],
+    });
+  });
+
   it("forwards extra internal headers to engine tool calls", async () => {
     const requests: Array<{ headers: Headers; url: string }> = [];
     const fetchImpl = (

@@ -33,8 +33,14 @@ function containsAiExcludedActivity(value: unknown): boolean {
     return false;
   }
   const record = value as Record<string, unknown>;
+  // Recovery logs have a free-form source label; only activity provenance
+  // (including partial activity responses) triggers the provider exclusion.
+  const isActivity =
+    "activity_date" in record ||
+    "source_file_key" in record ||
+    "raw_extraction" in record;
   return (
-    record["source"] === AI_EXCLUDED_ACTIVITY_SOURCE ||
+    (isActivity && record["source"] === AI_EXCLUDED_ACTIVITY_SOURCE) ||
     Object.values(record).some(containsAiExcludedActivity)
   );
 }
