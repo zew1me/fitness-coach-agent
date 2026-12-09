@@ -92,6 +92,17 @@ def test_mapping_skips_records_without_id_or_date() -> None:
     assert map_strava_activity("coach-user-1", _ATHLETE_ID, no_date) is None
 
 
+@pytest.mark.parametrize("value", ["abc", "\uff11\uff12\uff13", "1.2", -42, True])
+def test_mapping_skips_ids_that_cannot_form_a_source_key(value: object) -> None:
+    assert map_strava_activity("coach-user-1", _ATHLETE_ID, _summary(id=value)) is None
+
+
+def test_mapping_accepts_ascii_decimal_id_strings() -> None:
+    activity = map_strava_activity("coach-user-1", _ATHLETE_ID, _summary(id=" 998877 "))
+    assert activity is not None
+    assert activity.source_file_key == "strava:135168:998877"
+
+
 def _auth() -> StravaAuthContext:
     now = datetime.now(UTC)
     record = StravaConnectionRecord(

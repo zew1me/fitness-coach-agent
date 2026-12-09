@@ -557,7 +557,7 @@ def map_strava_activity(user_id: str, athlete_id: int, item: dict[str, Any]) -> 
         return None
     activity_id = str(raw_id).strip()
     activity_date, started_at = _parse_activity_dates(item)
-    if not activity_id or activity_date is None:
+    if not (activity_id.isascii() and activity_id.isdecimal()) or activity_date is None:
         return None
 
     duration_seconds = _first_positive_int(item.get("moving_time"), item.get("elapsed_time"))
