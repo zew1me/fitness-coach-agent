@@ -10,6 +10,8 @@ export type ProviderConnectionState = {
   athleteLabel: string;
   connected: boolean;
   disconnectPending: boolean;
+  pendingMessage?: string;
+  syncDisabled?: boolean;
   metaLines: string[];
 };
 
@@ -26,6 +28,7 @@ export type ProviderConnectionSectionProps = {
   onConnect: () => void;
   onDisconnect: () => void;
   onSync: () => void;
+  onRetryStatus?: (() => void) | undefined;
   syncLabel?: string | undefined;
   /** null while status is loading. */
   state: ProviderConnectionState | null;
@@ -43,6 +46,7 @@ export function ProviderConnectionSection({
   onConnect,
   onDisconnect,
   onSync,
+  onRetryStatus,
   syncLabel,
   state,
   title,
@@ -62,6 +66,7 @@ export function ProviderConnectionSection({
           onConnect={onConnect}
           onDisconnect={onDisconnect}
           onSync={onSync}
+          onRetryStatus={onRetryStatus}
           syncLabel={syncLabel}
           state={state}
           title={title}
@@ -80,6 +85,7 @@ type ProviderStatusViewProps = Pick<
   | "onConnect"
   | "onDisconnect"
   | "onSync"
+  | "onRetryStatus"
   | "syncLabel"
   | "state"
   | "title"
@@ -93,11 +99,25 @@ function ProviderStatusView({
   onConnect,
   onDisconnect,
   onSync,
+  onRetryStatus,
   syncLabel,
   state,
   title,
 }: ProviderStatusViewProps): JSX.Element {
   if (state === null) {
+    if (onRetryStatus !== undefined) {
+      return (
+        <div className={styles.connectionActions}>
+          <button
+            className={styles.secondaryBtn}
+            onClick={onRetryStatus}
+            type="button"
+          >
+            Retry {title} status
+          </button>
+        </div>
+      );
+    }
     return (
       <p className={styles.connectionText}>Loading connection status...</p>
     );
@@ -156,14 +176,14 @@ function ConnectedProviderStatus({
       ))}
       {state.disconnectPending && (
         <p className={styles.error}>
-          Disconnect is pending — retry to finish removing {title} access and
-          imported activities.
+          {state.pendingMessage ??
+            `Disconnect is pending — ${title} access could not be revoked yet. Retry to complete removal.`}
         </p>
       )}
       <div className={styles.connectionActions}>
         <button
           className={styles.confirmBtn}
-          disabled={action !== null || state.disconnectPending}
+          disabled={action !== null || state.syncDisabled === true}
           onClick={onSync}
           type="button"
         >

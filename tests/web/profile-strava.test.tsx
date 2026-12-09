@@ -34,7 +34,6 @@ vi.mock("../../lib/coach-api", async (importOriginal) => ({
 import ProfilePage from "../../app/profile/page";
 import { ApiError } from "../../lib/coach-api";
 
-
 const EMPTY_METRICS = { best_times: [] };
 
 /** The Strava panel is the <section> whose heading is "Strava". */
@@ -76,6 +75,26 @@ afterEach(() => {
 });
 
 describe("ProfilePage Strava connection", () => {
+  it("offers a status retry instead of showing a false disconnected state", async () => {
+    coachApiMocks.loadStravaStatus
+      .mockRejectedValueOnce(new Error("Strava status unavailable"))
+      .mockResolvedValueOnce({ connected: true, scopes: ["activity:read"] });
+    render(<ProfilePage />);
+
+    const retry = await screen.findByRole("button", {
+      name: "Retry Strava status",
+    });
+    const section = within(stravaSection());
+    expect(section.queryByText("Not connected")).toBeNull();
+    expect(
+      section.queryByRole("button", { name: "Connect with Strava" }),
+    ).toBeNull();
+    fireEvent.click(retry);
+    expect(
+      await section.findByRole("button", { name: "Disconnect" }),
+    ).toBeTruthy();
+  });
+
   it("drops a rejected continuation and can start a new sync", async () => {
     coachApiMocks.loadStravaStatus.mockResolvedValue({
       connected: true,
@@ -313,12 +332,18 @@ describe("ProfilePage Strava connection", () => {
     // The connection stays visible with a pending notice (both the action error
     // and the panel's own pending paragraph reference the deferred revocation).
     expect(
-      (
-        await within(section).findAllByText(
-          /Strava access could not be revoked yet/i,
-        )
-      ).length,
-    ).toBeGreaterThan(0);
+      await within(section).findByText(
+        /retry to finish removing Strava access/i,
+      ),
+    ).toBeTruthy();
+    const sync = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Sync now",
+    });
+    expect(sync.disabled).toBe(true);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Disconnect" })
+        .disabled,
+    ).toBe(false);
   });
 
   it("shows the scope-error notice from the OAuth callback", async () => {

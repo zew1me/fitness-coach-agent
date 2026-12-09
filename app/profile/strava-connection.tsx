@@ -27,6 +27,7 @@ type StravaSectionProps = {
   onConnect: () => void;
   onDisconnect: () => void;
   onSync: () => void;
+  onRetryStatus: (() => void) | undefined;
   status: StravaConnectionStatus | null;
   hasMore: boolean;
 };
@@ -72,6 +73,9 @@ function toStravaState(
     athleteLabel: stravaAthleteLabel(status),
     connected: true,
     disconnectPending,
+    pendingMessage:
+      "Disconnect is pending — retry to finish removing Strava access and imported activities.",
+    syncDisabled: disconnectPending,
     metaLines: stravaMetaLines(status),
   };
 }
@@ -94,6 +98,7 @@ function StravaSection({
   onConnect,
   onDisconnect,
   onSync,
+  onRetryStatus,
   status,
   hasMore,
 }: StravaSectionProps): ReactNode {
@@ -108,6 +113,7 @@ function StravaSection({
       onConnect={onConnect}
       onDisconnect={onDisconnect}
       onSync={onSync}
+      onRetryStatus={onRetryStatus}
       state={toStravaState(status)}
       title="Strava"
       syncLabel={hasMore ? "Continue sync" : "Sync now"}
@@ -121,6 +127,8 @@ export function StravaConnection(): ReactNode {
   const [stravaAction, setStravaAction] = useState<ProviderAction | null>(null);
   const [stravaError, setStravaError] = useState<string | null>(null);
   const [stravaNotice, setStravaNotice] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [statusAttempt, setStatusAttempt] = useState(0);
   const [cursor, setCursor] = useState<StravaSyncCursor | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -154,8 +162,7 @@ export function StravaConnection(): ReactNode {
         }
       } catch (err: unknown) {
         if (!isCancelled()) {
-          setStravaStatus({ connected: false, scopes: [] });
-          setStravaError(
+          setStatusError(
             err instanceof Error
               ? err.message
               : "Failed to load Strava connection status.",
@@ -168,7 +175,11 @@ export function StravaConnection(): ReactNode {
     return (): void => {
       cancelled = true;
     };
-  }, []);
+  }, [statusAttempt]);
+  const retryStatus = (): void => {
+    setStatusError(null);
+    setStatusAttempt((attempt) => attempt + 1);
+  };
   const connectStrava = (): void => {
     setStravaAction("connect");
     setStravaError(null);
@@ -195,11 +206,7 @@ export function StravaConnection(): ReactNode {
     disconnectStrava()
       .then((status) => {
         setStravaStatus(status);
-        if (status.disconnect_pending) {
-          setStravaError(
-            "Strava access could not be revoked yet. Please retry disconnect.",
-          );
-        } else {
+        if (!status.disconnect_pending) {
           setCursor(null);
           setStravaNotice(
             `Disconnected from Strava. Deleted ${status.deleted_activities} imported ${status.deleted_activities === 1 ? "activity" : "activities"}.`,
@@ -252,11 +259,12 @@ export function StravaConnection(): ReactNode {
   return (
     <StravaSection
       action={stravaAction}
-      error={stravaError}
+      error={statusError ?? stravaError}
       notice={stravaNotice}
       onConnect={connectStrava}
       onDisconnect={disconnectStravaConnection}
       onSync={syncStravaActivities}
+      onRetryStatus={statusError === null ? undefined : retryStatus}
       status={stravaStatus}
       hasMore={cursor != null}
     />
