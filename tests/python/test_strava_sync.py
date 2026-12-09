@@ -236,6 +236,7 @@ async def test_sync_resumes_at_timed_out_item_and_anchors_query(monkeypatch) -> 
     assert first["synced"] == 1
     cursor = api.StravaSyncCursor.model_validate(first["next_cursor"])
     assert cursor.offset == 1
+    assert cursor.connection_id == _auth().connection.id
     record_sync.assert_not_awaited()
     second = await api.strava_sync(api.StravaSyncRequest(cursor=cursor), user)
     assert second["synced"] == second["skipped_duplicates"] == second["skipped_invalid"] == 1
@@ -271,3 +272,36 @@ async def test_sync_returns_next_page_without_fetching_it(monkeypatch) -> None:
     assert result["skipped_invalid"] == 20
     upstream.assert_awaited_once()
     record_sync.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expired", [True, False])
+async def test_sync_rejects_expired_or_replaced_cursor_before_fetch(monkeypatch, expired) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    from api import index as api
+    from backend.models.auth import UserContext
+
+    user = UserContext(user_id="athlete", scopes=[], client_id="client", grant_id="grant")
+    upstream = AsyncMock()
+    monkeypatch.setattr(
+        api,
+        "strava_service",
+        SimpleNamespace(
+            resolve_auth=AsyncMock(return_value=_auth()),
+            fetch_activity_page=upstream,
+        ),
+    )
+    cursor = api.StravaSyncCursor(
+        connection_id=_auth().connection.id if expired else "previous-connection",
+        before=int((datetime.now(UTC) - timedelta(days=2 if expired else 0)).timestamp()),
+        days=14,
+        page=2,
+    )
+    with pytest.raises(HTTPException) as error:
+        await api.strava_sync(api.StravaSyncRequest(cursor=cursor), user)
+    assert error.value.status_code == 410
+    upstream.assert_not_awaited()

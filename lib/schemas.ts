@@ -196,6 +196,7 @@ export const stravaAuthorizeResponseSchema = z.object({
 
 // Keep the limits aligned with the backend StravaSyncCursor and StravaSyncRequest.
 const stravaSyncCursorSchema = z.object({
+  connection_id: z.string().min(1),
   before: z.number().int().positive(),
   days: z.number().int().min(1).max(90),
   page: z.number().int().positive(),

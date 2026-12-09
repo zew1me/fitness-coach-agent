@@ -9,6 +9,7 @@ import {
   type ProviderConnectionState,
 } from "../../components/profile/provider-connection-section";
 import {
+  ApiError,
   disconnectStrava,
   loadStravaStatus,
   startStravaAuthorization,
@@ -233,6 +234,10 @@ export function StravaConnection(): ReactNode {
         );
       })
       .catch((err: unknown) => {
+        // The server owns cursor validity (expiry and the connection generation).
+        if (err instanceof ApiError && err.status === 410) {
+          setCursor(null);
+        }
         setStravaError(
           err instanceof Error
             ? err.message

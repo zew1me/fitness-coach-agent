@@ -999,6 +999,7 @@ async def strava_disconnect(
 
 
 class StravaSyncCursor(BaseModel):
+    connection_id: str = Field(min_length=1)
     before: int = Field(gt=0)
     days: int = Field(ge=1, le=STRAVA_SYNC_MAX_DAYS)
     page: int = Field(ge=1)
@@ -1046,18 +1047,25 @@ async def strava_sync(
 ) -> Mapping[str, object]:
     user_id = user_context.user_id
     now = datetime.now(UTC)
-    cursor = payload.cursor or StravaSyncCursor(
-        before=int(now.timestamp()), days=payload.days, page=1
-    )
-    if not int((now - timedelta(days=1)).timestamp()) <= cursor.before <= int(now.timestamp()):
+    cursor = payload.cursor
+    now_epoch = int(now.timestamp())
+    if cursor is not None and not now_epoch - 86400 <= cursor.before <= now_epoch:
         raise HTTPException(
-            status_code=422, detail="Strava sync continuation expired. Start a new sync."
+            status_code=410, detail="Strava sync continuation expired. Start a new sync."
         )
-    before = datetime.fromtimestamp(cursor.before, UTC)
     deadline = asyncio.get_running_loop().time() + STRAVA_SYNC_BUDGET_SECONDS
     try:
         async with asyncio.timeout_at(deadline):
             auth = await _strava_api_call(strava_service.resolve_auth(user_id))
+            if cursor is None:
+                cursor = StravaSyncCursor(
+                    connection_id=auth.connection.id, before=now_epoch, days=payload.days, page=1
+                )
+            elif cursor.connection_id != auth.connection.id:
+                raise HTTPException(
+                    status_code=410, detail="Strava connection changed. Start a new sync."
+                )
+            before = datetime.fromtimestamp(cursor.before, UTC)
             items = await _strava_api_call(
                 strava_service.fetch_activity_page(
                     auth,

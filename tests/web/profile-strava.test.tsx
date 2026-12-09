@@ -26,9 +26,14 @@ const coachApiMocks = vi.hoisted(() => ({
   syncStrava: vi.fn(),
 }));
 
-vi.mock("../../lib/coach-api", () => coachApiMocks);
+vi.mock("../../lib/coach-api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/coach-api")>()),
+  ...coachApiMocks,
+}));
 
 import ProfilePage from "../../app/profile/page";
+import { ApiError } from "../../lib/coach-api";
+
 
 const EMPTY_METRICS = { best_times: [] };
 
@@ -71,6 +76,43 @@ afterEach(() => {
 });
 
 describe("ProfilePage Strava connection", () => {
+  it("drops a rejected continuation and can start a new sync", async () => {
+    coachApiMocks.loadStravaStatus.mockResolvedValue({
+      connected: true,
+      scopes: [],
+    });
+    const response = { skipped_duplicates: 0, skipped_invalid: 0, synced: 0 };
+    coachApiMocks.syncStrava
+      .mockResolvedValueOnce({
+        ...response,
+        next_cursor: {
+          connection_id: "connection-1",
+          before: Math.floor(Date.now() / 1000),
+          page: 2,
+          days: 14,
+          offset: 0,
+        },
+      })
+      .mockRejectedValueOnce(
+        new ApiError(410, "Strava sync continuation expired."),
+      )
+      .mockResolvedValueOnce({ ...response, next_cursor: null });
+    render(<ProfilePage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sync now" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Continue sync" }),
+    );
+    await screen.findByText("Strava sync continuation expired.");
+    fireEvent.click(await screen.findByRole("button", { name: "Sync now" }));
+    expect(coachApiMocks.syncStrava).toHaveBeenNthCalledWith(
+      3,
+      14,
+      expect.any(Function),
+      undefined,
+    );
+  });
+
   it("shows the disclosure and connect action when disconnected", async () => {
     render(<ProfilePage />);
 
@@ -157,6 +199,7 @@ describe("ProfilePage Strava connection", () => {
       scopes: ["activity:read"],
     });
     const cursor = {
+      connection_id: "connection-1",
       before: Math.floor(Date.now() / 1000),
       page: 1,
       offset: 2,

@@ -58,6 +58,7 @@ export type StravaConnectionStatus = {
 };
 
 export type StravaSyncCursor = {
+  connection_id: string;
   before: number;
   days: number;
   page: number;
