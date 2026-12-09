@@ -103,6 +103,18 @@ def test_mapping_accepts_ascii_decimal_id_strings() -> None:
     assert activity.source_file_key == "strava:135168:998877"
 
 
+@pytest.mark.parametrize("moving_time", ["NaN", float("nan"), "Infinity", float("-inf")])
+def test_mapping_falls_back_to_elapsed_time_for_nonfinite_moving_time(moving_time: object) -> None:
+    activity = map_strava_activity(
+        "coach-user-1", _ATHLETE_ID, _summary(moving_time=moving_time, distance=float("inf"))
+    )
+    assert activity is not None
+    assert activity.duration_seconds == 3900
+    assert activity.distance_meters is None
+    assert activity.raw_extraction is not None
+    assert "distance" not in activity.raw_extraction["strava_summary"]
+
+
 def _auth() -> StravaAuthContext:
     now = datetime.now(UTC)
     record = StravaConnectionRecord(

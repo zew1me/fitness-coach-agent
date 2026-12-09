@@ -8,6 +8,7 @@ values. These helpers are the single source of that coercion.
 from __future__ import annotations
 
 from datetime import date, datetime
+from math import isfinite
 
 ISO_DATE_LENGTH = 10
 
@@ -34,9 +35,10 @@ def optional_float(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float | str):
         return None
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
         return None
+    return number if isfinite(number) else None
 
 
 def optional_int(value: object) -> int | None:

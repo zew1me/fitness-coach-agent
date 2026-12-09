@@ -13,6 +13,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from math import isfinite
 from typing import Any, Protocol, cast
 from urllib.parse import urlencode
 
@@ -585,7 +586,11 @@ def map_strava_activity(user_id: str, athlete_id: int, item: dict[str, Any]) -> 
 
 
 def _provenance(item: dict[str, Any]) -> dict[str, Any]:
-    return {field: item[field] for field in _STRAVA_PROVENANCE_FIELDS if field in item}
+    return {
+        field: value
+        for field, value in item.items()
+        if field in _STRAVA_PROVENANCE_FIELDS and (not isinstance(value, float) or isfinite(value))
+    }
 
 
 def _map_strava_sport(item: dict[str, Any]) -> str:
