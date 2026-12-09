@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import httpx
 import pytest
@@ -368,6 +369,6 @@ async def test_sync_bounds_fit_detail_in_multi_activity_response(monkeypatch) ->
     result = await api.strava_sync(api.StravaSyncRequest(), user)
     activities = result["activities"]
     assert isinstance(activities, list)
-    assert len(activities) == 2
-    assert "laps" in activities[0]["raw_extraction"]
-    assert "laps" not in activities[1]["raw_extraction"]
+    first, second = cast(list[dict[str, dict[str, object]]], activities)
+    assert "laps" in first["raw_extraction"]
+    assert "laps" not in second["raw_extraction"]
