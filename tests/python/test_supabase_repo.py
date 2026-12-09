@@ -281,7 +281,7 @@ class FakeSupabaseClient:
             return FakeRpcQuery(self._create_recalibration_candidate_atomic(params))
         if function_name == "decide_recalibration_candidate_atomic":
             return FakeRpcQuery(self._decide_recalibration_candidate_atomic(params))
-        if function_name in {"create_activity_with_source", "create_strava_activity_with_source"}:
+        if function_name == "create_activity_with_source":
             return FakeRpcQuery(self._create_activity_with_source(params))
         raise AssertionError(f"Unexpected RPC call: {function_name}")
 
@@ -1404,8 +1404,6 @@ async def test_list_live_activity_sources_returns_only_live_sources_for_the_owne
 @pytest.mark.asyncio
 async def test_create_strava_activity_uses_source_rpc(monkeypatch) -> None:
     client = FakeSupabaseClient()
-    rpc = Mock(wraps=client.rpc)
-    monkeypatch.setattr(client, "rpc", rpc)
     repo = SupabaseRepository(client=client)
     activity = Activity(
         user_id="athlete-1",
@@ -1414,8 +1412,12 @@ async def test_create_strava_activity_uses_source_rpc(monkeypatch) -> None:
         source="strava_sync",
         source_file_key="strava:123:456",
     )
+    row = activity.model_dump(mode="json") | {"id": "persisted-activity"}
+    rpc = Mock(return_value=FakeRpcQuery(row))
+    monkeypatch.setattr(client, "rpc", rpc)
     created = await repo.create_strava_activity(activity, connection_id="connection-1")
-    assert created is not None
+    assert created is not None and created.id == "persisted-activity"
+    rpc.assert_called_once()
     name, payload = rpc.call_args.args
     assert name == "create_strava_activity_with_source"
     assert payload["p_connection_id"] == "connection-1"
