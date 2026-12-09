@@ -1,5 +1,6 @@
 """Tests for Strava activity mapping, pagination, and rate-limit handling."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -130,8 +131,8 @@ def _auth() -> StravaAuthContext:
     return StravaAuthContext(connection=record, access_token="access-1")
 
 
-def _service_with(handler: object) -> StravaOAuthService:
-    transport = httpx.MockTransport(handler)  # type: ignore[arg-type]
+def _service_with(handler: Callable[[httpx.Request], httpx.Response]) -> StravaOAuthService:
+    transport = httpx.MockTransport(handler)
     return StravaOAuthService(
         repository=object(),  # type: ignore[arg-type]  # fetch never touches the repo
         http_client_factory=lambda: httpx.AsyncClient(transport=transport),
