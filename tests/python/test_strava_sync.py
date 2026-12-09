@@ -305,3 +305,35 @@ async def test_sync_rejects_expired_or_replaced_cursor_before_fetch(monkeypatch,
         await api.strava_sync(api.StravaSyncRequest(cursor=cursor), user)
     assert error.value.status_code == 410
     upstream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_completed_sync_result_survives_database_timestamp_failure(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from postgrest.exceptions import APIError
+
+    from api import index as api
+    from backend.models.auth import UserContext
+
+    user = UserContext(user_id="athlete", scopes=[], client_id="client", grant_id="grant")
+    stamp = AsyncMock(side_effect=APIError({"code": "XX000", "message": "timestamp failed"}))
+    monkeypatch.setattr(
+        api,
+        "strava_service",
+        SimpleNamespace(
+            resolve_auth=AsyncMock(return_value=_auth()),
+            fetch_activity_page=AsyncMock(return_value=[_summary()]),
+            record_sync=stamp,
+        ),
+    )
+
+    async def save(activity, _connection_id):
+        return activity
+
+    monkeypatch.setattr(api, "_save_strava_activity", save)
+    result = await api.strava_sync(api.StravaSyncRequest(), user)
+    assert result["synced"] == 1
+    assert result["next_cursor"] is None
+    stamp.assert_awaited_once_with(_auth().connection.id)

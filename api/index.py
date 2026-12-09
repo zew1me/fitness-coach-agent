@@ -1082,7 +1082,14 @@ async def strava_sync(
         try:
             async with asyncio.timeout_at(deadline):
                 await strava_service.record_sync(auth.connection.id)
-        except (TimeoutError, StravaRepositoryNotConfiguredError, httpx.HTTPError) as exc:
+        # The imports have already committed; a best-effort status write must not
+        # replace the completed sync result with a centralized database error.
+        except (
+            TimeoutError,
+            StravaRepositoryNotConfiguredError,
+            httpx.HTTPError,
+            PostgRESTAPIError,
+        ) as exc:
             logger.warning("touch_strava_last_sync failed error_type=%s", type(exc).__name__)
     return result
 
