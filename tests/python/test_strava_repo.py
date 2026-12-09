@@ -190,3 +190,19 @@ def test_replace_connection_rejects_non_object_rpc_payload() -> None:
     repo = StravaRepository(FakeStravaClient(rpc_data_override=["unexpected-array"]))
     with pytest.raises(TypeError, match="rows must be objects"):
         repo.replace_connection(_connection())
+
+
+def test_rotate_tokens_accepts_all_null_composite_on_cas_loss() -> None:
+    repo = StravaRepository(FakeStravaClient(rpc_data_override={"id": None, "user_id": None}))
+    assert (
+        repo.rotate_tokens(
+            connection_id="replaced",
+            expected_expires_at=_EXPIRES,
+            rotation=StravaTokenRotation(
+                access_token_ciphertext="unused",
+                refresh_token_ciphertext="unused",
+                expires_at=_EXPIRES,
+            ),
+        )
+        is None
+    )

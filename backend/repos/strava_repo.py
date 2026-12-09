@@ -82,7 +82,7 @@ class StravaRepository:
             },
         ).execute()
         row = response.data
-        if not row:
+        if not row or (isinstance(row, dict) and row.get("id") is None):
             return None
         return self._parse_connection(row)
 
