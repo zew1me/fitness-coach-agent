@@ -607,17 +607,6 @@ class SupabaseRepository:
                 return None
             raise
 
-    async def delete_strava_activities(self, user_id: str) -> int:
-        response = await (
-            self._require_client()
-            .table("activities")
-            .delete()
-            .eq("user_id", user_id)
-            .eq("source", "strava_sync")
-            .execute()
-        )
-        return len(response.data or [])
-
     async def _create_activity_with_source(
         self,
         activity: Activity,

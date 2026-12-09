@@ -19,6 +19,7 @@ from urllib.parse import urlencode
 
 import httpx
 import jwt
+from postgrest.exceptions import APIError as PostgRESTAPIError
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
@@ -167,7 +168,7 @@ class StravaAuthContext:
 @dataclass(frozen=True)
 class StravaDisconnectResult:
     status: StravaConnectionStatus
-    remote_revoked: bool
+    deleted_activities: int = 0
 
 
 class StravaConnectionRepository(Protocol):
@@ -183,7 +184,11 @@ class StravaConnectionRepository(Protocol):
 
     def touch_last_sync(self, user_id: str) -> None: ...
 
-    def revoke_active_connection(self, user_id: str) -> bool: ...
+    def mark_disconnect_pending(self, connection_id: str) -> StravaConnectionRecord | None: ...
+
+    def mark_remotely_revoked(self, connection_id: str) -> None: ...
+
+    def finish_disconnect(self, user_id: str, connection_id: str) -> int | None: ...
 
 
 class StravaOAuthService:
@@ -253,8 +258,7 @@ class StravaOAuthService:
             raise StravaScopeError("Strava activity read scope was not granted.")
         token = await self._exchange_code(code)
         cipher = self._cipher()
-        connection = await run_in_threadpool(
-            self._repository.replace_connection,
+        connection = await self._store_connection(
             StravaConnectionCreate(
                 user_id=state_context.user_id,
                 strava_athlete_id=token.athlete.id,
@@ -269,6 +273,15 @@ class StravaOAuthService:
         )
         logger.info("strava connection stored scopes=%s", scopes)
         return self._status_from_record(connection)
+
+    async def _store_connection(self, payload: StravaConnectionCreate) -> StravaConnectionRecord:
+        try:
+            return await run_in_threadpool(self._repository.replace_connection, payload)
+        except PostgRESTAPIError as exc:
+            # The callback must redirect (not return JSON) when disconnect is pending.
+            if exc.code == "PT409":
+                raise StravaOAuthExchangeError("Finish disconnecting before reconnecting.") from exc
+            raise
 
     # ── Status / auth resolution ─────────────────────────────────
 
@@ -291,6 +304,7 @@ class StravaOAuthService:
         connection = await run_in_threadpool(self._repository.get_active_connection, user_id)
         if connection is None:
             raise StravaNotConnectedError("Strava is not connected.")
+        self._require_sync_allowed(connection)
         if not has_required_activity_scope(connection.scopes):
             raise StravaReconnectRequiredError("Reconnect Strava and grant activity read access.")
         access_token, connection = await self._ensure_fresh_token(connection)
@@ -339,6 +353,7 @@ class StravaOAuthService:
         )
         if reloaded is None or reloaded.id != connection.id:
             raise StravaReconnectRequiredError("Strava connection changed. Restart sync.")
+        self._require_sync_allowed(reloaded)
         return reloaded
 
     # ── Activity fetch ───────────────────────────────────────────
@@ -402,29 +417,40 @@ class StravaOAuthService:
     # ── Disconnect / revocation ──────────────────────────────────
 
     async def disconnect(self, user_id: str) -> StravaDisconnectResult:
-        self._require_enabled()
+        self._require_credentials()
         connection = await run_in_threadpool(self._repository.get_active_connection, user_id)
         if connection is None:
-            return StravaDisconnectResult(
-                status=StravaConnectionStatus(connected=False), remote_revoked=True
-            )
+            return StravaDisconnectResult(status=StravaConnectionStatus(connected=False))
 
-        access_token = self._cipher().decrypt(connection.access_token_ciphertext)
-        try:
-            await self._revoke(access_token)
-        except StravaSyncError:
-            # Retryable upstream failure: keep credentials so a retry can revoke,
-            # but block reads by leaving the connection marked pending.
-            logger.warning("strava remote revocation deferred user_id=%s", user_id)
-            return StravaDisconnectResult(
-                status=self._status_from_record(connection, disconnect_pending=True),
-                remote_revoked=False,
-            )
+        # Use the current credentials returned by the pending transition: a token
+        # rotation may have completed since we first read the connection.
+        pending = await run_in_threadpool(self._repository.mark_disconnect_pending, connection.id)
+        if pending is None:
+            raise StravaReconnectRequiredError("Strava connection changed. Retry disconnect.")
+        if pending.remote_revoked_at is None:
+            access_token = self._cipher().decrypt(pending.access_token_ciphertext)
+            try:
+                await self._revoke(access_token)
+            except StravaSyncError:
+                logger.warning("strava remote revocation deferred user_id=%s", user_id)
+                return StravaDisconnectResult(status=self._status_from_record(pending))
+            # Remember upstream success before the purge. If the purge fails, a
+            # retry must not depend on Strava accepting an already-revoked token.
+            await run_in_threadpool(self._repository.mark_remotely_revoked, pending.id)
 
-        await run_in_threadpool(self._repository.revoke_active_connection, user_id)
+        deleted = await run_in_threadpool(self._repository.finish_disconnect, user_id, pending.id)
+        if deleted is None:
+            current = await run_in_threadpool(self._repository.get_active_connection, user_id)
+            if current is not None:
+                raise StravaReconnectRequiredError("Strava connection changed. Retry disconnect.")
         return StravaDisconnectResult(
-            status=StravaConnectionStatus(connected=False), remote_revoked=True
+            status=StravaConnectionStatus(connected=False), deleted_activities=deleted or 0
         )
+
+    @staticmethod
+    def _require_sync_allowed(connection: StravaConnectionRecord) -> None:
+        if connection.disconnect_pending:
+            raise StravaReconnectRequiredError("Strava disconnect is pending. Retry disconnect.")
 
     # ── HTTP helpers ─────────────────────────────────────────────
 
@@ -516,6 +542,10 @@ class StravaOAuthService:
     def _require_enabled(self) -> None:
         if not settings.strava_integration_enabled:
             raise StravaConfigurationError("Strava integration is not enabled.")
+        self._require_credentials()
+
+    @staticmethod
+    def _require_credentials() -> None:
         if (
             not settings.strava_client_id.strip()
             or not settings.strava_client_secret.strip()
@@ -535,14 +565,12 @@ class StravaOAuthService:
         return f"{settings.base_url.rstrip('/')}/api/strava/callback"
 
     @staticmethod
-    def _status_from_record(
-        record: StravaConnectionRecord | None, *, disconnect_pending: bool = False
-    ) -> StravaConnectionStatus:
+    def _status_from_record(record: StravaConnectionRecord | None) -> StravaConnectionStatus:
         if record is None:
             return StravaConnectionStatus(connected=False)
         return StravaConnectionStatus(
             connected=True,
-            disconnect_pending=disconnect_pending,
+            disconnect_pending=record.disconnect_pending,
             connected_at=record.connected_at,
             last_sync_at=record.last_sync_at,
             strava_athlete_id=record.strava_athlete_id,

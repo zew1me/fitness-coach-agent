@@ -92,17 +92,31 @@ class StravaRepository:
             "user_id", user_id
         ).is_("revoked_at", "null").execute()
 
-    def revoke_active_connection(self, user_id: str) -> bool:
-        now = datetime.now(UTC).isoformat()
+    def mark_disconnect_pending(self, connection_id: str) -> StravaConnectionRecord | None:
         response = (
             self._require_client()
             .table(self._table)
-            .update({"revoked_at": now, "updated_at": now})
-            .eq("user_id", user_id)
+            .update({"disconnect_pending": True})
+            .eq("id", connection_id)
             .is_("revoked_at", "null")
             .execute()
         )
-        return bool(response.data or [])
+        return self._parse_connection(response.data[0]) if response.data else None
+
+    def mark_remotely_revoked(self, connection_id: str) -> None:
+        self._require_client().table(self._table).update(
+            {"remote_revoked_at": datetime.now(UTC).isoformat()}
+        ).eq("id", connection_id).eq("disconnect_pending", True).is_("revoked_at", "null").execute()
+
+    def finish_disconnect(self, user_id: str, connection_id: str) -> int | None:
+        response = (
+            self._require_client()
+            .rpc(
+                "finish_strava_disconnect", {"p_user_id": user_id, "p_connection_id": connection_id}
+            )
+            .execute()
+        )
+        return response.data
 
     def _build_client(self) -> Client | None:
         if not settings.supabase_url or not settings.supabase_service_role_key:

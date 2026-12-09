@@ -125,6 +125,8 @@ class StravaConnectionRecord(BaseModel):
     connected_at: datetime
     updated_at: datetime
     last_sync_at: datetime | None = None
+    disconnect_pending: bool = False
+    remote_revoked_at: datetime | None = None
     revoked_at: datetime | None = None
 
 

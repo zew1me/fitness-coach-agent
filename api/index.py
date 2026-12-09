@@ -992,23 +992,9 @@ async def strava_status(
 async def strava_disconnect(
     user_context: UserContext = Depends(require_user_context),
 ) -> Mapping[str, object]:
-    user_id = user_context.user_id
-    try:
-        result = await strava_service.disconnect(user_id)
-    except StravaConfigurationError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except StravaRepositoryNotConfiguredError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-    deleted_activities = 0
-    if result.remote_revoked:
-        deleted_activities = await _activity_repo_call(
-            repo.delete_strava_activities(user_id),
-            detail="Failed to purge Strava activities.",
-            log_message=f"delete_strava_activities failed for user_id={user_id}",
-        )
+    result = await _strava_api_call(strava_service.disconnect(user_context.user_id))
     payload = result.status.model_dump(mode="json")
-    payload["deleted_activities"] = deleted_activities
+    payload["deleted_activities"] = result.deleted_activities
     return payload
 
 

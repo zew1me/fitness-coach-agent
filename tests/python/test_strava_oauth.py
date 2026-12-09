@@ -63,6 +63,7 @@ class InMemoryStravaRepository:
             if (
                 row.id == connection_id
                 and row.revoked_at is None
+                and not row.disconnect_pending
                 and row.expires_at == expected_expires_at
             ):
                 row.access_token_ciphertext = rotation.access_token_ciphertext
@@ -77,12 +78,25 @@ class InMemoryStravaRepository:
         if row is not None:
             row.last_sync_at = datetime.now(UTC)
 
-    def revoke_active_connection(self, user_id: str) -> bool:
+    def mark_disconnect_pending(self, connection_id: str) -> StravaConnectionRecord | None:
+        for row in self.rows:
+            if row.id == connection_id and row.revoked_at is None:
+                row.disconnect_pending = True
+                return row
+        return None
+
+    def mark_remotely_revoked(self, connection_id: str) -> None:
+        for row in self.rows:
+            if row.id == connection_id and row.revoked_at is None:
+                row.remote_revoked_at = datetime.now(UTC)
+
+    def finish_disconnect(self, user_id: str, connection_id: str) -> int | None:
         row = self.get_active_connection(user_id)
-        if row is None:
-            return False
+        if row is None or row.id != connection_id or not row.remote_revoked_at:
+            return None
         row.revoked_at = datetime.now(UTC)
-        return True
+        row.disconnect_pending = False
+        return 2
 
 
 @pytest.fixture
@@ -388,7 +402,11 @@ async def test_refresh_recovers_concurrent_rotation_on_same_connection(status_co
 
 
 @pytest.mark.asyncio
-async def test_disconnect_revokes_remote_and_local() -> None:
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_disconnect_revokes_remote_and_local(
+    enabled: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("backend.services.strava.settings.strava_integration_enabled", enabled)
     repo = InMemoryStravaRepository()
     _seed_connection(repo, expires_at=datetime.now(UTC) + timedelta(hours=5))
     revoke_requests: list[httpx.Request] = []
@@ -400,7 +418,7 @@ async def test_disconnect_revokes_remote_and_local() -> None:
     service = _service(repo, transport=httpx.MockTransport(handler))
     result = await service.disconnect("coach-user-1")
 
-    assert result.remote_revoked is True
+    assert result.deleted_activities == 2
     assert result.status.connected is False
     assert revoke_requests and str(revoke_requests[0].url).endswith("/oauth/revoke")
     assert revoke_requests[0].headers["authorization"] == "Basic c3RyYXZhLTEyMzpzdHJhdmEtc2VjcmV0"
@@ -423,7 +441,40 @@ async def test_disconnect_pending_when_remote_revocation_fails(status_code: int)
     service = _service(repo, transport=httpx.MockTransport(handler))
     result = await service.disconnect("coach-user-1")
 
-    assert result.remote_revoked is False
+    assert result.deleted_activities == 0
     assert result.status.disconnect_pending is True
     # Credentials retained so a retry can still revoke.
     assert repo.get_active_connection("coach-user-1") is not None
+
+    assert (await service.get_status("coach-user-1")).disconnect_pending
+    with pytest.raises(StravaReconnectRequiredError, match="disconnect is pending"):
+        await service.resolve_auth("coach-user-1")
+
+
+@pytest.mark.asyncio
+async def test_failed_purge_can_retry_without_revoking_twice() -> None:
+    class FailingPurgeRepository(InMemoryStravaRepository):
+        attempts = 0
+
+        def finish_disconnect(self, user_id: str, connection_id: str) -> int | None:
+            self.attempts += 1
+            if self.attempts == 1:
+                raise RuntimeError("temporary purge failure")
+            return super().finish_disconnect(user_id, connection_id)
+
+    repo = FailingPurgeRepository()
+    _seed_connection(repo, expires_at=datetime.now(UTC) + timedelta(hours=5))
+    revocations = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        revocations.append(request)
+        return httpx.Response(200)
+
+    service = _service(repo, transport=httpx.MockTransport(handler))
+    with pytest.raises(RuntimeError, match="temporary purge failure"):
+        await service.disconnect("coach-user-1")
+    assert (await service.get_status("coach-user-1")).disconnect_pending
+    result = await service.disconnect("coach-user-1")
+    assert result.deleted_activities == 2
+    assert not result.status.connected
+    assert len(revocations) == 1

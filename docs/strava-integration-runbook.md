@@ -107,15 +107,17 @@ flow — there is no static dev token bypass.
 
 `DELETE /api/strava/connection`:
 
-1. Decrypts the access token and calls `POST https://www.strava.com/oauth/revoke`
+1. Marks the active connection as disconnect-pending, blocking sync and reconnect,
+   then decrypts the access token and calls `POST https://www.strava.com/oauth/revoke`
    with HTTP Basic application credentials and a form-encoded `token`. Only a
    `200` response is treated as success.
 2. On an upstream failure (including `401`), credentials are retained and the
    endpoint returns `disconnect_pending: true` with reads still blocked; the
    athlete can retry.
-3. On success, the connection row is revoked and all `source='strava_sync'`
-   activities are purged. The response includes `deleted_activities`, shown to
-   the athlete as written confirmation.
+3. On success, records remote revocation, then revokes the local connection and
+   purges all `source='strava_sync'` activities in one database transaction. If
+   the purge fails, status still reports pending and retry resumes cleanup without
+   calling Strava again. The response includes `deleted_activities`.
 
 ## Rate limits
 

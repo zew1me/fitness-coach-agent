@@ -783,13 +783,52 @@ async def test_strava_sync_deduplicates_and_cannot_write_after_disconnect(
         "strava_api",
         "123:456",
     )
-    assert await repo.delete_strava_activities(other) == 0
+
+    async def finish(user: str, connection: str) -> int | None:
+        result = (
+            await repo._require_client()
+            .rpc("finish_strava_disconnect", {"p_user_id": user, "p_connection_id": connection})
+            .execute()
+        )
+        return result.data
+
+    assert await finish(owner, connection_id) is None  # Never purge before revocation.
+    await connections.update({"disconnect_pending": True}).eq("id", connection_id).execute()
+    with pytest.raises(PostgRESTAPIError) as pending:
+        await repo.create_strava_activity(activity, connection_id=connection_id)
+    assert pending.value.code == "PT409"
+    replacement = {
+        "p_user_id": owner,
+        "p_strava_athlete_id": 234,
+        "p_strava_athlete_name": None,
+        "p_scopes": ["activity:read"],
+        "p_access_token_ciphertext": "new",
+        "p_refresh_token_ciphertext": "new",
+        "p_token_type": "Bearer",
+        "p_expires_at": STARTED_AT.isoformat(),
+        "p_authorization_version": None,
+    }
+    with pytest.raises(PostgRESTAPIError) as blocked:
+        await repo._require_client().rpc("replace_strava_connection", replacement).execute()
+    assert blocked.value.code == "PT409"
     await (
-        connections.update({"revoked_at": STARTED_AT.isoformat()}).eq("id", connection_id).execute()
+        connections.update({"remote_revoked_at": STARTED_AT.isoformat()})
+        .eq("id", connection_id)
+        .execute()
     )
-    assert await repo.delete_strava_activities(owner) == 1
+    assert await finish(other, connection_id) is None
+    assert await finish(owner, connection_id) == 1
     with pytest.raises(PostgRESTAPIError) as excinfo:
         await repo.create_strava_activity(activity, connection_id=connection_id)
     assert excinfo.value.code == "PT409"
     assert await repo.list_activities(owner) == []
     assert await repo.list_live_activity_sources(owner, created.id) == []
+    later = await repo._require_client().rpc("replace_strava_connection", replacement).execute()
+    later_id = later.data["id"]
+    saved = await repo.create_strava_activity(
+        _ride(owner, source="strava_sync", source_file_key="strava:234:567"),
+        connection_id=later_id,
+    )
+    assert saved is not None
+    assert await finish(owner, connection_id) is None
+    assert [item.id for item in await repo.list_activities(owner)] == [saved.id]

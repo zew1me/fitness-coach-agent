@@ -19,6 +19,8 @@ create table public.strava_connections (
   connected_at timestamptz not null default timezone('utc', now()),
   updated_at timestamptz not null default timezone('utc', now()),
   last_sync_at timestamptz,
+  disconnect_pending boolean not null default false,
+  remote_revoked_at timestamptz,
   revoked_at timestamptz
 );
 
@@ -66,6 +68,7 @@ as $$
 declare
   new_connection public.strava_connections%rowtype;
   replacement_time timestamptz := now();
+  pending boolean;
 begin
   if nullif(p_user_id, '') is null then
     raise exception 'user_id is required to replace a Strava connection'
@@ -91,6 +94,14 @@ begin
   perform pg_advisory_xact_lock(
     hashtextextended('strava_connections:' || p_user_id, 0)
   );
+
+  -- Lock before inspecting pending so a concurrent disconnect cannot slip between
+  -- the check and replacement. The disconnect keeps this row active for retries.
+  select disconnect_pending into pending from public.strava_connections
+  where user_id = p_user_id and revoked_at is null for update;
+  if pending then
+    raise exception 'Finish disconnecting Strava before reconnecting' using errcode = 'PT409';
+  end if;
 
   update public.strava_connections
   set
@@ -175,6 +186,7 @@ begin
     updated_at = now()
   where id = p_connection_id
     and revoked_at is null
+    and not disconnect_pending
     and expires_at = p_expected_expires_at
   returning * into rotated;
 

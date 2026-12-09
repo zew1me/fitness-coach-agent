@@ -131,6 +131,7 @@ begin
   select strava_athlete_id into v_athlete_id
   from public.strava_connections
   where id = p_connection_id and user_id = p_user_id and revoked_at is null
+    and not disconnect_pending
   for update;
   if not found then
     raise exception 'Strava connection is no longer active' using errcode = 'PT409';
@@ -147,3 +148,35 @@ revoke all on function public.create_strava_activity_with_source(text, uuid, jso
   from public, anon, authenticated;
 grant execute on function public.create_strava_activity_with_source(text, uuid, jsonb, jsonb)
   to service_role;
+
+
+-- Order the purge against replacement using the same per-athlete lock. Only
+-- the generation that was remotely revoked can authorize a purge. Marking it
+-- revoked and deleting its user's imports commit (or roll back) together.
+create function public.finish_strava_disconnect(p_user_id text, p_connection_id uuid)
+returns integer
+language plpgsql
+set search_path = ''
+as $$
+declare
+  deleted integer;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('strava_connections:' || p_user_id, 0));
+
+  update public.strava_connections
+  set revoked_at = now(), disconnect_pending = false
+  where user_id = p_user_id and id = p_connection_id and revoked_at is null
+    and disconnect_pending and remote_revoked_at is not null;
+  if not found then
+    return null;
+  end if;
+
+  delete from public.activities where user_id = p_user_id and source = 'strava_sync';
+  get diagnostics deleted = row_count;
+  return deleted;
+end;
+$$;
+
+revoke all on function public.finish_strava_disconnect(text, uuid)
+  from public, anon, authenticated;
+grant execute on function public.finish_strava_disconnect(text, uuid) to service_role;

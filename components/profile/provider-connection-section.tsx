@@ -156,14 +156,14 @@ function ConnectedProviderStatus({
       ))}
       {state.disconnectPending && (
         <p className={styles.error}>
-          Disconnect is pending — {title} access could not be revoked yet. Retry
-          to complete removal.
+          Disconnect is pending — retry to finish removing {title} access and
+          imported activities.
         </p>
       )}
       <div className={styles.connectionActions}>
         <button
           className={styles.confirmBtn}
-          disabled={action !== null}
+          disabled={action !== null || state.disconnectPending}
           onClick={onSync}
           type="button"
         >
