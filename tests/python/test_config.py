@@ -4,9 +4,12 @@ from pydantic import ValidationError
 from backend.config import Settings
 
 
-def test_settings_rejects_placeholder_jwt_secret_when_strava_enabled() -> None:
-    with pytest.raises(ValidationError, match="APP_JWT_SECRET must not use the placeholder"):
-        Settings(strava_integration_enabled=True, app_jwt_secret=" replace-me ")
+@pytest.mark.parametrize("secret", [" replace-me ", "", " \t"])
+def test_settings_rejects_unusable_jwt_secret_when_strava_enabled(secret: str) -> None:
+    with pytest.raises(
+        ValidationError, match="APP_JWT_SECRET must not be blank or use the placeholder"
+    ):
+        Settings(strava_integration_enabled=True, app_jwt_secret=secret)
 
 
 def test_settings_accepts_non_placeholder_jwt_secret_when_strava_enabled() -> None:

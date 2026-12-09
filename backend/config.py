@@ -66,9 +66,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_oauth_jwt_secret(self) -> Self:
-        if self.strava_integration_enabled and self.app_jwt_secret.strip() == "replace-me":
+        if self.strava_integration_enabled and self.app_jwt_secret.strip() in {"", "replace-me"}:
             raise ValueError(
-                "APP_JWT_SECRET must not use the placeholder value when Strava is enabled"
+                "APP_JWT_SECRET must not be blank or use the placeholder value"
+                " when Strava is enabled"
             )
         return self
 
