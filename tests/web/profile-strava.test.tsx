@@ -17,6 +17,7 @@ const coachApiMocks = vi.hoisted(() => ({
   disconnectIntervals: vi.fn(),
   disconnectStrava: vi.fn(),
   fetchBrowserToken: vi.fn(),
+  loadAthleteSummary: vi.fn(),
   loadFitnessMetrics: vi.fn(),
   loadIntervalsStatus: vi.fn(),
   loadStravaStatus: vi.fn(),
@@ -57,7 +58,10 @@ beforeEach(() => {
     access_token: "token-1",
     user_id: "coach-user-1",
   });
-  coachApiMocks.loadFitnessMetrics.mockResolvedValue(EMPTY_METRICS);
+  coachApiMocks.loadAthleteSummary.mockResolvedValue({
+    profile: null,
+    fitnessMetrics: EMPTY_METRICS,
+  });
   coachApiMocks.loadIntervalsStatus.mockResolvedValue({
     connected: false,
     scopes: [],
@@ -135,6 +139,12 @@ describe("ProfilePage Strava connection", () => {
   it("shows the disclosure and connect action when disconnected", async () => {
     render(<ProfilePage />);
 
+    await waitFor(() =>
+      expect(coachApiMocks.loadAthleteSummary).toHaveBeenCalledWith(
+        "coach-user-1",
+      ),
+    );
+    expect(screen.queryByText("Unable to load profile")).toBeNull();
     const section = await waitFor(stravaSection);
     expect(within(section).getByText(/Not connected/i)).toBeTruthy();
     expect(
