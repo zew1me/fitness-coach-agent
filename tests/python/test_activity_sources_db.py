@@ -832,3 +832,37 @@ async def test_strava_sync_deduplicates_and_cannot_write_after_disconnect(
     assert saved is not None
     assert await finish(owner, connection_id) is None
     assert [item.id for item in await repo.list_activities(owner)] == [saved.id]
+
+
+@pytest.mark.asyncio
+async def test_strava_activity_does_not_generate_coach_notice(
+    repo: SupabaseRepository, athletes: tuple[str, str]
+) -> None:
+    owner, _ = athletes
+    client = repo._require_client()
+    connection = (
+        await client.table("strava_connections")
+        .insert(
+            {
+                "user_id": owner,
+                "strava_athlete_id": 123,
+                "access_token_ciphertext": "test",
+                "refresh_token_ciphertext": "test",
+                "expires_at": STARTED_AT.isoformat(),
+            }
+        )
+        .execute()
+    )
+    strava = await repo.create_strava_activity(
+        _ride(owner, source="strava_sync", source_file_key="strava:123:456"),
+        connection_id=connection.data[0]["id"],
+    )
+    assert strava is not None
+    await repo.create_activity(_ride(owner, source="manual"))
+    await repo.create_intervals_activity(
+        _ride(owner, source="intervals_sync", source_file_key="intervals:notice")
+    )
+    notices = (
+        await client.table("coach_data_changes").select("source").eq("user_id", owner).execute()
+    )
+    assert sorted(notice["source"] for notice in notices.data) == ["intervals_sync", "manual"]

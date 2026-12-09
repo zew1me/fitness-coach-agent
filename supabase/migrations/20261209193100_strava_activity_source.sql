@@ -180,3 +180,10 @@ $$;
 revoke all on function public.finish_strava_disconnect(text, uuid)
   from public, anon, authenticated;
 grant execute on function public.finish_strava_disconnect(text, uuid) to service_role;
+
+-- The existing activity trigger normalizes unknown sources to 'other', so
+-- exclude Strava before even payload-free dates/counts can reach coach context.
+drop trigger activities_coach_data_change on public.activities;
+create trigger activities_coach_data_change after insert or update on public.activities
+  for each row when (new.source <> 'strava_sync')
+  execute function public.capture_coach_data_change();

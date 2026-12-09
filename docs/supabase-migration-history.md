@@ -1115,4 +1115,6 @@ registers `strava_api`, and extends bootstrap provenance. The service-only
 the canonical `create_activity_with_source` writer. After remote revocation,
 `finish_strava_disconnect` atomically revokes the expected connection and
 purges Strava imports under the replacement lock; evidence rows cascade.
+The activity change-notice trigger skips Strava rows so their dates and counts
+never enter coach context.
 These migrations must be applied before enabling Strava in any environment.
