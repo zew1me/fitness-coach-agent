@@ -305,7 +305,14 @@ class StravaOAuthService:
             return cipher.decrypt(connection.access_token_ciphertext), connection
 
         refresh_token = cipher.decrypt(connection.refresh_token_ciphertext)
-        refreshed = await self._refresh_tokens(refresh_token)
+        try:
+            refreshed = await self._refresh_tokens(refresh_token)
+        except StravaReconnectRequiredError:
+            # Strava may reject an old token after a concurrent refresh saved a new pair.
+            reloaded = await self._reload_rotation(connection)
+            if reloaded.refresh_token_ciphertext == connection.refresh_token_ciphertext:
+                raise
+            return cipher.decrypt(reloaded.access_token_ciphertext), reloaded
         rotation = StravaTokenRotation(
             access_token_ciphertext=cipher.encrypt(refreshed.access_token),
             refresh_token_ciphertext=cipher.encrypt(refreshed.refresh_token),
@@ -323,12 +330,16 @@ class StravaOAuthService:
 
         # A concurrent refresh already rotated the token; reload and use theirs so
         # we never race a stale-token write against a newer one.
+        reloaded = await self._reload_rotation(connection)
+        return cipher.decrypt(reloaded.access_token_ciphertext), reloaded
+
+    async def _reload_rotation(self, connection: StravaConnectionRecord) -> StravaConnectionRecord:
         reloaded = await run_in_threadpool(
             self._repository.get_active_connection, connection.user_id
         )
-        if reloaded is None:
-            raise StravaReconnectRequiredError("Strava connection is no longer active.")
-        return cipher.decrypt(reloaded.access_token_ciphertext), reloaded
+        if reloaded is None or reloaded.id != connection.id:
+            raise StravaReconnectRequiredError("Strava connection changed. Restart sync.")
+        return reloaded
 
     # ── Activity fetch ───────────────────────────────────────────
 

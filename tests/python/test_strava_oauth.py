@@ -334,6 +334,60 @@ async def test_refresh_rejection_marks_reconnect_required() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [200, 400])
+async def test_refresh_never_adopts_a_replacement_connection(status_code: int) -> None:
+    repo = InMemoryStravaRepository()
+    _seed_connection(repo, expires_at=datetime.now(UTC) - timedelta(minutes=1))
+    expiry = datetime.now(UTC) + timedelta(hours=5)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        _seed_connection(repo, expires_at=expiry, refresh="replacement-refresh")
+        return httpx.Response(
+            status_code,
+            json={
+                "access_token": "access",
+                "refresh_token": "refresh",
+                "expires_at": int(expiry.timestamp()),
+            },
+        )
+
+    service = _service(repo, transport=httpx.MockTransport(handler))
+    with pytest.raises(StravaReconnectRequiredError, match="connection changed"):
+        await service.resolve_auth("coach-user-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [200, 400])
+async def test_refresh_recovers_concurrent_rotation_on_same_connection(status_code: int) -> None:
+    repo = InMemoryStravaRepository()
+    seeded = _seed_connection(repo, expires_at=datetime.now(UTC) - timedelta(minutes=1))
+    expiry = datetime.now(UTC) + timedelta(hours=5)
+    cipher = TokenCipher("strava-enc-secret")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        repo.rows[0] = seeded.model_copy(
+            update={
+                "access_token_ciphertext": cipher.encrypt("winning-access"),
+                "refresh_token_ciphertext": cipher.encrypt("winning-refresh"),
+                "expires_at": expiry,
+            }
+        )
+        return httpx.Response(
+            status_code,
+            json={
+                "access_token": "stale-access",
+                "refresh_token": "stale-refresh",
+                "expires_at": int(expiry.timestamp()),
+            },
+        )
+
+    service = _service(repo, transport=httpx.MockTransport(handler))
+    auth = await service.resolve_auth("coach-user-1")
+    assert auth.connection.id == seeded.id
+    assert auth.access_token == "winning-access"
+
+
+@pytest.mark.asyncio
 async def test_disconnect_revokes_remote_and_local() -> None:
     repo = InMemoryStravaRepository()
     _seed_connection(repo, expires_at=datetime.now(UTC) + timedelta(hours=5))
