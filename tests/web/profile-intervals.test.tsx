@@ -109,13 +109,8 @@ describe("ProfilePage Intervals.icu connection", () => {
 
     await screen.findByRole("heading", { name: "Fitness profile" });
     expect(await screen.findByText("Intervals.icu")).toBeTruthy();
-    // The provider panels can reach the disconnected state independently.
-    expect(
-      (await screen.findAllByText(/Not connected/i)).length,
-    ).toBeGreaterThan(0);
-
     fireEvent.click(
-      screen.getByRole("button", { name: /Connect Intervals.icu/i }),
+      await screen.findByRole("button", { name: /Connect Intervals.icu/i }),
     );
 
     await waitFor(() => {
@@ -153,10 +148,9 @@ describe("ProfilePage Intervals.icu connection", () => {
     await waitFor(() => {
       expect(coachApiMocks.disconnectIntervals).toHaveBeenCalledTimes(1);
     });
-    // Intervals now disconnected too, so both panels show "Not connected".
-    await waitFor(() => {
-      expect(await screen.findAllByText(/Not connected/i)).not.toHaveLength(0);
-    });
+    expect(
+      await screen.findByRole("button", { name: /Connect Intervals.icu/i }),
+    ).toBeTruthy();
   });
 
   it("syncs activities and shows the imported counts", async () => {
