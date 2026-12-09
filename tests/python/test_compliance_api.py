@@ -498,7 +498,8 @@ class TestResolvePlanWorkout:
         assert response.status_code == 404
         assert repo.workout_updates == []
 
-    async def test_guessed_strava_activity_id_cannot_be_linked(self, monkeypatch) -> None:
+    @pytest.mark.parametrize("outcome", ["completed", "skipped"])
+    async def test_guessed_strava_activity_id_cannot_be_used(self, monkeypatch, outcome) -> None:
         canary = "STRAVA_RESOLVE_AI_CANARY_998877"
         repo = ComplianceRepository(
             plan=_plan(),
@@ -518,7 +519,7 @@ class TestResolvePlanWorkout:
             "/api/engine/resolve-plan-workout",
             {
                 "plan_workout_id": WORKOUT_ID,
-                "outcome": "completed",
+                "outcome": outcome,
                 "activity_id": canary,
                 "source": "coach",
             },

@@ -4036,7 +4036,7 @@ class ResolvePlanWorkoutRequest(BaseModel):
 async def _apply_workout_resolution(
     user_id: str, workout: PlanWorkout, payload: ResolvePlanWorkoutRequest
 ) -> PlanWorkout:
-    if payload.outcome == "completed" and payload.activity_id:
+    if payload.activity_id is not None:
         await _get_activity_for_ai(user_id, payload.activity_id)
     return await repo.resolve_plan_workout_atomic(
         user_id=user_id,
