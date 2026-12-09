@@ -3,7 +3,7 @@ import { z } from "zod";
 import { coachToolDefinitions } from "./tools";
 import type { AthleteContextBundle } from "./types";
 
-export const internalSpecialistRoleSchema = z.enum([
+const internalSpecialistRoleSchema = z.enum([
   "intake",
   "nutrition",
   "recovery",
@@ -13,20 +13,18 @@ export type InternalSpecialistRole = z.infer<
   typeof internalSpecialistRoleSchema
 >;
 
-export const specialistDelegationSchema = z
-  .object({
-    role: internalSpecialistRoleSchema,
-    objective: z.string().min(1),
-    conversationDetails: z.array(z.string()),
-    constraintsAndPriorDecisions: z.array(z.string()),
-    unresolvedQuestions: z.array(z.string()),
-    relevantCoachingMemoryIds: z.array(z.string()),
-  })
-  .strict();
+const specialistDelegationSchema = z.strictObject({
+  role: internalSpecialistRoleSchema,
+  objective: z.string().min(1),
+  conversationDetails: z.array(z.string()),
+  constraintsAndPriorDecisions: z.array(z.string()),
+  unresolvedQuestions: z.array(z.string()),
+  relevantCoachingMemoryIds: z.array(z.string()),
+});
 
-export const delegationPlanSchema = z
-  .object({ delegations: z.array(specialistDelegationSchema).max(2) })
-  .strict();
+export const delegationPlanSchema = z.strictObject({
+  delegations: z.array(specialistDelegationSchema).max(2),
+});
 
 export type SpecialistDelegation = z.infer<typeof specialistDelegationSchema>;
 export type DelegationPlan = z.infer<typeof delegationPlanSchema>;
@@ -158,6 +156,19 @@ function isOptionalField(schema: z.ZodTypeAny): boolean {
   return schema instanceof z.ZodOptional;
 }
 
+// Renders the allowed values of an enum field (e.g. `goal_type?: event|...`).
+// proposedUpdate.input is a JSON-encoded string, so OpenAI's structured
+// output cannot constrain the values inside it; this hint is the specialist's
+// only source for them. Without it a specialist guesses a natural word (such
+// as goal_type "race", issue #322) and the whole proposal is silently dropped
+// by repairSpecialistReport.
+function describeEnumValues(schema: z.ZodTypeAny): string {
+  const unwrapped = unwrap(schema);
+  return unwrapped instanceof z.ZodEnum
+    ? `: ${(unwrapped.options as readonly string[]).join("|")}`
+    : "";
+}
+
 // Renders a key map (e.g. "{fields: {display_name, ...}}"), recursing up to
 // `depth` levels, so the specialist prompt can show each write tool's actual
 // key names instead of leaving the model to guess the wrapper structure.
@@ -174,7 +185,7 @@ function describeShape(schema: z.ZodTypeAny, depth: number): string {
           unwrap(value as z.ZodTypeAny) instanceof z.ZodArray ||
           unwrap(value as z.ZodTypeAny) instanceof z.ZodRecord
             ? `: ${describeShape(value as z.ZodTypeAny, depth - 1)}`
-            : ""
+            : describeEnumValues(value as z.ZodTypeAny)
         }`,
     );
     return `{${entries.join(", ")}}`;
@@ -237,15 +248,13 @@ const proposedUpdateInputSchema = z.preprocess(
 // ever sees the raw data. proposedUpdateWireSchema is the structural-only
 // schema safe to use as `outputType`; proposedUpdateSchema below layers the
 // semantic refinements on top, applied by us afterward.
-const proposedUpdateWireSchema = z
-  .object({
-    input: proposedUpdateInputSchema,
-    rationale: z.string().min(1),
-    toolName: proposedWriteToolNameSchema,
-  })
-  .strict();
+const proposedUpdateWireSchema = z.strictObject({
+  input: proposedUpdateInputSchema,
+  rationale: z.string().min(1),
+  toolName: proposedWriteToolNameSchema,
+});
 
-export const proposedUpdateSchema = proposedUpdateWireSchema.superRefine(
+const proposedUpdateSchema = proposedUpdateWireSchema.superRefine(
   (update, context) => {
     let parsed: unknown;
     try {
@@ -297,25 +306,21 @@ export const proposedUpdateSchema = proposedUpdateWireSchema.superRefine(
 // Structural-only schema — safe to pass as an Agent's `outputType`. See the
 // comment on proposedUpdateWireSchema above for why the semantic refinements
 // must not be included here.
-export const specialistReportWireSchema = z
-  .object({
-    confidence: z.enum(["low", "medium", "high"]),
-    proposedUpdates: z.array(proposedUpdateWireSchema),
-    risks: z.array(z.string()),
-    role: internalSpecialistRoleSchema,
-    summary: z.string().min(1),
-  })
-  .strict();
+export const specialistReportWireSchema = z.strictObject({
+  confidence: z.enum(["low", "medium", "high"]),
+  proposedUpdates: z.array(proposedUpdateWireSchema),
+  risks: z.array(z.string()),
+  role: internalSpecialistRoleSchema,
+  summary: z.string().min(1),
+});
 
-export const specialistReportSchema = z
-  .object({
-    confidence: z.enum(["low", "medium", "high"]),
-    proposedUpdates: z.array(proposedUpdateSchema),
-    risks: z.array(z.string()),
-    role: internalSpecialistRoleSchema,
-    summary: z.string().min(1),
-  })
-  .strict();
+export const specialistReportSchema = z.strictObject({
+  confidence: z.enum(["low", "medium", "high"]),
+  proposedUpdates: z.array(proposedUpdateSchema),
+  risks: z.array(z.string()),
+  role: internalSpecialistRoleSchema,
+  summary: z.string().min(1),
+});
 
 export type SpecialistReport = z.infer<typeof specialistReportSchema>;
 
@@ -427,6 +432,12 @@ type RecoveryContextSlice = {
   computed_age: AthleteContextBundle["computed_age"];
   ctl_ceiling_guidance: AthleteContextBundle["ctl_ceiling_guidance"];
   current_load: AthleteContextBundle["current_load"];
+  hrv_history?: AthleteContextBundle["hrv_history"];
+  profile: {
+    injuries_rehab:
+      | AthleteContextBundle["profile"]["injuries_rehab"]
+      | undefined;
+  };
   recent_recovery: AthleteContextBundle["recent_recovery"];
 };
 
@@ -436,6 +447,9 @@ type WorkoutContextSlice = {
   current_load: AthleteContextBundle["current_load"];
   goals: AthleteContextBundle["goals"];
   profile: {
+    injuries_rehab:
+      | AthleteContextBundle["profile"]["injuries_rehab"]
+      | undefined;
     primary_sports: AthleteContextBundle["profile"]["primary_sports"];
     weekly_available_hours:
       | AthleteContextBundle["profile"]["weekly_available_hours"]
@@ -453,6 +467,9 @@ type LeadContextSlice = {
   profile: {
     coaching_state: AthleteContextBundle["profile"]["coaching_state"];
     display_name: AthleteContextBundle["profile"]["display_name"] | undefined;
+    injuries_rehab:
+      | AthleteContextBundle["profile"]["injuries_rehab"]
+      | undefined;
     primary_sports: AthleteContextBundle["profile"]["primary_sports"];
     weekly_available_hours:
       | AthleteContextBundle["profile"]["weekly_available_hours"]

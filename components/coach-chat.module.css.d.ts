@@ -1,4 +1,3 @@
-/* eslint-disable import/no-default-export */
 declare const styles: {
   readonly actionRow: string;
   readonly accountButton: string;
@@ -42,7 +41,6 @@ declare const styles: {
   readonly fieldInput: string;
   readonly fieldLabel: string;
   readonly frame: string;
-  readonly ghostButton: string;
   readonly historyLoadButton: string;
   readonly hiddenInput: string;
   readonly landingCard: string;
@@ -68,20 +66,21 @@ declare const styles: {
   readonly primaryButton: string;
   readonly rowAssistant: string;
   readonly rowUser: string;
-  readonly secondaryButton: string;
   readonly sendButton: string;
   readonly sendButtonText: string;
   readonly sendIcon: string;
-  readonly settingsButton: string;
   readonly shell: string;
   readonly starterButton: string;
   readonly starterRow: string;
+  readonly thinkingDot: string;
+  readonly thinkingIndicator: string;
   readonly topbar: string;
   readonly topbarActions: string;
   readonly uploadBadge: string;
   readonly uploadChip: string;
   readonly uploadRow: string;
   readonly uploadStatus: string;
+  readonly uploadSpinner: string;
   readonly waitingStatus: string;
   readonly userBubble: string;
 };

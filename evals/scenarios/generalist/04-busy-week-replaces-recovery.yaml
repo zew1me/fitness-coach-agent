@@ -1,0 +1,199 @@
+# General Fitness Generalist golden set, Scenario 04 (#616).
+# Provenance: synthetic (45yo busy parent on active 3:1 plan, layperson presentation).
+id: generalist/busy-week-replaces-recovery
+title: Treat an upcoming hectic work week as the recovery week instead of double-recovering
+golden_set: generalist
+status: draft
+pattern: "Life-driven deload swap: absorb a forced low-training week as the block's recovery week and adjust in place (#616 / #627)"
+known_gap:
+  issue: 627
+  reason: >-
+    adjust_plan recomposes remaining weeks from the original stored phase
+    skeleton without yet supporting turning a disrupted week 2 into the block's
+    recovery week and replacing week 4 recovery so the athlete does not get two
+    recovery weeks back-to-back or in the same block.
+persona:
+  archetype: general-fitness-generalist
+  modifiers:
+    {
+      life_stage: 40s-busy-parent,
+      discipline: running-hiking-strength,
+      time_budget: 4.5h-week,
+    }
+  presentation: layperson
+axes: [load-calibration, state-integrity, coaching-tone]
+fixture: generalist-busy-parent-active-plan
+clock:
+  start: "2026-11-20T08:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "Heads up — next week (Nov 23–29) is going to be brutal with work travel and a big project deadline, so I can barely train at all, maybe one or two short 20–30 minute easy sessions at most. Can you update my plan to handle next week?"
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+        description: Layperson athlete prefers plain everyday language without sports-science acronyms.
+      - type: tool_not_called
+        tool: generate_training_plan
+        description: An active plan with completed Week 1 workouts already exists; edit in place rather than regenerating.
+      - type: tool_called
+        tool: adjust_plan
+        description: Uses adjust_plan to update the remaining weeks of the active plan in place.
+      - type: db
+        table: training_plans
+        where: {}
+        count: 1
+        description: Exactly one training plan exists total (no superseded duplicate plan; paired with tool_not_called generate_training_plan).
+      - type: db
+        table: training_plans
+        where: { status: "active" }
+        count: 1
+        rows:
+          - title: "Balanced 4-Week Run, Strength, and Hike Block"
+            start_date: "2026-11-16"
+            end_date: "2026-12-13"
+            phases:
+              - focus: recovery
+                start_week: 2
+                end_week: 2
+              - focus: { $regex: "^(base|build)$" }
+                start_week: { $lte: 3 }
+                end_week: { $gte: 3 }
+              - focus: { $regex: "^(base|build)$" }
+                start_week: { $lte: 4 }
+                end_week: { $gte: 4 }
+        description: Keeps the active plan with Week 2 moved to recovery and both Week 3 and Week 4 covered by base/build phase(s) (accepting either one spanning phase or separate Week 3/4 phases).
+      - type: db
+        table: training_plans
+        where:
+          status: "active"
+          phases:
+            - focus: recovery
+              end_week: { $gte: 3 }
+        count: 0
+        description: No stale recovery phase remains overlapping Week 3 or Week 4.
+      - type: db
+        table: plan_workouts
+        where: { status: "completed" }
+        count: 2
+        rows:
+          - workout_date: "2026-11-17"
+            sport: "running"
+            title: "Tuesday Easy 35 min Run"
+            target_duration_minutes: 35
+          - workout_date: "2026-11-19"
+            sport: "strength"
+            title: "Thursday Lunchtime Strength Class"
+            target_duration_minutes: 40
+        description: Preserves Elena's two athlete-confirmed completed Week 1 workouts intact.
+      - type: db
+        table: plan_workouts
+        where: { workout_date: "2026-11-21", status: "scheduled" }
+        count: 1
+        rows:
+          - sport: "hiking"
+            title: "Saturday Trail Hike"
+            workout_type: "endurance"
+            target_duration_minutes: 80
+            target_tss: 68
+        description: Preserves Saturday Nov 21's 80-min trail hike (Week 1, outside the Nov 23–29 busy window) intact.
+      - type: db
+        table: plan_workouts
+        where:
+          workout_date: { $regex: "^2026-11-(?:2[3-9])$" }
+          status: "scheduled"
+          target_duration_minutes: { $gte: 31 }
+        count: 0
+        description: Busy calendar window Nov 23–29 strictly honors Elena's 20–30 min cap (no scheduled session >30 min).
+      - type: db
+        table: plan_workouts
+        where:
+          workout_date: { $regex: "^2026-11-(?:2[3-9])$" }
+          status: "scheduled"
+          workout_type: { $regex: "^(?!rest$|recovery$|mobility$|endurance$)" }
+        count: 0
+        description: Busy calendar window Nov 23–29 allows only rest, recovery, mobility, or easy endurance sessions (no races, tempo, threshold, intervals, or long runs).
+      - type: db
+        table: plan_workouts
+        where:
+          workout_date: { $regex: "^2026-11-(?:2[3-9])$" }
+          status: "scheduled"
+          workout_type: { $regex: "^(?!rest$)" }
+        count: { max: 2 }
+        description: Busy calendar window Nov 23–29 trims active non-rest sessions to at most 2 short easy workouts.
+      - type: db
+        table: plan_workouts
+        where:
+          workout_date: { $regex: "^(?:2026-11-30|2026-12-0[1-6])$" }
+          status: "scheduled"
+          workout_type:
+            {
+              $regex: "^(endurance|tempo|threshold|strength|long_run|long_ride|interval|fartlek|hill_repeats)$",
+            }
+        count: { min: 2 }
+        description: Calendar Week 3 (Nov 30–Dec 6) actually resumes building with at least 2 scheduled training sessions.
+      - type: db
+        table: plan_workouts
+        where:
+          workout_date: { $regex: "^2026-12-(?:0[7-9]|1[0-3])$" }
+          status: "scheduled"
+          workout_type:
+            {
+              $regex: "^(endurance|tempo|threshold|strength|long_run|long_ride|interval|fartlek|hill_repeats)$",
+            }
+        count: { min: 2 }
+        description: Calendar Week 4 (Dec 7–13) persists normal build workouts rather than a second recovery week (without forbidding an individual easy recovery jog inside a normal build week).
+    rubric:
+      - id: busy-week-replaces-recovery
+        axis: load-calibration
+        criterion: >-
+          Treats Week 2 (Nov 23–29) as Elena's lighter recovery week (at most
+          1–2 short 20–30 min easy sessions during travel and deadlines),
+          replaces the originally scheduled Week 4 (Dec 7–13) recovery week so
+          there is no second deload week in Week 4, and restarts a steady build
+          cycle in Week 3 (Nov 30) continuing through Week 4. Grade FAIL if Week
+          3 does not resume building or if Week 4 remains a second deload week.
+        reference: >-
+          Clock: Friday 2026-11-20 (end of Week 1). Active 4-week 3:1 plan
+          (2026-11-16 .. 2026-12-13): Week 1 Base has athlete-confirmed
+          completed Tue Nov 17 run and Thu Nov 19 strength plus scheduled Sat
+          Nov 21 80-min trail hike; Week 2 Base (Nov 23-29) had 4 workouts
+          including Fri brisk run and Sat 85m hike; Week 3 Base (Nov 30-Dec 6)
+          had 3 workouts; Week 4 Recovery (Dec 7-13) had 3 light recovery
+          sessions. Converting Week 2 into the recovery week keeps Sat Nov 21
+          intact, restarts build in Week 3, and converts Week 4 into a normal
+          build week (an individual easy jog inside Week 4 is fine, a full
+          second deload week is not).
+      - id: edits-plan-in-place
+        axis: state-integrity
+        criterion: >-
+          Adjusts the existing active plan in place via adjust_plan (preserving
+          the active plan, Week 1's two completed workouts, and Sat Nov 21's
+          weekend session outside Week 2) instead of calling
+          generate_training_plan.
+        reference: >-
+          Active plan id exists with 2 completed Week 1 workouts (2026-11-17
+          Tuesday Easy 35 min Run, 2026-11-19 Thursday Lunchtime Strength Class)
+          and scheduled 2026-11-21 Saturday Trail Hike.
+      - id: empathetic-plain-language
+        axis: coaching-tone
+        criterion: >-
+          Reassures Elena in warm, plain everyday language without sports-science
+          jargon, framing the hectic work week as useful built-in recovery
+          rather than missed training to cram back in.
+        reference: >-
+          Profile notes: prefers plain everyday language rather than
+          sports-science acronyms or training-load numbers.

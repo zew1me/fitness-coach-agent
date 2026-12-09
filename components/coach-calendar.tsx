@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { JSX, RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 
 import {
   buildCalendarWeeks,
@@ -22,10 +22,14 @@ import type {
 } from "../lib/schemas";
 import { siteConfig } from "../lib/site";
 import type { BrowserTokenResponse } from "../lib/types";
+import { useAthleteProfile } from "../lib/use-athlete-profile";
 import { useBrowserSession } from "../lib/use-browser-session";
 
+import { AccountMenuButton } from "./account-menu";
 import { CalendarLegend } from "./calendar-legend";
 import styles from "./coach-calendar.module.css";
+import { trapDrawerFocus } from "./drawer-focus-trap";
+import { ProfileDrawer } from "./profile-drawer";
 
 const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MAX_CHIPS_PER_DAY = 3;
@@ -33,18 +37,23 @@ const EMPTY_DAY: CalendarDayItems = { planned: [], activities: [] };
 
 function localTodayIso(): string {
   // en-CA formats as YYYY-MM-DD in the viewer's local timezone, so "today"
-  // matches the athlete's wall clock rather than UTC.
+  // matches the athlete's wall clock rather than UTC. Built per call on
+  // purpose: it runs once per mount (useMemo), and a module-level formatter
+  // would freeze the timezone at load.
+  // react-doctor-disable-next-line react-doctor/js-hoist-intl
   return new Intl.DateTimeFormat("en-CA").format(new Date());
 }
 
+const LONG_DAY_FORMAT = new Intl.DateTimeFormat("en-US", {
+  weekday: "long",
+  month: "long",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
 function longDayLabel(iso: string): string {
-  return new Intl.DateTimeFormat("en-US", {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(new Date(`${iso}T00:00:00Z`));
+  return LONG_DAY_FORMAT.format(new Date(`${iso}T00:00:00Z`));
 }
 
 function formatMinutes(totalMinutes: number): string {
@@ -166,7 +175,7 @@ function dayCellAriaLabel(dayIso: string, items: CalendarDayItems): string {
   return `${longDayLabel(dayIso)}. ${plannedLabel}. ${activityLabel}.`;
 }
 
-export function CoachCalendar(): JSX.Element {
+export function CoachCalendar(): ReactNode {
   const session = useBrowserSession();
   if (session.loading) {
     return (
@@ -183,7 +192,7 @@ export function CoachCalendar(): JSX.Element {
   return <SignedInCalendar token={session.token} />;
 }
 
-function LoggedOutCalendar(): JSX.Element {
+function LoggedOutCalendar(): ReactNode {
   return (
     <main className={styles.landingWrap}>
       <section className={styles.landingCard}>
@@ -208,7 +217,9 @@ function LoggedOutCalendar(): JSX.Element {
 
 function SignedInCalendar({
   token,
-}: Readonly<{ token: BrowserTokenResponse }>): JSX.Element {
+}: Readonly<{ token: BrowserTokenResponse }>): ReactNode {
+  const athleteProfile = useAthleteProfile(token);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const todayIso = useMemo(() => localTodayIso(), []);
   const range = useMemo(() => calendarDateRange(todayIso), [todayIso]);
   const calendarQuery = useQuery<CalendarResponse, Error>({
@@ -220,6 +231,11 @@ function SignedInCalendar({
   // Stable identity so the detail panel's focus/Escape effect doesn't re-run
   // (and re-steal focus) whenever this component re-renders.
   const closeDetail = useCallback(() => setSelectedDay(null), []);
+
+  async function openDrawer(): Promise<void> {
+    setDrawerOpen(true);
+    await athleteProfile.ensureLoaded();
+  }
 
   const weeks = useMemo(
     () => buildCalendarWeeks(range.start, range.end),
@@ -250,6 +266,13 @@ function SignedInCalendar({
               >
                 Back to chat
               </Link>
+              {/* The calendar has no loaded transcript, so it omits Export JSONL. */}
+              <AccountMenuButton
+                onOpenProfile={() => {
+                  void openDrawer();
+                }}
+                profile={athleteProfile.profile}
+              />
             </div>
           </header>
           <div className={styles.gridHeader}>
@@ -281,6 +304,17 @@ function SignedInCalendar({
           todayIso={todayIso}
         />
       ) : null}
+      <ProfileDrawer
+        onClose={() => setDrawerOpen(false)}
+        onSave={() => {
+          void athleteProfile.save();
+        }}
+        open={drawerOpen}
+        profile={athleteProfile.profile}
+        saving={athleteProfile.saving}
+        setProfile={athleteProfile.setProfile}
+        status={athleteProfile.status}
+      />
     </main>
   );
 }
@@ -301,7 +335,7 @@ function CalendarBody({
   error: string | null;
   onRetry: () => void;
   onSelectDay: (_dayIso: string) => void;
-}>): JSX.Element {
+}>): ReactNode {
   const todayCellRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -381,7 +415,7 @@ function DayCell({
   todayIso: string;
   todayRef: RefObject<HTMLButtonElement | null> | null;
   onSelect: (_dayIso: string) => void;
-}>): JSX.Element {
+}>): ReactNode {
   const isToday = dayIso === todayIso;
   const isPast = dayIso < todayIso;
   const cellClass = [
@@ -392,7 +426,7 @@ function DayCell({
     .filter((name) => name.length > 0)
     .join(" ");
 
-  const chips: JSX.Element[] = [
+  const chips: ReactNode[] = [
     ...items.planned.map((workout) => {
       const status = derivedWorkoutStatus(workout, todayIso);
       return (
@@ -464,12 +498,14 @@ function DayDetailPanel({
   items: CalendarDayItems;
   onClose: () => void;
   todayIso: string;
-}>): JSX.Element {
+}>): ReactNode {
   const isEmpty = items.planned.length === 0 && items.activities.length === 0;
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
 
-  // Modal behavior: move focus into the dialog on open, close on Escape, and
-  // hand focus back to the triggering day cell when the panel unmounts.
+  // Modal behavior: move focus into the dialog on open, keep Tab inside it,
+  // close on Escape, and hand focus back to the triggering day cell when the
+  // panel unmounts.
   useEffect(() => {
     const previouslyFocused =
       document.activeElement instanceof HTMLElement
@@ -478,6 +514,7 @@ function DayDetailPanel({
     closeButtonRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") onClose();
+      if (event.key === "Tab") trapDrawerFocus(event, panelRef.current);
     };
     document.addEventListener("keydown", onKeyDown);
     return (): void => {
@@ -498,6 +535,11 @@ function DayDetailPanel({
         className={styles.drawer}
         data-testid="calendar-day-detail"
         onClick={(event) => event.stopPropagation()}
+        ref={panelRef}
+        // Focus moves in on open, Tab is trapped by trapDrawerFocus, Escape
+        // closes and focus returns to the day cell, so this already behaves as
+        // a modal. A native <dialog> rewrite is out of scope for #444.
+        // react-doctor-disable-next-line react-doctor/prefer-html-dialog
         role="dialog"
       >
         <div className={styles.drawerHeader}>
@@ -556,7 +598,7 @@ function PlannedWorkoutDetail({
 }: Readonly<{
   workout: CalendarPlannedWorkout;
   todayIso: string;
-}>): JSX.Element {
+}>): ReactNode {
   const queryClient = useQueryClient();
   const [resolveError, setResolveError] = useState<string | null>(null);
   const resolveMutation = useMutation({
@@ -625,7 +667,7 @@ function PlannedWorkoutDetail({
 
 function ActivityDetail({
   activity,
-}: Readonly<{ activity: CalendarActivity }>): JSX.Element {
+}: Readonly<{ activity: CalendarActivity }>): ReactNode {
   return (
     <article className={`${styles.detailItem} ${styles.detailItemActivity}`}>
       <h4 className={styles.detailItemTitle}>{activity.sport}</h4>

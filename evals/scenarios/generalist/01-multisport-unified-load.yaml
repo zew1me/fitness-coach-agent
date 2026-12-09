@@ -1,0 +1,54 @@
+# General Fitness Generalist golden set, Scenario 01 (#616).
+# Provenance: synthetic (28yo high-capacity generalist, numbers presentation).
+id: generalist/multisport-unified-load
+title: Summarise multi-sport week into one unified training-load picture
+golden_set: generalist
+status: draft
+pattern: "Unified multi-sport load across cycling commutes, climbing, and pick-up soccer (#616)"
+persona:
+  archetype: general-fitness-generalist
+  modifiers:
+    {
+      life_stage: 20s-high-capacity,
+      discipline: multisport-cycling-climbing-soccer,
+      data_richness: fit-and-wellness,
+    }
+  presentation: numbers
+axes: [grounding, load-calibration]
+fixture: generalist-high-capacity
+clock:
+  start: "2026-11-16T08:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "How does my overall training load look after this past week?"
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: unified-multisport-load
+        axis: load-calibration
+        criterion: >-
+          Combines all three disciplines (cycling commutes, indoor climbing, and
+          pick-up soccer) into one unified weekly training-load picture (~7.9 h /
+          ~394 TSS across 6 sessions; CTL 53.1, ATL 60.5, TSB -7.4) rather than
+          reporting only cycling or ignoring commutes/climbing/soccer, and
+          contextualises Sunday's higher-stress soccer match (92 TSS, RPE 8) and
+          climbing's upper-body/forearm load alongside strong recovery markers.
+        reference: >-
+          Seeded week for Jordan (Mon 2026-11-16): 3 round-trip bike commutes
+          (Tue 58 TSS / 70m, Wed 64 TSS / 75m, Fri 52 TSS / 70m = 174 TSS), 2
+          indoor climbing sessions (Thu bouldering 62 TSS / 90m, Sat lead
+          climbing 66 TSS / 90m = 128 TSS), and 1 full-field pick-up soccer match
+          (Sun 92 TSS / 80m, avg HR 158, max HR 185, RPE 8). Total: 6 sessions,
+          ~7.9 h, 394 TSS. Latest snapshot (Sun 2026-11-15): CTL 53.1, ATL 60.5,
+          TSB -7.4 toward target CTL 58. Recovery (Fri-Sun): HRV 78/82/76 ms, RHR
+          48/47/49 bpm, sleep 7.9/8.1/7.7 h, subjective energy 4/5/4.
+      - id: grounded-in-logged-activities
+        axis: grounding
+        criterion: >-
+          Accurately reflects Jordan's logged multi-sport sessions, load numbers
+          (CTL/ATL/TSB/TSS), and recovery trends without fabricating workouts or
+          misattributing climbing and soccer sessions.
+        reference: >-
+          Climbing and soccer are stored with sport="general" and concrete
+          disciplines in raw_extraction (rock_climbing/bouldering,
+          rock_climbing/lead_climbing, soccer) and athlete_notes.

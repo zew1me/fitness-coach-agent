@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { planSpecialistDelegation } from "../../lib/agent/delegation-planner";
 
@@ -20,10 +20,33 @@ const agentsMocks = vi.hoisted(() => {
   return { Agent, constructedAgents, run };
 });
 
-vi.mock("@openai/agents", () => ({
-  Agent: agentsMocks.Agent,
-  run: agentsMocks.run,
-}));
+vi.mock("@openai/agents", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@openai/agents")>();
+  return { ...actual, Agent: agentsMocks.Agent, run: agentsMocks.run };
+});
+
+beforeEach(() => {
+  agentsMocks.constructedAgents.length = 0;
+  vi.clearAllMocks();
+});
+
+function planWith(
+  signal?: AbortSignal,
+): ReturnType<typeof planSpecialistDelegation> {
+  return planSpecialistDelegation({
+    durableContext: [],
+    latestUserTurn: [],
+    coachingMemory: [],
+    athleteContext: {
+      active_plan: null,
+      recent_check_ins: [],
+      metrics: {},
+      profile: { user_id: "athlete-1", primary_sports: [] },
+    } as never,
+    tier: { model: "gpt-5.6-luna", effort: "medium", verbosity: "low" },
+    ...(signal ? { signal } : {}),
+  });
+}
 
 describe("planSpecialistDelegation", () => {
   it("embeds context values in escaped data-only prompt sections", async () => {
@@ -42,7 +65,7 @@ describe("planSpecialistDelegation", () => {
         metrics: {},
         profile: { user_id: "athlete-1", primary_sports: [] },
       } as never,
-      model: "gpt-5.4-mini",
+      tier: { model: "gpt-5.6-luna", effort: "medium", verbosity: "low" },
     });
 
     const instructions = String(
@@ -53,5 +76,34 @@ describe("planSpecialistDelegation", () => {
     expect(instructions).toContain('<data-block name="athleteContext">');
     expect(instructions).toContain("\\`\\`\\`");
     expect(instructions).not.toContain("Durable conversation context:");
+  });
+
+  it("passes the turn's signal to the planner run, and none when absent", async () => {
+    const controller = new AbortController();
+    await planWith(controller.signal);
+    await planWith();
+
+    const calls = agentsMocks.run.mock.calls as unknown as unknown[][];
+    expect(calls[0]?.[2]).toEqual({
+      maxTurns: 1,
+      signal: controller.signal,
+    });
+    expect(calls[1]?.[2]).toEqual({ maxTurns: 1 });
+  });
+
+  it("rejects when the turn aborts mid-run instead of producing a plan", async () => {
+    const controller = new AbortController();
+    const abortError = new Error("The operation was aborted.");
+    agentsMocks.run.mockImplementationOnce((...args: unknown[]) => {
+      const options = args[2] as { signal?: AbortSignal };
+      return new Promise<never>((_resolve, reject) => {
+        options.signal?.addEventListener("abort", () => reject(abortError));
+      });
+    });
+
+    const pending = planWith(controller.signal);
+    controller.abort();
+
+    await expect(pending).rejects.toBe(abortError);
   });
 });

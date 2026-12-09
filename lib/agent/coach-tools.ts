@@ -1,8 +1,16 @@
-import { tool, type Tool } from "@openai/agents";
+import { ModelBehaviorError, tool, type Tool } from "@openai/agents";
+import * as Sentry from "@sentry/nextjs";
 import { type ToolSet } from "ai";
+import { z } from "zod";
 
-import { coachingMemoryToolSchema } from "./coaching-memory";
+import { activityUploadConflictSchema } from "../schemas";
+
+import {
+  coachingMemoryToolParameters,
+  coachingMemoryToolSchema,
+} from "./coaching-memory";
 import type { SupabaseAgentSession } from "./supabase-agent-session";
+import type { ToolRoundBudgetContext } from "./tool-round-budget";
 import { coachToolDefinitions } from "./tools";
 import { parseUploadedFileText } from "./uploaded-file-stub";
 
@@ -31,6 +39,16 @@ function containsAiExcludedActivity(value: unknown): boolean {
   );
 }
 
+class EngineResponseError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly body: string,
+  ) {
+    super(message);
+  }
+}
+
 async function postEngine<TInput extends object>(
   context: CoachToolContext,
   path: string,
@@ -56,8 +74,10 @@ async function postEngine<TInput extends object>(
 
     if (!response.ok) {
       const body = await response.text().catch(() => "");
-      throw new Error(
+      throw new EngineResponseError(
         `Engine request failed for ${path}: HTTP ${response.status} ${response.statusText}${body ? `. ${body}` : ""}`,
+        response.status,
+        body,
       );
     }
 
@@ -72,6 +92,48 @@ async function postEngine<TInput extends object>(
     return result;
   } finally {
     clearTimeout(timeoutId);
+  }
+}
+
+async function safePostEngine<TInput extends object>(
+  context: CoachToolContext,
+  path: string,
+  input: TInput,
+): Promise<unknown> {
+  try {
+    return await postEngine(context, path, input);
+  } catch (error) {
+    if (error instanceof EngineResponseError && error.status === 409) {
+      const duplicate = parseActivityUploadConflict(error.body);
+      if (duplicate)
+        return {
+          kind: "duplicate_activity",
+          status: "duplicate",
+          ...duplicate,
+        };
+    }
+    // Deliberately cause-neutral: this catch also covers timeouts and auth
+    // failures, so it must not assert why the upload failed. It must also not
+    // instruct a retry: a turn has only a small tool-round budget (see
+    // ToolRoundBudget), and re-sending the same reference fails the same way, so a
+    // retry only spends the round the coach needs for anything else.
+    return {
+      status: "error",
+      detail:
+        "This upload could not be processed. Do not retry it in this turn; " +
+        "tell the athlete which file did not load.",
+    };
+  }
+}
+
+function parseActivityUploadConflict(
+  body: string,
+): z.infer<typeof activityUploadConflictSchema>["detail"] | null {
+  try {
+    const result = activityUploadConflictSchema.safeParse(JSON.parse(body));
+    return result.success ? result.data.detail : null;
+  } catch {
+    return null;
   }
 }
 
@@ -250,7 +312,7 @@ function processUploadedFile(
   }
 
   if (isZipUpload(resolvedContentType, filename) && objectKey !== null) {
-    return postEngine(context, "/api/engine/process-uploaded-zip", {
+    return safePostEngine(context, "/api/engine/process-uploaded-zip", {
       content_type: resolvedContentType,
       filename,
       object_key: objectKey,
@@ -259,14 +321,12 @@ function processUploadedFile(
   }
 
   if (isValidActivityUpload(resolvedContentType, filename, objectKey)) {
-    const payload = {
+    return safePostEngine(context, "/api/engine/process-uploaded-file", {
       content_type: resolvedContentType,
       filename,
       object_key: objectKey,
       public_url: publicUrl,
-    };
-
-    return postEngine(context, "/api/engine/process-uploaded-file", payload);
+    });
   }
 
   return null;
@@ -322,7 +382,7 @@ function executeDeterministicEngineTool(
   return null;
 }
 
-export function executeCoachTool(
+function executeCoachTool(
   name: string,
   input: unknown,
   context: CoachToolContext,
@@ -358,6 +418,12 @@ export function executeCoachTool(
     if (result !== null) {
       return result;
     }
+    return {
+      message:
+        "Unsupported file type. Upload a screenshot (PNG/JPEG) or an activity file (GPX/FIT/TCX).",
+      status: "unsupported_file_type",
+      tool: name,
+    };
   }
 
   const engineResult = executeDeterministicEngineTool(name, input, context);
@@ -365,14 +431,13 @@ export function executeCoachTool(
     return engineResult;
   }
 
-  return {
-    input,
-    status: "pending_implementation",
-    tool: name,
-  };
+  throw new Error(`Unknown coach tool: ${name}`);
 }
 
-export type CoachAgentRunContext = {
+export type CoachAgentRunContext = ToolRoundBudgetContext & {
+  // True once any tool has started this turn. Drives the post-run recovery paths
+  // (acknowledgement follow-up, no tier fallback after a write); availability of
+  // tools is governed by toolRounds, not by this flag.
   toolCalled: boolean;
   // True when this turn's messages include a gpx/fit/tcx activity file or a .zip
   // archive attachment. Gates save_activity_from_text so the model can't route a
@@ -381,6 +446,92 @@ export type CoachAgentRunContext = {
   // case). Zip archives belong to process_uploaded_file, which unpacks them.
   hasActivityFileAttachment: boolean;
 };
+
+function formatIssuePath(path: ReadonlyArray<PropertyKey>): string {
+  return path.reduce<string>((formatted, segment) => {
+    if (typeof segment === "number") {
+      return `${formatted}[${segment}]`;
+    }
+    const key = String(segment);
+    return formatted ? `${formatted}.${key}` : key;
+  }, "");
+}
+
+// The SDK wraps an argument-parsing failure in InvalidToolInputError (not
+// exported, so matched via its exported ModelBehaviorError base and its
+// toolInvocation field) whose originalError is the ZodError from the tool's
+// schema, or a SyntaxError for malformed JSON.
+function invalidToolInputIssues(error: unknown): string[] | null {
+  if (!(error instanceof ModelBehaviorError) || !("toolInvocation" in error)) {
+    return null;
+  }
+  const cause = (error as { originalError?: unknown }).originalError;
+  if (cause instanceof z.ZodError) {
+    return cause.issues.map((issue) => {
+      const path = formatIssuePath(issue.path);
+      return path ? `${path}: ${issue.message}` : issue.message;
+    });
+  }
+  // The SDK redacts parser details by default. Do not mislabel a schema
+  // rejection as malformed JSON when its cause is gone.
+  if (cause === undefined)
+    return ["arguments did not match the tool input schema"];
+  // Never echo the parser message: JSON.parse errors can quote the raw input,
+  // which would carry athlete text into Sentry.
+  return ["arguments are not valid JSON"];
+}
+
+// Replaces the SDK default, which answers every schema rejection with a generic
+// "Invalid JSON input for tool".
+function coachToolErrorFunction(name: string) {
+  return (_runContext: unknown, error: unknown): string => {
+    const issues = invalidToolInputIssues(error);
+    if (issues === null) {
+      const details = error instanceof Error ? error.toString() : String(error);
+      return `An error occurred while running the tool. Please try again. Error: ${details}`;
+    }
+    // Issue paths and messages only: the raw arguments can be large and carry
+    // athlete data.
+    Sentry.captureException(error, {
+      level: "error",
+      fingerprint: ["coach-tool-input-invalid", name],
+      tags: { subsystem: "coach-tools", tool: name },
+      extra: { issues },
+    });
+    return invalidToolInputResult(name, issues);
+  };
+}
+
+function invalidToolInputResult(name: string, issues: string[]): string {
+  // A corrected call requires a tool round left this turn (ToolRoundBudget).
+  return (
+    `Invalid input for ${name}: ${issues.join("; ")}. Nothing was saved. ` +
+    `Fix those fields before calling ${name} again; if you cannot call it ` +
+    "again this turn, tell the athlete this save did not go through."
+  );
+}
+
+// Activity writes have no dedup yet (docs/ACTIVITY_MATERIALIZATION_DESIGN.md), so
+// re-running one of these in a later tool round would store the same workout
+// twice and inflate training load for weeks. One round of them per reply is all a
+// legitimate upload needs.
+const FIRST_ROUND_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  "process_uploaded_file",
+  "save_activity_from_text",
+]);
+
+function isCoachToolEnabled(
+  name: string,
+  context: CoachAgentRunContext,
+): boolean {
+  const { toolRounds } = context;
+  if (!toolRounds.hasRoundsLeft()) return false;
+  if (FIRST_ROUND_ONLY_TOOLS.has(name) && toolRounds.roundsUsed > 0)
+    return false;
+  return (
+    name !== "save_activity_from_text" || !context.hasActivityFileAttachment
+  );
+}
 
 export function createAgentCoachTools(
   context: CoachToolContext,
@@ -393,22 +544,54 @@ export function createAgentCoachTools(
       description: definition.description,
       parameters: definition.inputSchema,
       isEnabled: ({ runContext }) =>
-        !runContext.context.toolCalled &&
-        (name !== "save_activity_from_text" ||
-          !runContext.context.hasActivityFileAttachment),
+        isCoachToolEnabled(name, runContext.context),
       execute: (input: unknown) => executeCoachTool(name, input, context),
+      errorFunction: coachToolErrorFunction(name),
     }),
   );
-  if (context.modelSession) {
+  const { modelSession } = context;
+  if (modelSession) {
+    const name = "update_coaching_memory";
     tools.push(
-      tool<typeof coachingMemoryToolSchema, CoachAgentRunContext>({
-        name: "update_coaching_memory",
+      tool<typeof coachingMemoryToolParameters, CoachAgentRunContext>({
+        name,
         description:
           "Maintain non-authoritative coaching commitments, preferences, follow-ups, insights, and outcomes. Never duplicate profile, goal, schedule, plan, threshold, load, or recovery data.",
-        parameters: coachingMemoryToolSchema,
-        isEnabled: ({ runContext }) => !runContext.context.toolCalled,
+        parameters: coachingMemoryToolParameters,
+        isEnabled: ({ runContext }) =>
+          runContext.context.toolRounds.hasRoundsLeft(),
+        errorFunction: coachToolErrorFunction(name),
         execute: async (input) => {
-          await context.modelSession?.updateCoachingMemory(input.operation);
+          // Plain JSON Schema preserves the provider contract. Validate again
+          // before writing so even non-conforming model calls fail closed.
+          const parsed = coachingMemoryToolSchema.safeParse(input);
+          if (!parsed.success) {
+            const issues = parsed.error.issues.map((issue) => ({
+              path: formatIssuePath(issue.path),
+              code: issue.code,
+              message: issue.message,
+            }));
+            // Unlike the SDK's redacted error, this identifies the field while
+            // never sending the arguments or the original ZodError to Sentry.
+            Sentry.captureException(
+              new Error("Invalid coaching memory input"),
+              {
+                level: "error",
+                fingerprint: ["coach-tool-input-invalid", name],
+                tags: { subsystem: "coach-tools", tool: name },
+                extra: {
+                  issues: issues.map(({ path, code }) => ({ path, code })),
+                },
+              },
+            );
+            return invalidToolInputResult(
+              name,
+              issues.map(({ path, message }) =>
+                path ? `${path}: ${message}` : message,
+              ),
+            );
+          }
+          await modelSession.updateCoachingMemory(parsed.data.operation);
           return { status: "updated" };
         },
       }),

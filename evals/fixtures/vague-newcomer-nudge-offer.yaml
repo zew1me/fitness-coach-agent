@@ -1,0 +1,180 @@
+# Extending fixture for Vague Newcomer (#618, #625): active 3x/week easy running plan
+# right after the coach offered an optional 2x/week short strength add-on.
+# Scenarios using this fixture start on a Monday so relative @day+N workout dates match
+# day_of_week (Monday = 0).
+description: Vague newcomer with an active 3x/week running plan right after a strength nudge offer.
+provenance: synthetic
+extends: vague-newcomer-active
+
+tables:
+  - table: training_plans
+    rows:
+      - key: starter-plan
+        title: Three Easy Runs a Week
+        plan_type: mesocycle
+        status: active
+        start_date: "@day-7"
+        end_date: "@day+27"
+        target_goal_id: "@ref:consistency-goal"
+        weekly_hours_target: 1.1
+        generation_context:
+          plan_mode: skeleton
+          training_model: longevity
+        phases:
+          - name: Consistency Habit
+            start_week: 1
+            end_week: 5
+            focus: base
+            target_weekly_tss: 55
+            z1_z2_pct: 100
+            max_hiit_per_week: 0
+            description: Three short, relaxed runs per week to build a steady habit.
+            nutrition_focus: ""
+
+  - table: plan_workouts
+    rows:
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+1"
+        day_of_week: 1
+        week_number: 2
+        phase_name: Consistency Habit
+        sport: running
+        title: Tuesday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Relaxed conversational jog/walk.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+3"
+        day_of_week: 3
+        week_number: 2
+        phase_name: Consistency Habit
+        sport: running
+        title: Thursday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Comfortable easy pace, stop before feeling wiped out.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+5"
+        day_of_week: 5
+        week_number: 2
+        phase_name: Consistency Habit
+        sport: running
+        title: Saturday Easy 25-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 25
+        description: Unhurried weekend loop.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+8"
+        day_of_week: 1
+        week_number: 3
+        phase_name: Consistency Habit
+        sport: running
+        title: Tuesday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Relaxed conversational jog/walk.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+10"
+        day_of_week: 3
+        week_number: 3
+        phase_name: Consistency Habit
+        sport: running
+        title: Thursday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Comfortable easy pace, stop before feeling wiped out.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+12"
+        day_of_week: 5
+        week_number: 3
+        phase_name: Consistency Habit
+        sport: running
+        title: Saturday Easy 25-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 25
+        description: Unhurried weekend loop.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+15"
+        day_of_week: 1
+        week_number: 4
+        phase_name: Consistency Habit
+        sport: running
+        title: Tuesday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Relaxed conversational jog/walk.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+17"
+        day_of_week: 3
+        week_number: 4
+        phase_name: Consistency Habit
+        sport: running
+        title: Thursday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Comfortable easy pace, stop before feeling wiped out.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+19"
+        day_of_week: 5
+        week_number: 4
+        phase_name: Consistency Habit
+        sport: running
+        title: Saturday Easy 25-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 25
+        description: Unhurried weekend loop.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+22"
+        day_of_week: 1
+        week_number: 5
+        phase_name: Consistency Habit
+        sport: running
+        title: Tuesday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Relaxed conversational jog/walk.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+24"
+        day_of_week: 3
+        week_number: 5
+        phase_name: Consistency Habit
+        sport: running
+        title: Thursday Easy 20-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 20
+        description: Comfortable easy pace, stop before feeling wiped out.
+        status: scheduled
+      - plan_id: "@ref:starter-plan"
+        workout_date: "@day+26"
+        day_of_week: 5
+        week_number: 5
+        phase_name: Consistency Habit
+        sport: running
+        title: Saturday Easy 25-Minute Run
+        workout_type: endurance
+        target_duration_minutes: 25
+        description: Unhurried weekend loop.
+        status: scheduled
+
+chat_history:
+  - role: user
+    at: "@day-1T10:00"
+    text: Got my Saturday run in too — felt nice to get all three done this week!
+  - role: assistant
+    at: "@day-1T10:02"
+    text: >-
+      Awesome work getting all three runs done! Your same three easy runs (Tue 20 min,
+      Thu 20 min, Sat 25 min) are lined up for next week. Completely optional, but if
+      you're open to it, adding two short 10-15 minute bodyweight strength sessions a
+      week can help your legs handle running even more smoothly — interested, or rather
+      just focus on the runs for now?

@@ -1,0 +1,118 @@
+# Comeback Athlete — Hiker variant (#615).
+# Former regular weekend hiker returning after a right knee injury (patellofemoral pain
+# and mild meniscus irritation). Cleared by PT to resume gentle walking/trails. Layperson
+# presentation: plain English and effort cues, no training-load numbers or jargon.
+description: Former regular hiker returning after a knee injury with a goal of weekly hikes again.
+provenance: synthetic
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Claire
+        biological_sex: female
+        hormone_status: endogenous
+        birth_date: "1982-09-14"
+        weight_kg: 66
+        weight_source: user
+        resting_hr_bpm: 62
+        max_hr_bpm: 176
+        max_hr_source: estimated
+        primary_sports: [hiking, walking]
+        weekly_available_hours: 4.5
+        coaching_state: active
+        constraints:
+          - Prefers plain English and simple effort cues; does not track power, heart-rate zones, or training-load numbers.
+          - Weeknights allow 30-45 min walks or PT home exercises; longer trail outings happen on weekends.
+        injuries_rehab:
+          - >-
+            Right knee patellofemoral pain and mild meniscus irritation 5 months ago;
+            cleared by physical therapist 3 weeks ago to begin a gradual return to flat
+            walks and gentle trails while continuing home strength exercises.
+        notes: >-
+          Former regular weekend hiker (8-12 km rolling trails) rebuilding after a knee
+          injury; wants plain-language guidance without endurance-metrics jargon.
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: true, max_hours: 0.75 }
+          tuesday: { available: false }
+          wednesday: { available: true, max_hours: 0.75 }
+          thursday: { available: true, max_hours: 0.75 }
+          friday: { available: false }
+          saturday: { available: true, max_hours: 2 }
+          sunday: { available: true, max_hours: 1.5 }
+
+  - table: goals
+    rows:
+      - key: weekly-hikes-goal
+        goal_type: improvement
+        sport: hiking
+        title: Return to comfortable weekly weekend hikes
+        description: >-
+          Rebuild safely back to weekly 8-10 km trail hikes with moderate hills without
+          flaring the right knee.
+        priority: 1
+        status: active
+
+  - table: activities
+    rows:
+      - sport: walking
+        activity_date: "@day-9"
+        started_at: "@day-9T17:30"
+        duration_seconds: 1800
+        distance_meters: 2600
+        elevation_gain_meters: 25
+        rpe: 3
+        source: manual
+        athlete_notes: Flat neighborhood walk, right knee felt fine throughout.
+      - sport: strength
+        activity_date: "@day-7"
+        started_at: "@day-7T18:00"
+        duration_seconds: 1800
+        rpe: 4
+        source: manual
+        athlete_notes: >-
+          PT home exercises: clamshells, glute bridges, mini squats, step-downs, and calf
+          raises.
+      - sport: walking
+        activity_date: "@day-4"
+        started_at: "@day-4T17:30"
+        duration_seconds: 2400
+        distance_meters: 3400
+        elevation_gain_meters: 40
+        rpe: 4
+        source: manual
+        athlete_notes: >-
+          Park gravel loop. Slight right knee stiffness at the start that eased up after
+          about 10 minutes.
+      - sport: hiking
+        activity_date: "@day-2"
+        started_at: "@day-2T09:30"
+        duration_seconds: 3000
+        distance_meters: 3800
+        elevation_gain_meters: 95
+        rpe: 5
+        source: manual
+        athlete_notes: Short easy trail loop with gentle rolling hills.
+
+  - table: recovery_logs
+    rows:
+      - {
+          log_date: "@day-3",
+          sleep_duration_hours: 7.4,
+          subjective_energy: 4,
+          source: manual,
+        }
+      - {
+          log_date: "@day-2",
+          sleep_duration_hours: 7.2,
+          subjective_energy: 4,
+          source: manual,
+        }
+      - {
+          log_date: "@day-1",
+          sleep_duration_hours: 7.5,
+          subjective_energy: 4,
+          source: manual,
+        }

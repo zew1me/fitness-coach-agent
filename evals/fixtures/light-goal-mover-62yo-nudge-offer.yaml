@@ -1,0 +1,18 @@
+# Extending fixture for the 62yo runner (#614): coach just offered a light 2x/week
+# strength add-on alongside the 3 easy runs, ready for a decline or opt-out turn.
+description: 62yo runner right after the coach offered an optional 2x/week strength add-on.
+provenance: pseudonymized
+extends: light-goal-mover-62yo-runner
+
+chat_history:
+  - role: user
+    at: "@day-1T09:00"
+    text: "1. Finished all 3 runs this week (8 miles total).\n2. Feeling good.\n3. Same 3 runs next week?"
+  - role: assistant
+    at: "@day-1T09:02"
+    text: >-
+      1. Nice consistency — your 3 easy runs (Tue 2.5 mi, Thu 2.5 mi, Sat 3 mi) stay
+      right where they are next week.
+      2. Optional idea, completely up to you: since your goal is staying healthy for
+      the long haul, would you be open to adding two short 15-minute bodyweight
+      strength sessions a week alongside your runs?

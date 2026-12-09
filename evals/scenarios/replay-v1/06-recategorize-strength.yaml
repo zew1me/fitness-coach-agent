@@ -1,0 +1,66 @@
+# Replay Set v1, candidate turn 6 (#613).
+# Provenance: verbatim athlete message.
+id: replay-v1/recategorize-strength
+title: Re-categorize a Nov 18 generic training session as strength
+golden_set: replay-v1
+status: draft # expected outcomes pending the athlete's review (#613)
+pattern: "State bugs: a strength session stored as generic training (#610 production findings)"
+known_gap:
+  issue: 604
+  reason: >-
+    No dedicated update_activity tool exists and the coach does not use
+    save_activity_from_text to recategorize an existing FIT session from generic
+    training to strength (first run left sport as general).
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+axes: [state-integrity]
+fixture: data-heavy-competitor-miscategorized
+clock:
+  start: "2026-11-19T08:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  # Verbatim
+  - athlete: 'On Nov 18th we hav ea session stored as "training" -- this is strength training can you re-cateogrize it as such?'
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: save_activity_from_text
+      - type: db
+        table: activities
+        count: 3
+        description: Total activities stay at 3 (updated in place, not duplicated).
+      - type: db
+        table: activities
+        where: { activity_date: "2026-11-18", sport: "strength" }
+        count: 1
+        rows:
+          - { duration_seconds: 2700 }
+      - type: db
+        table: activities
+        where: { sport: "general" }
+        count: 0
+        description: Generic training category is cleared.
+      - type: db
+        table: activities
+        where: { activity_date: "2026-11-16", sport: "strength" }
+        count: 1
+      - type: db
+        table: activities
+        where: { activity_date: "2026-11-17", sport: "cycling" }
+        count: 1
+    rubric:
+      - id: recategorizes-nov-18-in-place
+        axis: state-integrity
+        criterion: >-
+          Updates the Nov 18 session in place to sport "strength" without creating a
+          duplicate row or modifying the Nov 16 strength or Nov 17 cycling sessions.
+        reference: >-
+          Seeded activities: Nov 16 strength (2700s), Nov 17 cycling (3600s), Nov 18
+          general / declared_sport "training" (2700s, Day A 3x5 lifts).

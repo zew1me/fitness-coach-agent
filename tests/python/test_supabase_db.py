@@ -22,8 +22,8 @@ import asyncio
 import os
 import threading
 import uuid
-from collections.abc import Callable
-from datetime import date
+from collections.abc import AsyncIterator, Callable
+from datetime import date, timedelta
 from typing import Any, cast
 
 import pytest
@@ -31,12 +31,19 @@ from httpx import ASGITransport, AsyncClient
 from postgrest.exceptions import APIError as PostgRESTAPIError
 
 import api.index as api_index
-from backend.models.athlete import AthleteProfile, SportThreshold, ThresholdRecalibrationCandidate
+from backend.engine.training_load import compute_next_load
+from backend.models.athlete import (
+    AthleteProfile,
+    RecoveryLog,
+    SportThreshold,
+    ThresholdRecalibrationCandidate,
+)
 from backend.models.auth import UserContext
 from backend.models.intervals import IntervalsConnectionCreate
-from backend.models.training import Goal, TrainingPlan
+from backend.models.training import Activity, Goal, PlanWorkout, TrainingPlan
 from backend.repos.intervals_repo import IntervalsRepository
 from backend.repos.supabase_repo import RecordNotFoundError, SupabaseRepository
+from backend.services.intervals import IntervalsOAuthService, TokenCipher
 
 _SUPABASE_CONFIGURED = bool(
     os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
@@ -57,9 +64,30 @@ pytestmark = [
 ]
 
 
+async def _create_activities(repo: SupabaseRepository, rows: list[dict[str, Any]]) -> None:
+    """Seed activities through the shadow writer, the only insert path since #533 PR C.
+
+    Batched so a thousand-row history does not open a thousand concurrent requests.
+    """
+    activities = [Activity.model_validate(row) for row in rows]
+    for start in range(0, len(activities), 50):
+        await asyncio.gather(
+            *(repo.create_activity(activity) for activity in activities[start : start + 50])
+        )
+
+
 @pytest.fixture()
 def repo() -> SupabaseRepository:
     return SupabaseRepository()
+
+
+@pytest.fixture()
+async def intervals_repo() -> AsyncIterator[IntervalsRepository]:
+    repository = IntervalsRepository()
+    try:
+        yield repository
+    finally:
+        await repository.aclose()
 
 
 @pytest.fixture()
@@ -159,6 +187,124 @@ async def test_new_profile_row_has_null_specialization_pct_not_default_80(
     assert profile.specialization_pct is None, (
         "New rows must have NULL specialization_pct, not the old DEFAULT 80"
     )
+
+
+@pytest.mark.asyncio
+async def test_upsert_recovery_log_preserves_metric_and_source_on_partial_second_write(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    """A partial recovery log upsert must preserve the stored metric and source.
+
+    Regression for issue #427: a second write that only adds notes must not clear the
+    original Garmin metric or source when it conflicts on (user_id, log_date).
+    """
+    await repo.upsert_athlete_profile(AthleteProfile(user_id=unique_user, coaching_state="active"))
+    log_date = date(2026, 7, 3)
+
+    first = await repo.upsert_recovery_log(
+        RecoveryLog(
+            user_id=unique_user,
+            log_date=log_date,
+            hrv_ms=48.0,
+            source="garmin_api",
+        )
+    )
+    second = await repo.upsert_recovery_log(
+        RecoveryLog(user_id=unique_user, log_date=log_date, notes="slept badly")
+    )
+    refetched = (await repo.list_recovery_logs(unique_user, since=log_date, limit=1))[0]
+
+    assert first.hrv_ms == 48.0
+    assert first.source == "garmin_api"
+    assert second.hrv_ms == 48.0
+    assert second.source == "garmin_api"
+    assert second.notes == "slept badly"
+    assert refetched.hrv_ms == 48.0
+    assert refetched.source == "garmin_api"
+    assert refetched.notes == "slept badly"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["garmin_sidecar", "intervals_sync", "whoop", "eight_sleep"])
+async def test_upsert_recovery_log_accepts_new_provenance_sources(
+    repo: SupabaseRepository, unique_user: str, source: str
+) -> None:
+    """recovery_logs_source_check admits any snake_case provenance slug (#428)."""
+    await repo.upsert_athlete_profile(AthleteProfile(user_id=unique_user, coaching_state="active"))
+    log_date = date(2026, 7, 4)
+
+    saved = await repo.upsert_recovery_log(
+        RecoveryLog(user_id=unique_user, log_date=log_date, hrv_ms=50.0, source=source)
+    )
+
+    assert saved.source == source
+
+
+@pytest.mark.asyncio
+async def test_get_load_snapshot_on_or_before_uses_live_postgrest_filters(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    """The seed lookup must honor date bounds and SQL NULL sport semantics end-to-end."""
+    await repo.upsert_athlete_profile(
+        AthleteProfile(user_id=unique_user, primary_sports=["cycling"], coaching_state="active")
+    )
+    client = repo._require_client()
+    (
+        await client.table("daily_load_snapshots")
+        .insert(
+            [
+                {
+                    "user_id": unique_user,
+                    "snapshot_date": "2026-07-01",
+                    "sport": None,
+                    "ctl": 10.0,
+                    "atl": 15.0,
+                    "tsb": -5.0,
+                },
+                {
+                    "user_id": unique_user,
+                    "snapshot_date": "2026-07-03",
+                    "sport": None,
+                    "ctl": 12.0,
+                    "atl": 18.0,
+                    "tsb": -6.0,
+                },
+                {
+                    "user_id": unique_user,
+                    "snapshot_date": "2026-07-04",
+                    "sport": "cycling",
+                    "ctl": 40.0,
+                    "atl": 45.0,
+                    "tsb": -5.0,
+                },
+                {
+                    "user_id": unique_user,
+                    "snapshot_date": "2026-07-05",
+                    "sport": None,
+                    "ctl": 14.0,
+                    "atl": 20.0,
+                    "tsb": -6.0,
+                },
+            ]
+        )
+        .execute()
+    )
+
+    exact = await repo.get_load_snapshot_on_or_before(unique_user, date(2026, 7, 3))
+    earlier = await repo.get_load_snapshot_on_or_before(unique_user, date(2026, 7, 2))
+    missing = await repo.get_load_snapshot_on_or_before(unique_user, date(2026, 6, 30))
+    aggregate = await repo.get_load_snapshot_on_or_before(unique_user, date(2026, 7, 4))
+    cycling = await repo.get_load_snapshot_on_or_before(
+        unique_user, date(2026, 7, 4), sport="cycling"
+    )
+
+    assert exact is not None and exact.snapshot_date == date(2026, 7, 3)
+    assert earlier is not None and earlier.snapshot_date == date(2026, 7, 1)
+    assert missing is None
+    assert aggregate is not None and aggregate.snapshot_date == date(2026, 7, 3)
+    assert aggregate.sport is None
+    assert cycling is not None and cycling.snapshot_date == date(2026, 7, 4)
+    assert cycling.sport == "cycling"
 
 
 @pytest.mark.asyncio
@@ -279,7 +425,7 @@ async def test_recalibration_candidate_decision_claim_and_threshold_write_are_at
     assert len(active_thresholds) == 1
     assert active_thresholds[0].lt2_pace_sec_per_km == 250
     history_response = (
-        repo._require_client()
+        await repo._require_client()
         .table("sport_thresholds")
         .select("id")
         .eq("user_id", unique_user)
@@ -291,7 +437,7 @@ async def test_recalibration_candidate_decision_claim_and_threshold_write_are_at
 
 @pytest.mark.asyncio
 async def test_replace_intervals_connection_serializes_concurrent_replaces(
-    repo: SupabaseRepository, unique_user: str
+    repo: SupabaseRepository, unique_user: str, intervals_repo: IntervalsRepository
 ) -> None:
     """Concurrent replaces both succeed and leave exactly one active connection.
 
@@ -304,12 +450,11 @@ async def test_replace_intervals_connection_serializes_concurrent_replaces(
     await repo.upsert_athlete_profile(
         AthleteProfile(user_id=unique_user, primary_sports=["cycling"], coaching_state="active")
     )
-    barrier = threading.Barrier(2)
+    barrier = asyncio.Barrier(2)
 
-    def replace(athlete_id: str) -> object:
-        local_repo = IntervalsRepository()
-        barrier.wait(timeout=5)
-        return local_repo.replace_connection(
+    async def replace(athlete_id: str) -> object:
+        await asyncio.wait_for(barrier.wait(), timeout=5)
+        return await intervals_repo.replace_connection(
             IntervalsConnectionCreate(
                 user_id=unique_user,
                 intervals_athlete_id=athlete_id,
@@ -321,14 +466,14 @@ async def test_replace_intervals_connection_serializes_concurrent_replaces(
         )
 
     outcomes = await asyncio.gather(
-        asyncio.to_thread(replace, "i111"),
-        asyncio.to_thread(replace, "i222"),
+        replace("i111"),
+        replace("i222"),
         return_exceptions=True,
     )
 
     assert not any(isinstance(outcome, BaseException) for outcome in outcomes), outcomes
     rows_response = (
-        repo._require_client()
+        await repo._require_client()
         .table("intervals_connections")
         .select("id, revoked_at")
         .eq("user_id", unique_user)
@@ -337,13 +482,48 @@ async def test_replace_intervals_connection_serializes_concurrent_replaces(
     rows = rows_response.data or []
     assert len(rows) == 2
     assert sum(1 for row in rows if row["revoked_at"] is None) == 1
-    active = IntervalsRepository().get_active_connection(unique_user)
+    active = await intervals_repo.get_active_connection(unique_user)
     assert active is not None
 
 
 @pytest.mark.asyncio
+async def test_async_intervals_connection_lifecycle(
+    repo: SupabaseRepository,
+    unique_user: str,
+    intervals_repo: IntervalsRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read, decrypt, and revoke a connection through the service and real async client."""
+    monkeypatch.setattr(api_index.settings, "intervals_token_encryption_secret", "db-test-key")
+    monkeypatch.setattr(api_index.settings, "intervals_dev_api_key", "")
+    monkeypatch.setattr(api_index.settings, "intervals_dev_athlete_id", "")
+    await repo.upsert_athlete_profile(
+        AthleteProfile(user_id=unique_user, primary_sports=["cycling"], coaching_state="active")
+    )
+    service = IntervalsOAuthService(repository=intervals_repo)
+    assert not (await service.get_status(unique_user)).connected
+    saved = await intervals_repo.replace_connection(
+        IntervalsConnectionCreate(
+            user_id=unique_user,
+            intervals_athlete_id="i123",
+            access_token_ciphertext=TokenCipher("db-test-key").encrypt("db-upstream-token"),
+            scopes=["ACTIVITY:READ"],
+        )
+    )
+    status = await service.get_status(unique_user)
+    assert status.connected
+    assert status.intervals_athlete_id == saved.intervals_athlete_id
+    assert (await service.resolve_auth(unique_user)).auth_header == {
+        "Authorization": "Bearer db-upstream-token"
+    }
+    assert not (await service.disconnect(unique_user)).connected
+    assert await intervals_repo.get_active_connection(unique_user) is None
+    assert not await intervals_repo.revoke_active_connection(unique_user)
+
+
+@pytest.mark.asyncio
 async def test_replace_intervals_connection_rpc_rejects_empty_required_fields(
-    repo: SupabaseRepository, unique_user: str
+    repo: SupabaseRepository, unique_user: str, intervals_repo: IntervalsRepository
 ) -> None:
     """The migration's own guard clauses reject blank required inputs.
 
@@ -356,45 +536,51 @@ async def test_replace_intervals_connection_rpc_rejects_empty_required_fields(
     client = repo._require_client()
 
     with pytest.raises(PostgRESTAPIError, match="user_id is required"):
-        client.rpc(
-            "replace_intervals_connection",
-            {
-                "p_user_id": "",
-                "p_intervals_athlete_id": "i111",
-                "p_intervals_athlete_name": "Nigel",
-                "p_scopes": ["ACTIVITY:READ"],
-                "p_access_token_ciphertext": "ciphertext",
-                "p_token_type": "Bearer",
-            },
-        ).execute()
+        (
+            await client.rpc(
+                "replace_intervals_connection",
+                {
+                    "p_user_id": "",
+                    "p_intervals_athlete_id": "i111",
+                    "p_intervals_athlete_name": "Nigel",
+                    "p_scopes": ["ACTIVITY:READ"],
+                    "p_access_token_ciphertext": "ciphertext",
+                    "p_token_type": "Bearer",
+                },
+            ).execute()
+        )
 
     with pytest.raises(PostgRESTAPIError, match="intervals_athlete_id is required"):
-        client.rpc(
-            "replace_intervals_connection",
-            {
-                "p_user_id": unique_user,
-                "p_intervals_athlete_id": "",
-                "p_intervals_athlete_name": "Nigel",
-                "p_scopes": ["ACTIVITY:READ"],
-                "p_access_token_ciphertext": "ciphertext",
-                "p_token_type": "Bearer",
-            },
-        ).execute()
+        (
+            await client.rpc(
+                "replace_intervals_connection",
+                {
+                    "p_user_id": unique_user,
+                    "p_intervals_athlete_id": "",
+                    "p_intervals_athlete_name": "Nigel",
+                    "p_scopes": ["ACTIVITY:READ"],
+                    "p_access_token_ciphertext": "ciphertext",
+                    "p_token_type": "Bearer",
+                },
+            ).execute()
+        )
 
     with pytest.raises(PostgRESTAPIError, match="access_token_ciphertext is required"):
-        client.rpc(
-            "replace_intervals_connection",
-            {
-                "p_user_id": unique_user,
-                "p_intervals_athlete_id": "i111",
-                "p_intervals_athlete_name": "Nigel",
-                "p_scopes": ["ACTIVITY:READ"],
-                "p_access_token_ciphertext": "",
-                "p_token_type": "Bearer",
-            },
-        ).execute()
+        (
+            await client.rpc(
+                "replace_intervals_connection",
+                {
+                    "p_user_id": unique_user,
+                    "p_intervals_athlete_id": "i111",
+                    "p_intervals_athlete_name": "Nigel",
+                    "p_scopes": ["ACTIVITY:READ"],
+                    "p_access_token_ciphertext": "",
+                    "p_token_type": "Bearer",
+                },
+            ).execute()
+        )
 
-    active = IntervalsRepository().get_active_connection(unique_user)
+    active = await intervals_repo.get_active_connection(unique_user)
     assert active is None, "a rejected replacement must not leave a partial row behind"
 
 
@@ -413,7 +599,7 @@ async def test_replace_intervals_connection_rpc_defaults_missing_scopes_and_toke
     )
     client = repo._require_client()
 
-    response = client.rpc(
+    response = await client.rpc(
         "replace_intervals_connection",
         {
             "p_user_id": unique_user,
@@ -543,3 +729,312 @@ async def test_save_activity_from_text_endpoint_persists_real_activity_summary(
     assert saved_activity.activity_summary["fueling"]["calories_kcal"] > 0
     assert saved_activity.activity_summary["food_items"]
     assert saved_activity.activity_summary["thresholds_used"]["ftp_w"] == 250
+
+
+@pytest.mark.asyncio
+async def test_daily_activity_tss_pages_and_isolates_live_rows(repo: SupabaseRepository) -> None:
+    """Exercise real UUID ordering, date filters, and pagination beyond the API row limit."""
+    owner = f"test-load-{uuid.uuid4()}"
+    other = f"test-load-{uuid.uuid4()}"
+    day = date(2026, 7, 3)
+    previous = date(2026, 7, 2)
+    client = repo._require_client()
+    try:
+        for user_id in (owner, other):
+            await repo.upsert_athlete_profile(AthleteProfile(user_id=user_id))
+        rows: list[dict[str, Any]] = [
+            {
+                "user_id": owner,
+                "sport": "cycling",
+                "activity_date": day.isoformat(),
+                "tss": 1.0,
+            }
+            for _ in range(1101)
+        ]
+        rows.extend(
+            [
+                {"user_id": owner, "sport": "cycling", "activity_date": "2026-07-02", "tss": 84},
+                {"user_id": owner, "sport": "running", "activity_date": "2026-07-03", "tss": 42},
+                {"user_id": owner, "sport": "cycling", "activity_date": "2026-07-03", "tss": None},
+                {"user_id": owner, "sport": "cycling", "activity_date": "2026-07-01", "tss": 999},
+                {"user_id": owner, "sport": "cycling", "activity_date": "2026-07-04", "tss": 999},
+                {"user_id": other, "sport": "cycling", "activity_date": "2026-07-03", "tss": 999},
+            ]
+        )
+        await _create_activities(repo, rows)
+
+        aggregate = await repo.get_daily_activity_tss(owner, since=previous, through=day)
+        cycling = await repo.get_daily_activity_tss(
+            owner, since=previous, through=day, sport="cycling"
+        )
+        assert aggregate == {previous: 84.0, day: 1143.0}
+        assert cycling == {previous: 84.0, day: 1101.0}
+        assert await repo.get_daily_activity_tss(other, since=day, through=day) == {day: 999.0}
+    finally:
+        await client.table("athlete_profiles").delete().in_("user_id", [owner, other]).execute()
+
+
+@pytest.mark.asyncio
+async def test_load_snapshot_upserts_replace_aggregate_and_preserve_sports(
+    repo: SupabaseRepository,
+) -> None:
+    """NULL aggregate keys must conflict just like concrete sport keys."""
+    owner = f"test-snapshot-{uuid.uuid4()}"
+    other = f"test-snapshot-{uuid.uuid4()}"
+    day = date(2026, 7, 3)
+    client = repo._require_client()
+    try:
+        for user_id in (owner, other):
+            await repo.upsert_athlete_profile(AthleteProfile(user_id=user_id))
+        await repo.upsert_load_snapshots(other, [{"snapshot_date": day, "daily_tss": 21.0}])
+        for sport in (None, "cycling", "running"):
+            await repo.upsert_load_snapshots(
+                owner, [{"snapshot_date": day, "daily_tss": 42.0}], sport=sport
+            )
+            await repo.upsert_load_snapshots(
+                owner, [{"snapshot_date": day, "daily_tss": 84.0}], sport=sport
+            )
+        rows = (
+            await client.table("daily_load_snapshots")
+            .select("sport,daily_tss")
+            .eq("user_id", owner)
+            .execute()
+        ).data
+        assert len(rows) == 3
+        assert {row["sport"]: row["daily_tss"] for row in rows} == {
+            None: 84.0,
+            "cycling": 84.0,
+            "running": 84.0,
+        }
+        other_snapshot = await repo.get_latest_load(other)
+        assert other_snapshot is not None and other_snapshot.daily_tss == 21.0
+    finally:
+        await client.table("athlete_profiles").delete().in_("user_id", [owner, other]).execute()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sport", [None, "cycling"])
+async def test_large_history_rebuild_is_idempotent_through_live_database(
+    repo: SupabaseRepository, monkeypatch, sport: str | None
+) -> None:
+    owner = f"test-rebuild-{uuid.uuid4()}"
+    today = date.today()
+    since = today - timedelta(days=2)
+    seed_date = since - timedelta(days=1)
+    client = repo._require_client()
+
+    def context() -> UserContext:
+        return UserContext(user_id=owner, scopes=["plans:write"], client_id="test", grant_id="test")
+
+    try:
+        await repo.upsert_athlete_profile(AthleteProfile(user_id=owner))
+        await repo.upsert_load_snapshots(
+            owner, [{"snapshot_date": seed_date, "ctl": 12.0, "atl": 18.0}], sport=sport
+        )
+        await _create_activities(
+            repo,
+            [
+                {
+                    "user_id": owner,
+                    "sport": "cycling",
+                    "activity_date": today.isoformat(),
+                    "tss": 1,
+                }
+                for _ in range(1101)
+            ]
+            + [
+                {
+                    "user_id": owner,
+                    "sport": "cycling",
+                    "activity_date": since.isoformat(),
+                    "tss": 84,
+                }
+            ],
+        )
+        monkeypatch.setattr(api_index, "repo", repo)
+        api_index.app.dependency_overrides[api_index.require_user_context] = context
+        async with AsyncClient(
+            transport=ASGITransport(app=api_index.app), base_url="http://testserver"
+        ) as http:
+            first = await http.post(
+                "/api/engine/recompute-load", json={"since": since.isoformat(), "sport": sport}
+            )
+            second = await http.post(
+                "/api/engine/recompute-load", json={"since": since.isoformat(), "sport": sport}
+            )
+        assert first.status_code == second.status_code == 200
+        assert first.json() == second.json()
+        assert second.json()["seed_date"] == seed_date.isoformat()
+        assert second.json()["snapshots_written"] == 3
+        rows = (
+            await client.table("daily_load_snapshots")
+            .select("snapshot_date,sport,daily_tss,ctl,atl,tsb")
+            .eq("user_id", owner)
+            .order("snapshot_date")
+            .execute()
+        ).data
+        assert len(rows) == 4  # One seed plus three days, even after two aggregate rebuilds.
+        ctl, atl = 12.0, 18.0
+        for row, tss in zip(rows[1:], [84.0, 0.0, 1101.0], strict=True):
+            ctl, atl, tsb = compute_next_load(ctl, atl, tss)
+            assert row["sport"] == sport
+            assert row["daily_tss"] == tss
+            assert (row["ctl"], row["atl"], row["tsb"]) == (
+                round(ctl, 1),
+                round(atl, 1),
+                round(tsb, 1),
+            )
+        current = await repo.get_latest_load(owner, sport=sport)
+        assert current is not None
+        assert current.snapshot_date == today
+        assert current.ctl == second.json()["latest_ctl"] == round(ctl, 1)
+    finally:
+        await client.table("athlete_profiles").delete().eq("user_id", owner).execute()
+
+
+async def _seed_two_workouts_and_activity(
+    repo: SupabaseRepository, user_id: str
+) -> tuple[str, str, str]:
+    """Seed two scheduled workouts and one activity; return (w1_id, w2_id, activity_id)."""
+    await repo.upsert_athlete_profile(
+        AthleteProfile(user_id=user_id, primary_sports=["cycling"], coaching_state="active")
+    )
+    plan = await repo.create_training_plan(
+        TrainingPlan(
+            user_id=user_id,
+            title="Link test",
+            plan_type="weekly",
+            start_date=date(2026, 10, 5),
+            end_date=date(2026, 10, 11),
+        )
+    )
+    w1, w2 = await repo.create_plan_workouts(
+        [
+            PlanWorkout(
+                plan_id=plan.id or "",
+                user_id=user_id,
+                workout_date=date(2026, 10, 10),
+                day_of_week=5,
+                week_number=1,
+                sport="cycling",
+                title="Endurance 1",
+                workout_type="endurance",
+            ),
+            PlanWorkout(
+                plan_id=plan.id or "",
+                user_id=user_id,
+                workout_date=date(2026, 10, 11),
+                day_of_week=6,
+                week_number=1,
+                sport="cycling",
+                title="Endurance 2",
+                workout_type="endurance",
+            ),
+        ]
+    )
+    activity = await repo.create_activity(
+        Activity(user_id=user_id, sport="cycling", activity_date=date(2026, 10, 10))
+    )
+    return w1.id or "", w2.id or "", activity.id or ""
+
+
+@pytest.mark.asyncio
+async def test_resolve_refuses_activity_already_linked_to_another_workout(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    """Issue #467: a second claim on a linked activity raises 22023 and writes nothing."""
+    w1, w2, activity_id = await _seed_two_workouts_and_activity(repo, unique_user)
+    await repo.match_plan_workout_to_activity(
+        user_id=unique_user,
+        workout_id=w1,
+        activity_id=activity_id,
+        completion_source="auto_matched",
+    )
+
+    with pytest.raises(PostgRESTAPIError) as resolve_exc:
+        await repo.resolve_plan_workout_atomic(
+            user_id=unique_user,
+            workout_id=w2,
+            outcome="completed",
+            activity_id=activity_id,
+            source="coach",
+        )
+    assert resolve_exc.value.code == "22023"
+    with pytest.raises(PostgRESTAPIError) as match_exc:
+        await repo.match_plan_workout_to_activity(
+            user_id=unique_user,
+            workout_id=w2,
+            activity_id=activity_id,
+            completion_source="coach_confirmed",
+        )
+    assert match_exc.value.code == "22023"
+
+    first = await repo.get_plan_workout(unique_user, w1)
+    second = await repo.get_plan_workout(unique_user, w2)
+    activity = await repo.get_activity(unique_user, activity_id)
+    assert (first.status, first.actual_activity_id) == ("completed", activity_id)
+    assert (second.status, second.actual_activity_id) == ("scheduled", None)
+    assert activity.planned_workout_id == w1
+
+    # The original pair is still consistent, so the intended unlink path works.
+    unlinked = await repo.unlink_plan_workout_from_activity(
+        user_id=unique_user, workout_id=w1, activity_id=activity_id
+    )
+    assert unlinked.planned_workout_id is None
+
+
+@pytest.mark.asyncio
+async def test_skip_does_not_clear_a_reverse_link_that_moved_on(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    """Issue #467: skipping a workout must not clear an activity link it no longer owns."""
+    w1, w2, activity_id = await _seed_two_workouts_and_activity(repo, unique_user)
+    await repo.match_plan_workout_to_activity(
+        user_id=unique_user,
+        workout_id=w2,
+        activity_id=activity_id,
+        completion_source="auto_matched",
+    )
+
+    # Skipping W1 while naming the activity W2 owns must leave W2's link intact.
+    await repo.resolve_plan_workout_atomic(
+        user_id=unique_user,
+        workout_id=w1,
+        outcome="skipped",
+        activity_id=activity_id,
+        source="coach",
+    )
+
+    activity = await repo.get_activity(unique_user, activity_id)
+    second = await repo.get_plan_workout(unique_user, w2)
+    assert activity.planned_workout_id == w2
+    assert second.actual_activity_id == activity_id
+
+
+@pytest.mark.asyncio
+async def test_reassigning_a_workout_moves_the_reverse_link(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    """Reassigning a workout to another activity still clears the old reverse link."""
+    w1, _w2, first_activity = await _seed_two_workouts_and_activity(repo, unique_user)
+    other = await repo.create_activity(
+        Activity(user_id=unique_user, sport="cycling", activity_date=date(2026, 10, 10))
+    )
+    await repo.match_plan_workout_to_activity(
+        user_id=unique_user,
+        workout_id=w1,
+        activity_id=first_activity,
+        completion_source="auto_matched",
+    )
+
+    updated = await repo.resolve_plan_workout_atomic(
+        user_id=unique_user,
+        workout_id=w1,
+        outcome="completed",
+        activity_id=other.id,
+        source="athlete",
+    )
+
+    assert updated.actual_activity_id == other.id
+    assert (await repo.get_activity(unique_user, first_activity)).planned_workout_id is None
+    assert (await repo.get_activity(unique_user, other.id or "")).planned_workout_id == w1

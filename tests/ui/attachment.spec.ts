@@ -6,7 +6,8 @@
  * across browsers (iOS Safari blocks programmatic .click() on hidden inputs).
  *
  * Run with:  bun run test:ui
- * Requires the dev server to be running on http://localhost:3000 (or BASE_URL).
+ * Playwright starts the dev server itself (see playwright.config.ts for the
+ * port), or targets BASE_URL when set.
  */
 import { test, expect } from "@playwright/test";
 import { mockAuthenticatedSession } from "./helpers/session";
@@ -46,7 +47,7 @@ test.describe("attachment button structure", () => {
     await expect(label).toBeVisible();
 
     const fileInput = label.locator("input[type='file']");
-    // CHAT_ATTACHMENT_ACCEPT in components/coach-chat.tsx — images plus GPX/FIT/TCX/ZIP.
+    // CHAT_ATTACHMENT_ACCEPT in components/chat-composer.tsx — images plus GPX/FIT/TCX/ZIP.
     await expect(fileInput).toHaveAttribute(
       "accept",
       "image/*,application/gpx+xml,.gpx,.fit,.tcx,application/zip,.zip",
@@ -91,6 +92,12 @@ test.describe("attachment button interaction", () => {
       label.click(),
     ]);
 
+    // The bytes go to the backend proxy, never to a storage URL (#98).
+    const proxyUpload = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === "/api/chat/attachments/upload",
+    );
     await fileChooser.setFiles({
       name: "workout.png",
       mimeType: "image/png",
@@ -103,5 +110,6 @@ test.describe("attachment button interaction", () => {
 
     // The upload chip with the filename should appear
     await expect(page.locator("text=workout.png")).toBeVisible();
+    await proxyUpload;
   });
 });

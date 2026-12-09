@@ -37,6 +37,11 @@ function stravaSection(): HTMLElement {
   const heading = screen.getByRole("heading", { name: "Strava" });
   const section = heading.closest("section");
   if (section === null) throw new Error("Strava section not found");
+  if (
+    within(section as HTMLElement).queryByText("Loading connection status...")
+  ) {
+    throw new Error("Strava status is still loading");
+  }
   return section as HTMLElement;
 }
 
@@ -72,7 +77,7 @@ describe("ProfilePage Strava connection", () => {
     const section = await waitFor(stravaSection);
     expect(within(section).getByText(/Not connected/i)).toBeTruthy();
     expect(
-      within(section).getByText(/processed non-GPS streams/i),
+      within(section).getByText(/imports activity summaries/i),
     ).toBeTruthy();
     expect(
       within(section).getByRole("button", { name: "Connect with Strava" }),
@@ -104,7 +109,7 @@ describe("ProfilePage Strava connection", () => {
       connected: true,
       strava_athlete_id: 135168,
       strava_athlete_name: "Nigel S",
-      scopes: ["read", "activity:read_all"],
+      scopes: ["read", "activity:read"],
       last_sync_at: "2026-07-21T07:00:00Z",
     });
 
@@ -113,7 +118,7 @@ describe("ProfilePage Strava connection", () => {
 
     expect(within(section).getByText(/Connected as Nigel S/i)).toBeTruthy();
     expect(within(section).getByText(/Athlete 135168/)).toBeTruthy();
-    expect(within(section).getByText(/read, activity:read_all/)).toBeTruthy();
+    expect(within(section).getByText(/read, activity:read/)).toBeTruthy();
     expect(within(section).getByText(/Last sync/i)).toBeTruthy();
   });
 
@@ -124,6 +129,7 @@ describe("ProfilePage Strava connection", () => {
       scopes: ["activity:read"],
     });
     coachApiMocks.syncStrava.mockResolvedValueOnce({
+      next_cursor: null,
       activities: [{ id: "a1" }, { id: "a2" }],
       skipped_duplicates: 3,
       skipped_invalid: 1,
@@ -142,6 +148,47 @@ describe("ProfilePage Strava connection", () => {
       within(section).getByText(
         "Synced 2 (3 already imported; 1 couldn't be imported).",
       ),
+    ).toBeTruthy();
+  });
+
+  it("uses the returned cursor when continuing a partial sync", async () => {
+    coachApiMocks.loadStravaStatus.mockResolvedValueOnce({
+      connected: true,
+      scopes: ["activity:read"],
+    });
+    const cursor = {
+      before: Math.floor(Date.now() / 1000),
+      page: 1,
+      offset: 2,
+      days: 14,
+    };
+    const response = {
+      activities: [],
+      synced: 2,
+      skipped_duplicates: 0,
+      skipped_invalid: 0,
+    };
+    coachApiMocks.syncStrava.mockResolvedValueOnce({
+      ...response,
+      next_cursor: cursor,
+    });
+    coachApiMocks.syncStrava.mockResolvedValueOnce({
+      ...response,
+      next_cursor: null,
+    });
+    render(<ProfilePage />);
+    const section = within(await waitFor(stravaSection));
+    fireEvent.click(section.getByRole("button", { name: "Sync now" }));
+    fireEvent.click(
+      await section.findByRole("button", { name: "Continue sync" }),
+    );
+    expect(coachApiMocks.syncStrava).toHaveBeenLastCalledWith(
+      14,
+      expect.any(Function),
+      cursor,
+    );
+    expect(
+      await section.findByRole("button", { name: "Sync now" }),
     ).toBeTruthy();
   });
 
@@ -237,7 +284,7 @@ describe("ProfilePage Strava connection", () => {
     render(<ProfilePage />);
 
     expect(
-      await screen.findByText(/did not grant access to all activities/i),
+      await screen.findByText(/did not grant activity access/i),
     ).toBeTruthy();
     expect(window.location.search).toBe("");
   });

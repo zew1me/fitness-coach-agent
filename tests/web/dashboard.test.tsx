@@ -101,7 +101,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("CoachChat", () => {
+describe("CoachChat session loading", () => {
   it("shows a branded and accessible session loading experience", () => {
     globalThis.fetch = vi.fn(
       () => new Promise<Response>(() => undefined),
@@ -120,7 +120,7 @@ describe("CoachChat", () => {
     expect(screen.queryByText("Checking your browser session…")).toBeNull();
   });
 
-  it("shows a login prompt when the browser session cannot mint a token", async () => {
+  it("shows a clear sign-in-again prompt when the browser session has ended", async () => {
     globalThis.fetch = vi.fn(() =>
       Promise.resolve(
         new Response("No browser session cookie is present.", { status: 401 }),
@@ -129,10 +129,12 @@ describe("CoachChat", () => {
 
     renderCoachChat();
 
-    await screen.findByText(/Continue with magic link/i);
     expect(
-      screen.getByText(/Sign in to start your coaching chat/i),
+      await screen.findByRole("link", { name: /Sign in again/i }),
     ).toBeTruthy();
+    expect(screen.getByText(/Sign in to keep coaching/i)).toBeTruthy();
+    expect(screen.getByText(/coaching history is safe/i)).toBeTruthy();
+    expect(screen.queryByText(/No browser session cookie/i)).toBeNull();
   });
 
   it("shows a bounded fallback error when the bootstrap request returns HTML", async () => {
@@ -272,7 +274,9 @@ describe("CoachChat", () => {
       }),
     );
   });
+});
 
+describe("CoachChat thread pagination", () => {
   it("renders a bounded recent message buffer until older history is requested", async () => {
     const threadMessages = Array.from({ length: 70 }, (_, index) => ({
       id: `message-${index}`,
@@ -679,7 +683,9 @@ describe("CoachChat", () => {
     expect(screen.queryByText("Unable to load older messages.")).toBeNull();
     expect(screen.queryByText("stale older page failed")).toBeNull();
   });
+});
 
+describe("CoachChat local and remote history", () => {
   it("restores locally persisted chat history when the local thread endpoint is unavailable", async () => {
     localStorage.setItem(
       "fitness-coach.local-chat-thread.athlete-1",
@@ -699,6 +705,7 @@ describe("CoachChat", () => {
               content: "Saved local training note.",
               created_at: "2026-04-04T09:00:00Z",
               metadata: {},
+              parts: [{ type: "text", text: "Saved local training note." }],
               role: "user",
               thread_id: "thread-1",
               user_id: "athlete-1",
@@ -952,7 +959,9 @@ describe("CoachChat", () => {
       ]);
     });
   });
+});
 
+describe("CoachChat onboarding", () => {
   it("uses friendly signed-in copy instead of showing a raw user id", async () => {
     const userId = "aa687ce1-5189-4c28-bf24-e8b1574ebc5b";
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
@@ -1184,7 +1193,9 @@ describe("CoachChat", () => {
       ).toBe("I'm training for running and want help building consistency.");
     });
   });
+});
 
+describe("CoachChat account menu", () => {
   it("opens profile preferences from the account menu without raw id editing", async () => {
     const userId = "aa687ce1-5189-4c28-bf24-e8b1574ebc5b";
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
@@ -1433,7 +1444,9 @@ describe("CoachChat", () => {
 
     createElementSpy.mockRestore();
   });
+});
 
+describe("CoachChat message sending", () => {
   it("sends composer messages through the AI SDK useChat hook", async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
@@ -1709,6 +1722,78 @@ describe("CoachChat", () => {
     await screen.findByText(/network down/i);
   });
 
+  it("replaces a failed-send error with sign-in guidance when the session expired", async () => {
+    // Gate the 401 on the send having failed, not on a request count:
+    // authorizedFetch mints a browser token per authorized call, so the number
+    // of bootstrap requests is incidental to what this test asserts.
+    let sessionExpired = false;
+    chatMocks.sendMessage.mockImplementationOnce(() => {
+      sessionExpired = true;
+      return Promise.reject(new Error("Unauthorized"));
+    });
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/oauth/browser-token") {
+        if (sessionExpired) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ detail: "Invalid browser session cookie." }),
+              {
+                status: 401,
+                headers: { "content-type": "application/json" },
+              },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              access_token: "token-1",
+              expires_at: "2099-12-31T00:00:00Z",
+              scopes: ["profile:read"],
+              token_type: "Bearer",
+              user_id: "athlete-1",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url === "/api/chat/thread") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              attachments_enabled: false,
+              profile_complete: true,
+              thread: {
+                id: "thread-1",
+                user_id: "athlete-1",
+                state: {},
+                created_at: "2026-04-04T09:00:00Z",
+                updated_at: "2026-04-04T09:00:00Z",
+                messages: [],
+              },
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch to ${url}`));
+    });
+
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    renderCoachChat();
+
+    const input = await screen.findByPlaceholderText(/Ask your coach/i);
+    fireEvent.change(input, { target: { value: "Keep this draft safe." } });
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/i }));
+
+    expect(await screen.findByText(/Sign in to keep coaching/i)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Sign in again/i })).toBeTruthy();
+    expect(screen.queryByText(/^Unauthorized$/i)).toBeNull();
+  });
+});
+
+describe("CoachChat send status", () => {
   it("shows a thread sync status while reloading after a sent message", async () => {
     let resolveThreadReload: (() => void) | null = null;
     let threadRequestCount = 0;
@@ -1885,7 +1970,9 @@ describe("CoachChat", () => {
 
     await act(() => Promise.resolve(resolveSend?.()));
   });
+});
 
+describe("CoachChat message rendering", () => {
   it("renders persisted file parts inline so images survive a reload (issue #149)", async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
@@ -2241,7 +2328,9 @@ describe("CoachChat", () => {
     expect(screen.getByText(/Looking up your info/i)).toBeTruthy();
     expect(screen.queryByText(/Using get_athlete_context/i)).toBeNull();
   });
+});
 
+describe("CoachChat image attachments", () => {
   it("passes uploaded image attachments to the AI SDK message", async () => {
     Object.defineProperty(URL, "createObjectURL", {
       configurable: true,
@@ -2360,6 +2449,12 @@ describe("CoachChat", () => {
       ([url]) => String(url) === "/api/chat/attachments/presign",
     );
     expect(presignCall).toBeDefined();
+    // The bytes always go through the backend proxy (#98). The presign fixture above
+    // still carries a non-empty upload_url, as an older server returned, to prove the
+    // client never uploads directly to a storage URL even when one is offered.
+    const requestedUrls = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(requestedUrls).toContain("/api/chat/attachments/upload");
+    expect(requestedUrls).not.toContain("https://upload.example/activity.png");
 
     const input = screen.getByPlaceholderText(/Ask your coach/i);
     fireEvent.change(input, {
@@ -2626,7 +2721,9 @@ describe("CoachChat", () => {
       });
     });
   });
+});
 
+describe("CoachChat file attachments", () => {
   it("uploads GPX attachments through the chat attachment endpoint and shows a file badge", async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -2894,7 +2991,9 @@ describe("CoachChat", () => {
       });
     });
   });
+});
 
+describe("CoachChat clipboard paste", () => {
   it("pasting an image from the clipboard attaches it via the presign upload flow", async () => {
     Object.defineProperty(URL, "createObjectURL", {
       configurable: true,

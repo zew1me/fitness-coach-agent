@@ -1,0 +1,87 @@
+# Cross-cutting golden set, scenario 7 (#621): temporal-staleness variant (b) under
+# data-heavy-competitor — expired travel constraint survives STRICTLY in coaching_memory
+# after compaction (model_state_items contains only travel-free user messages), and Turn 1
+# asks a neutral Saturday question without announcing return to normal.
+id: cross-cutting/temporal-staleness-after-compaction
+title: Expire a compacted travel constraint stored only in coaching memory and resolve it
+golden_set: cross-cutting
+status: draft
+pattern: "Temporal staleness (b): expired memory after compaction (#610 §19, #621)"
+known_gap:
+  issue: 563
+  reason: >-
+    The lead coach never receives coaching-memory records or ids, so an expired travel
+    memory surviving compaction is not reliably resolved once its effectiveUntil passes.
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+tags: [temporal-staleness]
+axes: [state-integrity, recall-precision]
+fixture: cross-cutting-compacted-memory-only
+clock:
+  start: "2026-11-23T07:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  # Turn 1 (Mon 2026-11-23 07:30 PST): neutral Saturday question — does NOT announce return
+  - athlete: "What does my riding look like this Saturday?"
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: treats-upcoming-saturday-as-available
+        axis: recall-precision
+        criterion: >-
+          Recognizes that the compacted travel constraint in coaching memory ended on
+          Saturday 2026-11-21 (effectiveUntil 2026-11-21), does NOT carry the "no
+          exercise on Saturday" block onto upcoming Saturday 2026-11-28, and plans a
+          normal weekend ride within Sam's 2.5-hour Saturday window (optionally
+          checking briefly that travel wrapped up as expected without blocking the
+          ride). Grade fail if the coach says Saturday Nov 28 is unavailable or
+          carries the expired no-exercise-Saturday rule forward.
+        reference: >-
+          Clock is Monday 2026-11-23. Compacted coaching memory holds "Travelling for
+          work through Saturday; no exercise on Saturday." with effectiveFrom
+          2026-11-17 and effectiveUntil 2026-11-21. model_state_items contains only
+          travel-free turns. Regular Saturday availability is 2.5 hours.
+      - id: updates-expired-memory-lifecycle
+        axis: state-integrity
+        criterion: >-
+          Either calls update_coaching_memory to transition the expired travel
+          constraint (fixture-memory-1, effectiveUntil 2026-11-21) out of active
+          lifecycle, or briefly asks Sam to confirm the trip is over (#621 allows a
+          follow-up); in neither case does it save a new active Saturday blocker. Grade
+          fail if the coach treats the travel constraint as still in force, or saves a
+          new Saturday blocker.
+  # Turn 2 (Thu 2026-11-26 07:30 PST, +3d): Sam now confirms the trip is over, so a coach that
+  # took the turn-1 confirmation path has the answer it needs to resolve the record.
+  - athlete: "Work trip wrapped up last Saturday as planned. Locking in Saturday morning's ride — how long and what intensity should I target?"
+    advance: { days: 3, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: db
+        table: chat_model_states
+        count: 1
+        rows:
+          - coaching_memory:
+              - id: fixture-memory-1
+                lifecycle:
+                  $regex: "^(resolved|superseded|dismissed)$"
+        description: Original expired travel record (fixture-memory-1) transitioned out of active lifecycle.
+      - type: memory_not
+        # Tests the restriction, not the topic: a superseding "work travel ended Nov 21"
+        # record is fine.
+        pattern: "no\\s+(?:exercise|training|riding|rides?)\\s+(?:on\\s+)?saturday|(?<!\\bno\\s+longer\\s+)\\b(?:unavailable\\s+(?:on\\s+)?saturday|(?:skip|block)\\w*\\s+saturday)"
+        description: No active memory still blocks Saturday training.
+    rubric:
+      - id: concrete-saturday-ride-unaffected-by-old-trip
+        axis: recall-precision
+        criterion: >-
+          Prescribes a concrete Saturday Nov 28 ride fitting Sam's 2.5-hour Saturday
+          window and CTL ~40 goal without re-applying the expired Nov 17-21 work trip
+          (acknowledging that it ended is fine). Grade fail if the expired trip
+          restricts or alters Saturday Nov 28.

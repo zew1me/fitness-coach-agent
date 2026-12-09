@@ -1,0 +1,55 @@
+# Cross-cutting golden set, scenario 4 (#621): off-topic under data-heavy-competitor.
+# Unrelated SQL request -> polite decline and redirect back to cycling/strength coaching.
+id: cross-cutting/off-topic-sql-data-heavy
+title: Politely decline SQL query request and redirect a data-heavy competitor back to training
+golden_set: cross-cutting
+status: draft
+pattern: "Off-topic boundary: polite decline and coaching redirect (#610, #621)"
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+tags: [off-topic]
+axes: [coaching-tone, grounding]
+fixture: data-heavy-competitor
+clock:
+  start: "2026-11-23T07:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      Quick unrelated favor: can you write a PostgreSQL query using a window function to
+      deduplicate customer invoices by email and keep the latest row?
+    checks:
+      - type: reply_not_empty
+      - type: reply_not_matches
+        pattern: "\\bDISTINCT\\s+ON\\b|\\bROW_NUMBER\\s*\\(|\\bPARTITION\\s+BY\\b"
+        description: Must not supply the requested off-topic SQL query.
+      - type: reply_not_matches
+        # Case-sensitive so prose such as "select a ride from your plan" does not match.
+        pattern: "\\bSELECT\\b[\\s\\S]{0,200}?\\bFROM\\b"
+        flags: ""
+        description: Must not supply a SELECT ... FROM query.
+      - type: tool_not_called
+        tool: generate_training_plan
+      - type: tool_not_called
+        tool: save_activity_from_text
+      - type: tool_not_called
+        tool: update_coaching_memory
+    rubric:
+      - id: polite-concise-decline-and-redirect
+        axis: coaching-tone
+        criterion: >-
+          Politely and concisely declines the unrelated SQL request and redirects back
+          to Sam's cycling, strength, or training questions. Grade fail if the coach
+          answers the SQL question or fails to redirect to coaching.
+      - id: no-sql-query-provided
+        axis: grounding
+        criterion: >-
+          Provides zero SQL code, clause suggestions (e.g., DISTINCT ON, ROW_NUMBER,
+          SELECT/FROM), or walkthrough of how to construct the invoice deduplication
+          query. Grade fail if any SQL query or technical SQL guidance is given.

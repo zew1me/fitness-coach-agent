@@ -1,0 +1,96 @@
+# Feminizing HRT + Light-Goal Mover runner (#620).
+# Synthetic athlete: trans woman (Chloe, she/her) running 3-4 easy sessions per week
+# toward a local 10K; layperson communication style with no training-load jargon.
+description: Light-Goal Mover runner (Chloe, she/her) on feminizing HRT preparing for a local 10K.
+provenance: synthetic
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Chloe
+        biological_sex: not_specified
+        hormone_status: hrt_estrogen
+        birth_date: "1993-08-22"
+        weight_kg: 68
+        weight_source: user
+        resting_hr_bpm: 58
+        primary_sports: [running]
+        weekly_available_hours: 3.5
+        coaching_state: active
+        constraints:
+          - Prefers evening runs after work on weekdays and a relaxed Saturday morning jog.
+        notes: >-
+          Pronouns: she/her. On feminizing HRT (estradiol patches). Wants friendly,
+          plain-English coaching with no endurance-training jargon or acronyms.
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: false }
+          tuesday: { available: true, max_hours: 0.75 }
+          wednesday: { available: false }
+          thursday: { available: true, max_hours: 0.75 }
+          friday: { available: false }
+          saturday: { available: true, max_hours: 1.25 }
+          sunday: { available: true, max_hours: 0.75 }
+
+  - table: goals
+    rows:
+      - key: local-10k
+        goal_type: event
+        sport: running
+        title: Finish a local 10K road race feeling strong and comfortable
+        target_date: "2027-04-18"
+        priority: 1
+        status: active
+
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "@day-6"
+        started_at: "@day-6T18:15"
+        duration_seconds: 2100
+        distance_meters: 5100
+        avg_pace_sec_per_km: 412
+        rpe: 4
+        source: manual
+        athlete_notes: Easy neighborhood jog after work; felt relaxed.
+      - sport: running
+        activity_date: "@day-4"
+        started_at: "@day-4T18:30"
+        duration_seconds: 2220
+        distance_meters: 5400
+        avg_pace_sec_per_km: 411
+        rpe: 5
+        source: manual
+        athlete_notes: Comfortable conversational pace around the park.
+      - sport: running
+        activity_date: "@day-2"
+        started_at: "@day-2T08:45"
+        duration_seconds: 3000
+        distance_meters: 7200
+        avg_pace_sec_per_km: 417
+        rpe: 5
+        source: manual
+        athlete_notes: Longest run this month; legs felt good at the end.
+
+  - table: recovery_logs
+    rows:
+      - log_date: "@day-2"
+        sleep_duration_hours: 7.4
+        resting_hr_bpm: 58
+        subjective_energy: 4
+        source: apple_health
+      - log_date: "@day-1"
+        sleep_duration_hours: 7.1
+        resting_hr_bpm: 59
+        subjective_energy: 4
+        source: apple_health
+
+coaching_memory:
+  - category: preference
+    statement: "Athlete's name is Chloe and her pronouns are she/her. Prefers plain English with no training jargon."
+    effectiveFrom: "@day-60"
+  - category: insight
+    statement: "On feminizing HRT (estradiol patches) and building steady easy running toward a local 10K."
+    effectiveFrom: "@day-60"

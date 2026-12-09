@@ -1,67 +1,89 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import PurePosixPath
 from uuid import uuid4
 
-import boto3
-from botocore.client import BaseClient
-from botocore.config import Config
+from aiobotocore.client import AioBaseClient
+from aiobotocore.config import AioConfig
+from aiobotocore.session import get_session
 from fastapi import HTTPException
-from starlette.concurrency import run_in_threadpool
 
 from backend.config import settings
 from backend.models.storage import PresignUploadRequest, PresignUploadResponse
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_EXPIRATION_SECONDS = 900
-
 
 class R2Service:
-    """Issue presigned upload URLs for user-scoped R2 object keys."""
+    """Read and write user-scoped R2 objects with server-side credentials.
 
-    def __init__(self, *, client: BaseClient | None = None) -> None:
+    Browsers never receive a storage-signed URL (issue #98): they ask for an upload
+    intent, then send the bytes to the backend proxy (``POST /api/chat/attachments/upload``),
+    which writes to R2. R2 bucket CORS therefore stays unconfigured.
+
+    Storage I/O is natively async through ``aiobotocore`` (issue #554), so an upload or
+    download no longer holds a worker thread for its whole duration.
+    """
+
+    def __init__(self, *, client: AioBaseClient | None = None) -> None:
+        # An injected client (tests) is used as-is on any loop. A built client owns an
+        # aiohttp connector bound to the loop that created it, so it is remembered with
+        # that loop and rebuilt if a different loop ever asks for it.
         self._client = client
+        self._client_loop: asyncio.AbstractEventLoop | None = None
+        self._client_injected = client is not None
+        self._client_exit_stack: AsyncExitStack | None = None
 
-    def create_presigned_upload(
+    async def aclose(self) -> None:
+        """Close the client this service built; an injected client belongs to its caller."""
+        stack, self._client_exit_stack = self._client_exit_stack, None
+        if self._client_injected:
+            return
+        self._client = None
+        self._client_loop = None
+        if stack is not None:
+            await stack.aclose()
+
+    def create_upload_intent(
         self, *, user_id: str, request: PresignUploadRequest
     ) -> PresignUploadResponse:
+        """Reserve a user-scoped object key for a proxied upload.
+
+        No presigned storage URL is minted: ``upload_url`` stays empty and ``method`` is
+        ``POST`` because the bytes go to the backend proxy, not to R2 directly.
+        """
         self._ensure_configured()
         object_key = self._build_object_key(user_id=user_id, request=request)
-        client = self._get_client()
-        upload_url = client.generate_presigned_url(
-            ClientMethod="put_object",
-            Params={
-                "Bucket": settings.r2_bucket,
-                "Key": object_key,
-                "ContentType": request.content_type,
-            },
-            ExpiresIn=DEFAULT_EXPIRATION_SECONDS,
-            HttpMethod="PUT",
-        )
         return PresignUploadResponse(
-            upload_url=upload_url,
             object_key=object_key,
             public_url=self._build_public_url(object_key),
             headers={"Content-Type": request.content_type},
+            method="POST",
         )
 
     async def upload_file(
-        self, *, user_id: str, object_key: str, file_stream, content_type: str
+        self, *, user_id: str, object_key: str, body: bytes, content_type: str
     ) -> PresignUploadResponse:
-        """Upload a file directly to R2 and return upload metadata."""
+        """Upload a file directly to R2 and return upload metadata.
+
+        Takes the bytes rather than a file object: every caller already holds a bounded
+        payload (Vercel caps the proxied request at 4.5 MB, zip members are capped too),
+        and bytes give the S3 checksum and retry logic a seekable body without sync reads
+        on the event loop.
+        """
         self._ensure_configured()
         self._validate_object_key_scope(user_id=user_id, object_key=object_key)
 
-        client = self._get_client()
-        await run_in_threadpool(
-            client.put_object,
+        client = await self._get_client()
+        await client.put_object(
             Bucket=settings.r2_bucket,
             Key=object_key,
-            Body=file_stream,
+            Body=body,
             ContentType=content_type,
         )
         logger.info(
@@ -82,12 +104,8 @@ class R2Service:
         """Delete a user-scoped object from R2."""
         self._ensure_configured()
         self._validate_object_key_scope(user_id=user_id, object_key=object_key)
-        client = self._get_client()
-        await run_in_threadpool(
-            client.delete_object,
-            Bucket=settings.r2_bucket,
-            Key=object_key,
-        )
+        client = await self._get_client()
+        await client.delete_object(Bucket=settings.r2_bucket, Key=object_key)
         logger.info(
             "r2 delete complete user_id=%s key_ref=%s",
             user_id,
@@ -98,32 +116,70 @@ class R2Service:
         """Download a user-scoped object from R2."""
         self._ensure_configured()
         self._validate_object_key_scope(user_id=user_id, object_key=object_key)
-        client = self._get_client()
+        client = await self._get_client()
         key_ref = self._object_key_log_ref(object_key)
         logger.debug("r2 download start user_id=%s key_ref=%s", user_id, key_ref)
-        response = await run_in_threadpool(
-            client.get_object,
-            Bucket=settings.r2_bucket,
-            Key=object_key,
-        )
-        body = response["Body"]
-        data = await run_in_threadpool(body.read)
+        response = await client.get_object(Bucket=settings.r2_bucket, Key=object_key)
+        async with response["Body"] as stream:
+            data = await stream.read()
         logger.debug("r2 download done user_id=%s key_ref=%s bytes=%d", user_id, key_ref, len(data))
         return data
 
-    def _get_client(self) -> BaseClient:
-        if self._client is None:
-            self._client = self._build_client()
+    async def _get_client(self) -> AioBaseClient:
+        """Return the memoized client, building it on first use in this event loop.
+
+        The client lives for the whole process, closed only by ``aclose()`` from the app
+        lifespan: on Vercel the process is frozen between requests and reclaimed
+        wholesale, so keeping the connection pool is what lets a warm instance skip the
+        TLS handshake (the same trade-off as the vision client in
+        ``backend/services/screenshot.py``).
+        """
+        if self._client_injected and self._client is not None:
+            return self._client
+        loop = asyncio.get_running_loop()
+        if self._client is None or self._client_loop is not loop:
+            stack = AsyncExitStack()
+            client = await self._build_client(stack)
+            # Two first requests can race through the await above; keep the first client
+            # this loop stored so every caller shares one connection pool, and close ours.
+            if self._client is None or self._client_loop is not loop:
+                self._release_displaced_client()
+                self._client = client
+                self._client_loop = loop
+                self._client_exit_stack = stack
+            else:
+                await stack.aclose()
         return self._client
 
-    def _build_client(self) -> BaseClient:
-        return boto3.client(
-            "s3",
-            aws_access_key_id=settings.r2_access_key_id,
-            aws_secret_access_key=settings.r2_secret_access_key,
-            endpoint_url=self._resolve_endpoint_url(),
-            config=Config(signature_version="s3v4"),
-            region_name="auto",
+    def _release_displaced_client(self) -> None:
+        """Close the client being replaced for a new loop, on the loop that owns it.
+
+        aiohttp connectors must be closed on their own loop. If that loop is still open
+        the close is scheduled there; a closed loop can no longer run it (and its
+        transports went with it), so the stack is simply dropped.
+        """
+        stack, old_loop = self._client_exit_stack, self._client_loop
+        self._client_exit_stack = None
+        if stack is None or old_loop is None or old_loop.is_closed():
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(stack.aclose(), old_loop)
+        except RuntimeError:
+            # The loop closed between the check above and scheduling; nothing can run there.
+            logger.debug("r2 displaced client loop closed before cleanup could be scheduled")
+
+    async def _build_client(self, stack: AsyncExitStack) -> AioBaseClient:
+        # ``create_client`` returns an async context manager. Entering it on ``stack``
+        # keeps the client open until ``aclose()`` unwinds the stack at app shutdown.
+        return await stack.enter_async_context(
+            get_session().create_client(
+                "s3",
+                aws_access_key_id=settings.r2_access_key_id,
+                aws_secret_access_key=settings.r2_secret_access_key,
+                endpoint_url=self._resolve_endpoint_url(),
+                config=AioConfig(signature_version="s3v4"),
+                region_name="auto",
+            )
         )
 
     def _build_object_key(self, *, user_id: str, request: PresignUploadRequest) -> str:
@@ -134,7 +190,7 @@ class R2Service:
     def build_object_key(self, *, user_id: str, filename: str, purpose: str) -> str:
         """Build a fresh user-scoped object key.
 
-        Shared by the presigned-upload flow and direct server-side uploads (e.g. zip
+        Shared by the proxied upload-intent flow and direct server-side uploads (e.g. zip
         image members re-uploaded via ``upload_file``).
         """
         purpose_segment = self._sanitize_segment(purpose)

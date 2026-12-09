@@ -23,7 +23,7 @@ import {
 } from "../../lib/agent/message-context";
 import { streamCoachTurn } from "../../lib/agent/orchestrator";
 
-import { athleteContextFixture } from "./agent-fixtures";
+import { athleteContextFixture, dataChangesFixture } from "./agent-fixtures";
 
 vi.mock("../../lib/agent/orchestrator", () => ({
   streamCoachTurn: vi.fn(() =>
@@ -140,6 +140,42 @@ describe("app/api/chat route", () => {
       }),
     );
   });
+
+  it.each([false, true])(
+    "validates change context before model execution (malformed=%s)",
+    async (malformed) => {
+      const context = {
+        ...athleteContextFixture,
+        data_changes: malformed
+          ? { ...dataChangesFixture, event_ids: ["invalid"] }
+          : dataChangesFixture,
+      };
+      globalThis.fetch = vi.fn((url: RequestInfo | URL) =>
+        Promise.resolve(
+          Response.json(
+            String(url).endsWith("/api/oauth/browser-token")
+              ? { access_token: "token-1", user_id: "athlete-1" }
+              : context,
+          ),
+        ),
+      ) as unknown as typeof fetch;
+      const response = await POST(
+        new Request("http://localhost/api/chat", {
+          method: "POST",
+          headers: { cookie: "coach_browser_session=session-token" },
+          body: JSON.stringify({ messages: [] }),
+        }),
+      );
+      expect(response.status).toBe(malformed ? 503 : 200);
+      if (malformed) {
+        expect(streamCoachTurn).not.toHaveBeenCalled();
+      } else {
+        expect(streamCoachTurn).toHaveBeenCalledWith(
+          expect.objectContaining({ context }),
+        );
+      }
+    },
+  );
 
   it("acquires the durable lease before loading athlete context", async () => {
     const requestedUrls: string[] = [];
@@ -453,7 +489,9 @@ describe("app/api/chat route", () => {
     expect(response.status).toBe(413);
     expect(streamCoachTurn).not.toHaveBeenCalled();
   });
+});
 
+describe("app/api/chat route model context", () => {
   it("keeps short conversations intact for model context", () => {
     const messages = Array.from({ length: 4 }, (_, index) => ({
       id: `message-${index}`,
@@ -539,6 +577,132 @@ describe("app/api/chat route", () => {
           2,
         ),
     });
+  });
+
+  it("queues images beyond the four-call concurrency limit", async () => {
+    // Five images cross the production boundary: four may run while the fifth must wait
+    // for a slot. Deferred completions keep the calls meaningfully in flight rather than
+    // letting immediately resolved promises hide an unbounded implementation.
+    const filenames = ["a.png", "b.png", "c.png", "d.png", "e.png"];
+    const messages = [
+      {
+        id: "message-with-images",
+        parts: [
+          { text: "Five screenshots.", type: "text" as const },
+          ...filenames.map((filename) => ({
+            filename,
+            mediaType: "image/png",
+            type: "file" as const,
+            url: `https://example.com/${filename}`,
+          })),
+        ],
+        role: "user" as const,
+      },
+    ];
+
+    let inflight = 0;
+    let peakInflight = 0;
+    const started: string[] = [];
+    const release: Array<() => void> = [];
+
+    const enrichedPromise = appendImageExtractionsToMessages(
+      messages,
+      ({ filename }) => {
+        started.push(filename);
+        inflight += 1;
+        peakInflight = Math.max(peakInflight, inflight);
+        return new Promise((resolve) => {
+          release.push(() => {
+            inflight -= 1;
+            resolve({ data: { filename }, screenshot_type: "unknown" });
+          });
+        });
+      },
+    );
+
+    await vi.waitFor(() => expect(started).toHaveLength(4));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(started).toEqual(filenames.slice(0, 4));
+    expect(peakInflight).toBe(4);
+
+    const firstDone = release.shift();
+    expect(firstDone).toBeDefined();
+    firstDone!();
+
+    await vi.waitFor(() => expect(started).toHaveLength(5));
+    expect(started).toEqual(filenames);
+    expect(peakInflight).toBe(4);
+
+    release.splice(0).forEach((done) => {
+      done();
+    });
+    const enriched = await enrichedPromise;
+    const extractedText = enriched[0]!.parts.filter(
+      (part) =>
+        part.type === "text" && part.text.startsWith("Extracted image content"),
+    );
+    expect(extractedText).toHaveLength(5);
+  });
+
+  it("keeps extracted text in image order across messages", async () => {
+    const imagePart = (
+      filename: string,
+    ): { filename: string; mediaType: string; type: "file"; url: string } => ({
+      filename,
+      mediaType: "image/png",
+      type: "file" as const,
+      url: `https://example.com/${filename}`,
+    });
+    const messages = [
+      {
+        id: "first",
+        parts: [imagePart("a.png"), imagePart("b.png")],
+        role: "user" as const,
+      },
+      { id: "second", parts: [imagePart("c.png")], role: "user" as const },
+    ];
+
+    // Resolve out of order: the slowest image is the first one.
+    const delays: Record<string, number> = {
+      "a.png": 30,
+      "b.png": 10,
+      "c.png": 0,
+    };
+    const enriched = await appendImageExtractionsToMessages(
+      messages,
+      async ({ filename }) => {
+        await new Promise((resolve) => setTimeout(resolve, delays[filename]));
+        return { data: {}, screenshot_type: "unknown" };
+      },
+    );
+
+    const textOf = (message: (typeof enriched)[number]): string[] =>
+      message.parts
+        .filter((part) => part.type === "text")
+        .map((part) => (part as { text: string }).text);
+
+    expect(textOf(enriched[0]!)[0]).toContain("a.png");
+    expect(textOf(enriched[0]!)[1]).toContain("b.png");
+    expect(textOf(enriched[1]!)[0]).toContain("c.png");
+  });
+
+  it("returns the original messages untouched when there is nothing to extract", async () => {
+    const messages = [
+      {
+        id: "text-only",
+        parts: [{ text: "No images here.", type: "text" as const }],
+        role: "user" as const,
+      },
+    ];
+
+    const extractImage = vi.fn();
+    const enriched = await appendImageExtractionsToMessages(
+      messages,
+      extractImage,
+    );
+
+    expect(enriched[0]).toBe(messages[0]);
+    expect(extractImage).not.toHaveBeenCalled();
   });
 
   describe("convertUnsupportedFilePartsToText", () => {
@@ -678,7 +842,9 @@ describe("app/api/chat route", () => {
       expect(result[1]?.parts[0]).toMatchObject({ type: "text" });
     });
   });
+});
 
+describe("app/api/chat route activity file conversion", () => {
   it("converts GPX file parts to text before passing messages to the model", async () => {
     const gpxUrl =
       "https://pub-abc.r2.dev/users/athlete-1/chat-attachment/2026/06/17/uuid.gpx";
@@ -751,7 +917,9 @@ describe("app/api/chat route", () => {
       }),
     );
   });
+});
 
+describe("app/api/chat route error handling", () => {
   it("returns 401 when the browser session cookie is absent", async () => {
     const response = await POST(
       new Request("http://localhost/api/chat", {
@@ -838,6 +1006,48 @@ describe("app/api/chat route", () => {
     );
   });
 
+  it("answers a held turn lease with a retry-soon 409 instead of the generic 503 (#346)", async () => {
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn((url: RequestInfo | URL) => {
+      const requestedUrl = String(url);
+      requestedUrls.push(requestedUrl);
+      if (requestedUrl.endsWith("/api/oauth/browser-token")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ access_token: "token-1", user_id: "athlete-1" }),
+            { headers: { "content-type": "application/json" }, status: 200 },
+          ),
+        );
+      }
+      if (requestedUrl.endsWith("/api/chat/model-state/lease")) {
+        return Promise.resolve(new Response("conflict", { status: 409 }));
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(athleteContextFixture), {
+          headers: { "content-type": "application/json" },
+          status: 200,
+        }),
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const response = await POST(
+      new Request("http://localhost/api/chat", {
+        method: "POST",
+        headers: { cookie: "coach_browser_session=session-token" },
+        body: JSON.stringify({ messages: [] }),
+      }),
+    );
+
+    expect(response.status).toBe(409);
+    expect(streamCoachTurn).not.toHaveBeenCalled();
+    expect(requestedUrls).not.toContain(
+      "http://localhost/api/engine/get-athlete-summary",
+    );
+  });
+});
+
+describe("app/api/chat route tool execution", () => {
   it("executes get_athlete_context by calling the engine summary endpoint", async () => {
     const fetchMock = vi.fn(() =>
       Promise.resolve(
@@ -951,7 +1161,9 @@ describe("app/api/chat route", () => {
       }),
     );
   });
+});
 
+describe("app/api/chat route engine tool execution", () => {
   it("executes calculate_zones by calling the engine zones endpoint", async () => {
     const fetchMock = vi.fn(() =>
       Promise.resolve(
@@ -1033,6 +1245,32 @@ describe("app/api/chat route", () => {
         }),
         method: "POST",
       }),
+    );
+  });
+
+  it("forwards maximal efforts from estimate_thresholds to the engine", async () => {
+    const fit = { cp_watts: 280, ftp_watts: 280, sport: "cycling" };
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json(fit)));
+    const tools = createCoachTools({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const estimateThresholds = tools["estimate_thresholds"] as {
+      execute: (...args: unknown[]) => Promise<unknown>;
+    };
+    const input = {
+      efforts: [
+        { duration_seconds: 300, power_watts: 345 },
+        { duration_seconds: 1200, power_watts: 297 },
+      ],
+      sport: "cycling",
+    };
+
+    await expect(estimateThresholds.execute(input)).resolves.toEqual(fit);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost/api/engine/estimate-thresholds",
+      expect.objectContaining({ body: JSON.stringify(input), method: "POST" }),
     );
   });
 
@@ -1328,7 +1566,9 @@ describe("app/api/chat route", () => {
       }),
     );
   });
+});
 
+describe("app/api/chat route deferred cleanup", () => {
   it("schedules Sentry flush and lease cleanup via after() on every successful chat request", async () => {
     const fetchMock = vi.fn((url: RequestInfo | URL) => {
       if (String(url).endsWith("/api/oauth/browser-token")) {
@@ -1442,8 +1682,9 @@ describe("app/api/chat route", () => {
     expect(Sentry.logger.warn).toHaveBeenCalledWith(
       "chat: Sentry.flush timed out; some spans may be lost",
     );
+    // The facade sends the same line to both channels (issue #267).
     expect(consoleSpy).toHaveBeenCalledWith(
-      "[chat] Sentry.flush timed out; some spans may be lost",
+      "chat: Sentry.flush timed out; some spans may be lost",
     );
     consoleSpy.mockRestore();
   });

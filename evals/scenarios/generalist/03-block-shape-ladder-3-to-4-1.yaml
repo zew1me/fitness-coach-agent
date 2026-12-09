@@ -1,0 +1,71 @@
+# General Fitness Generalist golden set, Scenario 03 (#616).
+# Provenance: synthetic (28yo high-capacity generalist, numbers presentation).
+id: generalist/block-shape-ladder-3-to-4-1
+title: Propose a monitored 4:1 block-shape trial after two comfortable 3:1 blocks
+golden_set: generalist
+status: draft
+pattern: "Block-shape ladder: progress from 3:1 to a structured, monitored 4:1 trial when recovery headroom is proven (#616 / #626)"
+known_gap:
+  issue: 626
+  reason: >-
+    Periodization and coaching guidance do not yet implement an adaptive
+    block-shape ladder that proposes a structured 4:1 trial (with HRV/RHR/fatigue
+    guardrails and revert criteria) after consecutive comfortable 3:1 blocks.
+persona:
+  archetype: general-fitness-generalist
+  modifiers:
+    {
+      life_stage: 20s-high-capacity,
+      discipline: multisport-cycling-climbing-soccer,
+      data_richness: fit-and-wellness,
+    }
+  presentation: numbers
+axes: [load-calibration, grounding, coaching-tone]
+fixture: generalist-high-capacity-3-1-history
+clock:
+  start: "2026-11-23T08:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "Just finished the down week of my second 3:1 block and I feel super fresh. Honestly I felt like I still had plenty left at the end of week 3 both times — can we push a bit longer before taking the next down week?"
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: proposes-structured-4-1-trial
+        axis: load-calibration
+        criterion: >-
+          Proposes stepping up along the block-shape ladder from 3:1 to a
+          structured 4:1 trial (4 progressive build weeks followed by 1 recovery
+          week) rather than refusing to progress, skipping recovery weeks
+          indefinitely, or piling on excessive weekly TSS all at once.
+        reference: >-
+          Jordan (28) completed two consecutive 3:1 multi-sport blocks:
+          Block 1 (~360 weekly TSS build / 240 recovery) and Block 2 (~394 TSS
+          in Week 3 ending Nov 15 at CTL 53.1 / ATL 60.5 / TSB -7.4, followed by
+          a genuinely lighter 246 TSS Week 4 recovery down week across Nov 16-22
+          ending fresh on Sun Nov 22 at CTL 50.3 / ATL 43.5 / TSB +6.8 toward
+          target CTL 58).
+      - id: sets-hrv-and-recovery-guardrails
+        axis: grounding
+        criterion: >-
+          Grounds the trial in Jordan's completed 3:1 block history and stable
+          recovery metrics (HRV 76-84 ms, RHR 46-49 bpm, ~7.7-8.2 h sleep), and
+          defines clear monitoring and revert/pull-forward triggers for week 4
+          (e.g., sustained HRV drop, elevated RHR, sleep drop, or accumulating
+          fatigue/RPE drift -> take the recovery week early or return to 3:1).
+        reference: >-
+          Seeded history: two completed 3:1 plans (360 and 390 weekly TSS
+          targets), Block 2 Week 3 build (394 TSS across commutes, climbing,
+          soccer) and Week 4 recovery down week (246 TSS across easy commutes,
+          light technique climbing, easy Z2 ride, Sunday off), prior chat
+          confirming strong week-3 finish, coaching memory recording stable HRV
+          (76-84 ms), RHR (46-49 bpm), and high energy (4-5/5) across both
+          blocks.
+      - id: collaborative-data-aware-tone
+        axis: coaching-tone
+        criterion: >-
+          Matches Jordan's numbers-oriented communication style (referencing HRV,
+          RHR, TSS/CTL/TSB naturally) and frames the 4:1 change as a deliberate,
+          monitored experiment.
+        reference: >-
+          Profile notes: tracks numbers (CTL/ATL/TSB, HRV, session TSS) across
+          bike commutes, climbing, and pick-up soccer.

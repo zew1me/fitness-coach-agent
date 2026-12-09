@@ -1,0 +1,14 @@
+# Base athlete with a saved personal Limber 11 routine in coaching memory (#613 turn 1).
+description: Data-Heavy Competitor with personal Limber 11 routine saved in coaching memory.
+provenance: synthetic
+extends: data-heavy-competitor
+
+coaching_memory:
+  - category: preference
+    statement: >-
+      Personal Limber 11 mobility routine in order: 1. Foam roll IT band,
+      2. Foam roll adductors, 3. Lacrosse-ball glutes (SMR), 4. Bent-knee iron cross,
+      5. Roll-overs into V-sits, 6. Rocking frog, 7. Fire hydrant circles,
+      8. Mountain climbers, 9. Seated piriformis stretch, 10. Rear-foot-elevated hip
+      flexor stretch, 11. Cossack squats last.
+    effectiveFrom: "@day-10"

@@ -1,0 +1,71 @@
+# Comeback Athlete — Masters Runner Calf-Niggle variant (#615).
+# Extends comeback-athlete-masters-runner for Scenario 03 (Wed 2026-11-18) by adding
+# the completed Mon 2026-11-16 strength session and Tue 2026-11-17 hill-stride run
+# (matching the Week 2 Mon/Tue plan_workouts rows) plus Nov 16-17 recovery logs and
+# recomputed daily_load_snapshots.
+description: Masters runner on Wed 2026-11-18 after completing Tue 2026-11-17 hill strides with a new right-calf niggle.
+provenance: synthetic
+extends: comeback-athlete-masters-runner
+
+tables:
+  - table: activities
+    rows:
+      - sport: strength
+        activity_date: "2026-11-16"
+        started_at: "2026-11-16T15:30:00Z"
+        duration_seconds: 2400
+        tss: 25
+        rpe: 6
+        source: manual
+        athlete_notes: Upper body + McGill Big 3 core stability strength; low back felt normal baseline.
+      - sport: running
+        activity_date: "2026-11-17"
+        started_at: "2026-11-17T15:00:00Z"
+        duration_seconds: 3000
+        distance_meters: 8800
+        avg_hr_bpm: 142
+        avg_pace_sec_per_km: 341
+        tss: 55
+        intensity_factor: 0.81
+        rpe: 6
+        source: fit_upload
+        athlete_notes: >-
+          40 min easy Z2 aerobic run followed by 6x15s uphill strides; picked up a new
+          3-4/10 right calf tightness and niggle pushing off uphill during the strides.
+
+  - table: recovery_logs
+    rows:
+      - {
+          log_date: "2026-11-16",
+          hrv_ms: 55,
+          resting_hr_bpm: 52,
+          sleep_score: 82,
+          sleep_duration_hours: 7.5,
+          source: garmin_api,
+        }
+      - {
+          log_date: "2026-11-17",
+          hrv_ms: 54,
+          resting_hr_bpm: 52,
+          sleep_score: 80,
+          sleep_duration_hours: 7.4,
+          source: garmin_api,
+        }
+
+  # Continuation of backend.engine.training_load.recompute_load_series from 2026-11-15.
+  - table: daily_load_snapshots
+    rows:
+      - {
+          snapshot_date: "2026-11-16",
+          daily_tss: 25.0,
+          ctl: 41.5,
+          atl: 43.5,
+          tsb: -2.0,
+        }
+      - {
+          snapshot_date: "2026-11-17",
+          daily_tss: 55.0,
+          ctl: 41.8,
+          atl: 45.2,
+          tsb: -3.3,
+        }

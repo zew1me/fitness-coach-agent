@@ -6,16 +6,18 @@ import logging
 import os
 import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
+from hashlib import sha256
 from http import HTTPStatus
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Literal, TypeVar, cast
+from typing import Any, Literal, TypeVar, cast
 from urllib.parse import urlencode
 from uuid import UUID
 
+import botocore.exceptions
 import httpx
 import sentry_sdk
 from fastapi import (
@@ -35,6 +37,15 @@ from postgrest.exceptions import APIError as PostgRESTAPIError
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from backend.config import settings
+from backend.engine.gpx_parser import (
+    MAX_SERIALIZED_FIT_LAPS,
+    MAX_SERIALIZED_FIT_SETS,
+    ParsedActivity,
+    ParsedCourse,
+    parse_fit,
+    parse_gpx,
+    parse_tcx,
+)
 from backend.logging_config import configure_logging
 from backend.models.athlete import (
     AthleteProfile as _AthleteProfile,
@@ -48,12 +59,16 @@ from backend.models.athlete import (
     ThresholdRecalibrationCandidate,
 )
 from backend.models.auth import (
+    BrowserSessionContext,
     BrowserSessionRequest,
     BrowserTokenResponse,
+    DeviceAuthorizationRequest,
     OAuthAuthorizeRequest,
+    OAuthDeviceCodeRecord,
     OAuthRevokeRequest,
     OAuthTokenRequest,
     UserContext,
+    WhoAmIResponse,
 )
 from backend.models.chat import (
     ChatModelState,
@@ -65,9 +80,10 @@ from backend.models.chat import (
 from backend.models.storage import PresignUploadRequest
 from backend.models.training import Activity, Goal, PlanWorkout, TrainingPlan
 from backend.repos.intervals_repo import IntervalsRepositoryNotConfiguredError
-from backend.repos.oauth_repo import OAuthRepositoryNotConfiguredError
+from backend.repos.oauth_repo_base import OAuthRepositoryNotConfiguredError
 from backend.repos.strava_repo import StravaRepositoryNotConfiguredError
 from backend.repos.supabase_repo import (
+    DuplicateActivityUploadError,
     RecordNotFoundError,
     RepositoryNotConfiguredError,
     SupabaseRepository,
@@ -76,11 +92,15 @@ from backend.repos.supabase_repo import (
 from backend.services.auth import (
     AuthService,
     OAuthConsentRequiredError,
+    OAuthDeviceConfirmationMismatchError,
+    OAuthDeviceFlowError,
     OAuthError,
     OAuthInvalidGrantError,
+    OAuthInvalidUserCodeError,
     OAuthLoginRequiredError,
 )
 from backend.services.chat import ChatService, ChatUnavailableError
+from backend.services.course import AthleteCourseContext, build_course_payload
 from backend.services.goal_service import (
     GoalService,
     InvalidGoalPayloadError,
@@ -97,7 +117,8 @@ from backend.services.intervals import (
 )
 from backend.services.r2 import R2Service
 from backend.services.strava import (
-    STRAVA_SYNC_MAX_STREAM_REQUESTS,
+    STRAVA_SYNC_MAX_DAYS,
+    STRAVA_SYNC_PER_PAGE,
     StravaAuthContext,
     StravaConfigurationError,
     StravaNotConnectedError,
@@ -108,7 +129,6 @@ from backend.services.strava import (
     StravaScopeError,
     StravaStateError,
     StravaSyncError,
-    estimate_strava_training_load,
     map_strava_activity,
 )
 
@@ -201,7 +221,12 @@ async def log_startup() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     await log_startup()
-    yield
+    async with AsyncExitStack() as shutdown:
+        shutdown.push_async_callback(auth_service.aclose)
+        shutdown.push_async_callback(intervals_service.aclose)
+        shutdown.push_async_callback(r2_service.aclose)
+        shutdown.push_async_callback(repo.aclose)
+        yield
 
 
 app = FastAPI(title="Endurance Coaching Agent", lifespan=lifespan)
@@ -247,12 +272,41 @@ async def _handle_postgrest_error(request: Request, exc: PostgRESTAPIError) -> J
     return JSONResponse(status_code=status, content={"detail": _POSTGREST_STATUS_DETAIL[status]})
 
 
+@app.exception_handler(botocore.exceptions.ClientError)
+async def _handle_s3_client_error(
+    request: Request, exc: botocore.exceptions.ClientError
+) -> JSONResponse:
+    error_code = exc.response.get("Error", {}).get("Code", "")
+    safe_path = request.url.path.encode("unicode_escape").decode("ascii")
+    if error_code == "NoSuchKey":
+        logger.warning("R2 NoSuchKey path=%s", safe_path, exc_info=exc)
+        return JSONResponse(
+            status_code=HTTPStatus.NOT_FOUND,
+            content={
+                # No retry instruction: the caller's coach tools are all disabled
+                # for the remainder of the turn once one has run, so advising a
+                # retry only strands the model against its turn limit.
+                "detail": (
+                    "Could not resolve the file reference in storage. "
+                    "Do not retry this file; report it to the athlete."
+                ),
+            },
+        )
+    logger.error("R2 ClientError path=%s code=%s", safe_path, error_code, exc_info=exc)
+    return JSONResponse(
+        status_code=HTTPStatus.BAD_GATEWAY,
+        content={"detail": "File storage is temporarily unavailable."},
+    )
+
+
 auth_service = AuthService()
-chat_service = ChatService()
+# One Supabase async client per process: every consumer shares this repository, and the
+# lifespan closes its HTTP pool.
+repo = SupabaseRepository()
+chat_service = ChatService(repo=repo)
 goal_service = GoalService()
 intervals_service = IntervalsOAuthService()
 strava_service = StravaOAuthService()
-repo = SupabaseRepository()
 r2_service = R2Service()
 
 RECOVERY_WEEK_AGE_BREAKPOINT = 40
@@ -359,7 +413,7 @@ async def _sanitize_plan_workouts_for_ai(
     return sanitized
 
 
-def require_user_context(authorization: str | None = Header(default=None)) -> UserContext:
+async def require_user_context(authorization: str | None = Header(default=None)) -> UserContext:
     if authorization is None or not authorization.startswith("Bearer "):
         resource = auth_service.protected_resource_metadata()["resource"]
         raise HTTPException(
@@ -369,7 +423,7 @@ def require_user_context(authorization: str | None = Header(default=None)) -> Us
         )
     token = authorization.removeprefix("Bearer ").strip()
     try:
-        return auth_service.get_user_context_from_bearer(token)
+        return await auth_service.get_user_context_from_bearer(token)
     except OAuthRepositoryNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
@@ -404,7 +458,7 @@ async def health() -> Mapping[str, str]:
     return {"status": "ok"}
 
 
-# ── OAuth (unchanged) ────────────────────────────────────────
+# ── OAuth ───────────────────────────────────────────────────
 
 
 @app.get("/.well-known/oauth-authorization-server")
@@ -417,6 +471,8 @@ async def oauth_protected_resource() -> Mapping[str, object]:
     return auth_service.protected_resource_metadata()
 
 
+# Each argument is an OAuth/PKCE query parameter (or the session cookie) that FastAPI
+# binds by name; collapsing them would hide the public authorize contract.
 @app.get("/api/oauth/authorize")
 async def oauth_authorize(  # noqa: PLR0913
     client_id: str,
@@ -461,7 +517,7 @@ async def oauth_authorize(  # noqa: PLR0913
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
-        redirect_target = auth_service.build_authorize_redirect(
+        redirect_target = await auth_service.build_authorize_redirect(
             request=request, browser_session=browser_session
         )
     except OAuthConsentRequiredError:
@@ -478,9 +534,16 @@ async def oauth_authorize(  # noqa: PLR0913
 @app.post("/api/oauth/token")
 async def oauth_token(payload: OAuthTokenRequest) -> JSONResponse:
     try:
-        bundle = auth_service.exchange_token_request(payload)
+        bundle = await auth_service.exchange_token_request(payload)
     except OAuthRepositoryNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except OAuthDeviceFlowError as exc:
+        # Polling answers authorization_pending every few seconds; keep that out of info logs.
+        level = logging.DEBUG if exc.error in _DEVICE_POLL_WAIT_ERRORS else logging.INFO
+        logger.log(
+            level, "oauth device token poll client_id=%s error=%s", payload.client_id, exc.error
+        )
+        return _oauth_error_response(exc)
     except OAuthInvalidGrantError as exc:
         logger.warning("oauth token exchange failed: invalid grant client_id=%s", payload.client_id)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -488,17 +551,33 @@ async def oauth_token(payload: OAuthTokenRequest) -> JSONResponse:
         logger.warning("oauth token exchange failed client_id=%s error=%s", payload.client_id, exc)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     logger.info("oauth token issued client_id=%s", payload.client_id)
-    return JSONResponse(bundle.model_dump(mode="json"))
+    # RFC 6749 §5.1: responses carrying tokens must not be cached by any intermediary.
+    return JSONResponse(
+        bundle.model_dump(mode="json"),
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
 
 
 @app.post("/api/oauth/revoke")
 async def oauth_revoke(payload: OAuthRevokeRequest) -> Mapping[str, bool]:
     try:
-        revoked = auth_service.revoke(payload)
+        revoked = await auth_service.revoke(payload)
     except OAuthRepositoryNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     logger.info("oauth revoke revoked=%s", revoked)
     return {"revoked": revoked}
+
+
+def _set_browser_session_cookie(response: Response, browser_session: BrowserSessionContext) -> None:
+    response.set_cookie(
+        key=auth_service.browser_session_cookie_name,
+        value=auth_service.create_browser_session_token(browser_session),
+        httponly=True,
+        max_age=auth_service.browser_session_max_age_seconds,
+        path="/",
+        samesite="lax",
+        secure=settings.base_url.startswith("https://"),
+    )
 
 
 @app.post("/api/oauth/browser-session")
@@ -506,21 +585,13 @@ async def oauth_browser_session(
     payload: BrowserSessionRequest, response: Response
 ) -> Mapping[str, bool]:
     try:
-        session = auth_service.create_browser_session(payload.access_token)
+        session = await auth_service.create_browser_session(payload.access_token)
     except OAuthRepositoryNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
         logger.warning("browser session creation failed error_type=%s", type(exc).__name__)
         raise HTTPException(status_code=401, detail="Unable to verify browser session.") from exc
-    response.set_cookie(
-        key=auth_service.browser_session_cookie_name,
-        value=auth_service.create_browser_session_token(session),
-        httponly=True,
-        max_age=12 * 60 * 60,
-        path="/",
-        samesite="lax",
-        secure=settings.base_url.startswith("https://"),
-    )
+    _set_browser_session_cookie(response, session)
     logger.info("browser session created user_id=%s", session.user_id)
     return {"ok": True}
 
@@ -534,25 +605,184 @@ async def oauth_browser_session_logout() -> Response:
         httponly=True,
         path="/",
         samesite="lax",
-        secure=settings.app_base_url.startswith("https://"),
+        # Mirror _set_browser_session_cookie: base_url is the effective URL, so the
+        # clearing cookie keeps its Secure attribute on Vercel where app_base_url is blank.
+        secure=settings.base_url.startswith("https://"),
     )
     return response
 
 
 @app.post("/api/oauth/browser-token")
 async def oauth_browser_token(
+    response: Response,
     coach_browser_session: str | None = Cookie(default=None),
 ) -> BrowserTokenResponse:
+    """Issue a browser API token and renew the authenticated session cookie."""
     try:
         browser_session = auth_service.get_browser_session_from_cookie(coach_browser_session)
-        token = auth_service.create_browser_token(browser_session)
+        token = await auth_service.create_browser_token(browser_session)
     except OAuthLoginRequiredError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     except OAuthRepositoryNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     else:
+        # Sliding renewal keeps an actively used browser signed in while the
+        # 7-day cookie still provides an inactivity timeout.
+        _set_browser_session_cookie(response, browser_session)
         logger.debug("browser token issued user_id=%s", browser_session.user_id)
         return token
+
+
+# ── First-party CLI identity ──────────────────────────────────────
+
+
+@app.get("/api/auth/whoami")
+async def whoami(user_context: UserContext = Depends(require_user_context)) -> WhoAmIResponse:
+    return WhoAmIResponse(
+        user_id=user_context.user_id,
+        client_id=user_context.client_id,
+        scopes=user_context.scopes,
+    )
+
+
+# ── RFC 8628 device authorization (coach CLI) ─────────────────
+
+_DEVICE_POLL_WAIT_ERRORS = frozenset({"authorization_pending", "slow_down"})
+
+
+def _oauth_error_response(exc: OAuthDeviceFlowError) -> JSONResponse:
+    """RFC 6749 §5.2 error body. Only the device flow uses it; other grants keep ``detail``."""
+    return JSONResponse(
+        status_code=400,
+        content={"error": exc.error, "error_description": exc.description},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/oauth/device/code")
+async def oauth_device_code(payload: DeviceAuthorizationRequest) -> JSONResponse:
+    """Start a device authorization for a first-party client (RFC 8628 §3.1-3.2)."""
+    try:
+        authorization = await auth_service.start_device_authorization(payload)
+    except OAuthRepositoryNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except OAuthDeviceFlowError as exc:
+        logger.info(
+            "oauth device authorization rejected client_id=%s error=%s",
+            payload.client_id,
+            exc.error,
+        )
+        return _oauth_error_response(exc)
+    # The body carries the device code, a bearer secret until it is consumed or expires.
+    return JSONResponse(authorization.model_dump(), headers={"Cache-Control": "no-store"})
+
+
+def _device_page(params: dict[str, str] | None = None) -> RedirectResponse:
+    return RedirectResponse(auth_service.build_device_page_redirect(params), status_code=302)
+
+
+def _invalid_device_code_page() -> RedirectResponse:
+    return _device_page({"error": "invalid_code"})
+
+
+def _device_confirm_page(normalized: str, record: OAuthDeviceCodeRecord) -> RedirectResponse:
+    """Confirm step rendered from the stored request, never from caller-supplied values."""
+    return _device_page(
+        {
+            "step": "confirm",
+            "user_code": auth_service.format_user_code(normalized),
+            "client_id": record.client_id,
+            "scope": " ".join(record.scopes),
+        }
+    )
+
+
+@app.get("/api/oauth/device")
+async def oauth_device_verification(
+    user_code: str | None = None,
+    coach_browser_session: str | None = Cookie(default=None),
+) -> RedirectResponse:
+    """Browser entry point for a user code: log in if needed, then show the confirm step.
+
+    Only redirects; nothing changes state on GET. A malformed code is rejected before the
+    session check because it never touches the database, while lookups of well-formed codes
+    require a signed-in athlete so anonymous browsers cannot probe for pending codes.
+    """
+    if not user_code:
+        return _device_page()
+    normalized = auth_service.normalize_user_code(user_code)
+    if normalized is None:
+        return _invalid_device_code_page()
+    try:
+        browser_session = auth_service.get_browser_session_from_cookie(coach_browser_session)
+    except OAuthLoginRequiredError:
+        logger.info("oauth device verification login required")
+        return RedirectResponse(
+            auth_service.build_device_login_redirect(normalized), status_code=302
+        )
+    try:
+        record = await auth_service.get_pending_device_code(normalized)
+    except OAuthRepositoryNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except OAuthInvalidUserCodeError:
+        logger.info("oauth device verification invalid code user_id=%s", browser_session.user_id)
+        return _invalid_device_code_page()
+    logger.info(
+        "oauth device verification confirm user_id=%s client_id=%s",
+        browser_session.user_id,
+        record.client_id,
+    )
+    return _device_confirm_page(normalized, record)
+
+
+@app.post("/api/oauth/device/decision")
+async def oauth_device_decision(
+    user_code: str = Form(default=""),
+    decision: str = Form(default=""),
+    client_id: str = Form(default=""),
+    scope: str = Form(default=""),
+    coach_browser_session: str | None = Cookie(default=None),
+) -> RedirectResponse:
+    """Approve or deny a pending device authorization.
+
+    ``client_id`` and ``scope`` echo what the confirm page displayed. Approval is bound to
+    them: a mismatch (for example a crafted link that understates the requested scopes)
+    approves nothing and re-renders the confirm step from the stored request.
+
+    CSRF posture matches /api/oauth/authorize/decision: the session cookie is SameSite=Lax,
+    so a cross-site form POST arrives without it and is bounced to login.
+    """
+    normalized = auth_service.normalize_user_code(user_code)
+    if normalized is None:
+        return _invalid_device_code_page()
+    try:
+        browser_session = auth_service.get_browser_session_from_cookie(coach_browser_session)
+    except OAuthLoginRequiredError:
+        logger.info("oauth device decision login required")
+        return RedirectResponse(
+            auth_service.build_device_login_redirect(normalized), status_code=302
+        )
+    approve = decision == "approve"
+    try:
+        if approve:
+            await auth_service.approve_device_code(
+                user_code=normalized,
+                browser_session=browser_session,
+                shown_client_id=client_id,
+                shown_scope=scope,
+            )
+        else:
+            await auth_service.deny_device_code(
+                user_code=normalized, browser_session=browser_session
+            )
+    except OAuthRepositoryNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except OAuthDeviceConfirmationMismatchError as exc:
+        return _device_confirm_page(normalized, exc.record)
+    except OAuthInvalidUserCodeError:
+        logger.info("oauth device decision invalid code user_id=%s", browser_session.user_id)
+        return _invalid_device_code_page()
+    return _device_page({"status": "approved" if approve else "denied"})
 
 
 # ── Intervals.icu OAuth ───────────────────────────────────────
@@ -604,7 +834,7 @@ async def intervals_status(
     user_context: UserContext = Depends(require_user_context),
 ) -> Mapping[str, object]:
     try:
-        status = intervals_service.get_status(user_context.user_id)
+        status = await intervals_service.get_status(user_context.user_id)
     except IntervalsRepositoryNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return status.model_dump(mode="json")
@@ -615,7 +845,7 @@ async def intervals_disconnect(
     user_context: UserContext = Depends(require_user_context),
 ) -> Mapping[str, object]:
     try:
-        status = intervals_service.disconnect(user_context.user_id)
+        status = await intervals_service.disconnect(user_context.user_id)
     except IntervalsRepositoryNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return status.model_dump(mode="json")
@@ -625,6 +855,8 @@ class IntervalsSyncRequest(BaseModel):
     days: int = Field(default=14, ge=1, le=90)
 
 
+# Kept in one handler so the auth-error -> HTTP status mapping and the sync loop's
+# duplicate/invalid counters read top to bottom; splitting it would scatter that contract.
 @app.post("/api/intervals/sync")
 async def intervals_sync(  # noqa: C901
     payload: IntervalsSyncRequest,
@@ -632,7 +864,7 @@ async def intervals_sync(  # noqa: C901
 ) -> Mapping[str, object]:
     user_id = user_context.user_id
     try:
-        auth = intervals_service.resolve_auth(user_id)
+        auth = await intervals_service.resolve_auth(user_id)
     except IntervalsNotConnectedError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (
@@ -780,8 +1012,20 @@ async def strava_disconnect(
     return payload
 
 
+class StravaSyncCursor(BaseModel):
+    before: int = Field(gt=0)
+    days: int = Field(ge=1, le=STRAVA_SYNC_MAX_DAYS)
+    page: int = Field(ge=1)
+    offset: int = Field(default=0, ge=0, lt=STRAVA_SYNC_PER_PAGE)
+
+
 class StravaSyncRequest(BaseModel):
-    days: int = Field(default=14, ge=1, le=90)
+    days: int = Field(default=14, ge=1, le=STRAVA_SYNC_MAX_DAYS)
+    cursor: StravaSyncCursor | None = None
+
+
+# A fixed upper bound on writes also keeps response size and load predictable.
+STRAVA_SYNC_BUDGET_SECONDS = 25.0
 
 
 _StravaResult = TypeVar("_StravaResult")
@@ -815,114 +1059,103 @@ async def strava_sync(
     user_context: UserContext = Depends(require_user_context),
 ) -> Mapping[str, object]:
     user_id = user_context.user_id
-    newest = datetime.now(UTC)
-    # A small overlap on the low end lets a late-updated activity be repaired by
-    # the idempotent upsert on the next sync.
-    oldest = newest - timedelta(days=payload.days)
-    auth = await _strava_api_call(strava_service.resolve_auth(user_id))
-    items = await _strava_api_call(
-        strava_service.fetch_activities(auth, after=oldest, before=newest)
+    now = datetime.now(UTC)
+    cursor = payload.cursor or StravaSyncCursor(
+        before=int(now.timestamp()), days=payload.days, page=1
     )
-
-    try:
-        profile = await _activity_repo_call(
-            repo.get_athlete_profile(user_id),
-            detail="Failed to load athlete profile.",
-            log_message=f"get_athlete_profile failed for user_id={user_id}",
+    if not int((now - timedelta(days=1)).timestamp()) <= cursor.before <= int(now.timestamp()):
+        raise HTTPException(
+            status_code=422, detail="Strava sync continuation expired. Start a new sync."
         )
-    except RecordNotFoundError:
-        profile = _AthleteProfile(user_id=user_id)
-    thresholds = await _activity_repo_call(
-        repo.get_active_thresholds(user_id),
-        detail="Failed to load athlete thresholds.",
-        log_message=f"get_active_thresholds failed for user_id={user_id}",
-    )
-    result = await _strava_api_call(
-        _import_strava_activities(
-            user_id,
-            items,
-            auth=auth,
-            profile=profile,
-            thresholds=thresholds,
-        )
-    )
-
+    before = datetime.fromtimestamp(cursor.before, UTC)
+    deadline = asyncio.get_running_loop().time() + STRAVA_SYNC_BUDGET_SECONDS
     try:
-        await strava_service.record_sync(user_id)
-    except (StravaRepositoryNotConfiguredError, httpx.HTTPError) as exc:
-        # Non-fatal: the activities imported fine even if the timestamp update failed.
-        logger.warning("touch_strava_last_sync failed error_type=%s", type(exc).__name__)
+        async with asyncio.timeout_at(deadline):
+            auth = await _strava_api_call(strava_service.resolve_auth(user_id))
+            items = await _strava_api_call(
+                strava_service.fetch_activity_page(
+                    auth,
+                    after=before - timedelta(days=cursor.days),
+                    before=before,
+                    page=cursor.page,
+                )
+            )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=503, detail="Strava sync timed out. Please retry.") from exc
 
+    result = await _import_strava_page(user_id, auth, items, cursor, deadline)
+    if result["next_cursor"] is None:
+        try:
+            async with asyncio.timeout_at(deadline):
+                await strava_service.record_sync(user_id)
+        except (TimeoutError, StravaRepositoryNotConfiguredError, httpx.HTTPError) as exc:
+            logger.warning("touch_strava_last_sync failed error_type=%s", type(exc).__name__)
     return result
 
 
-async def _import_strava_activities(
+async def _save_strava_activity(activity: Activity, connection_id: str) -> Activity | None:
+    try:
+        return await _activity_repo_call(
+            repo.create_strava_activity(activity, connection_id=connection_id),
+            detail="Failed to save activity.",
+            log_message=f"create_strava_activity failed for user_id={activity.user_id}",
+        )
+    except PostgRESTAPIError as exc:
+        if exc.code == "PT409":  # The connection was revoked or replaced during sync.
+            raise HTTPException(
+                status_code=409, detail="Strava connection changed. Restart sync."
+            ) from exc
+        raise
+
+
+async def _import_strava_page(
     user_id: str,
-    items: list[dict[str, object]],
-    *,
     auth: StravaAuthContext,
-    profile: _AthleteProfile,
-    thresholds: list[SportThreshold],
+    items: list[dict[str, Any] | None],
+    cursor: StravaSyncCursor,
+    deadline: float,
 ) -> dict[str, object]:
-    existing_keys = await _activity_repo_call(
-        repo.list_synced_strava_keys(user_id),
-        detail="Failed to load synced Strava activities.",
-        log_message=f"list_synced_strava_keys failed for user_id={user_id}",
-    )
     synced_activities: list[object] = []
     skipped_duplicates = 0
     skipped_invalid = 0
-    stream_requests = 0
-    for item in items:
-        activity = map_strava_activity(
-            user_id,
-            auth.connection.strava_athlete_id,
-            item,
+    next_cursor = None
+    for offset in range(cursor.offset, len(items)):
+        item = items[offset]
+        activity = (
+            map_strava_activity(user_id, auth.connection.strava_athlete_id, item) if item else None
         )
         if activity is None:
             skipped_invalid += 1
             continue
-        if activity.source_file_key in existing_keys:
+        if asyncio.get_running_loop().time() >= deadline:
+            next_cursor = cursor.model_copy(update={"offset": offset})
+            break
+        try:
+            async with asyncio.timeout_at(deadline):
+                persisted = await _save_strava_activity(activity, auth.connection.id)
+        except TimeoutError:
+            # PostgREST may have committed before cancellation; retry the same item.
+            # The unique provider key turns that retry into a duplicate rather than another row.
+            next_cursor = cursor.model_copy(update={"offset": offset})
+            break
+        if persisted is None:
             skipped_duplicates += 1
-            continue
-        threshold = next(
-            (candidate for candidate in thresholds if candidate.sport == activity.sport),
-            None,
-        )
-        streams = {}
-        if stream_requests < STRAVA_SYNC_MAX_STREAM_REQUESTS:
-            streams = await strava_service.fetch_activity_streams(auth, str(item["id"]))
-            stream_requests += 1
-        activity = estimate_strava_training_load(
-            activity,
-            profile=profile,
-            threshold=threshold,
-            streams=streams,
-        )
-        persisted_activity = await _activity_repo_call(
-            repo.create_strava_activity(activity),
-            detail="Failed to save activity.",
-            log_message=f"create_strava_activity failed for user_id={user_id}",
-        )
-        if persisted_activity is None:
-            # An overlapping sync inserted it after the initial key lookup.
-            skipped_duplicates += 1
-            continue
-        persisted = await _finalize_persisted_activity(
-            user_id, persisted_activity, calling_endpoint="strava_sync"
-        )
-        synced_activities.append(persisted["activity"])
-        if activity.source_file_key is not None:
-            existing_keys.add(activity.source_file_key)
-
+        else:
+            synced_activities.append(persisted.model_dump(mode="json"))
+    else:
+        if len(items) == STRAVA_SYNC_PER_PAGE:
+            next_cursor = cursor.model_copy(update={"page": cursor.page + 1, "offset": 0})
     return {
         "synced": len(synced_activities),
         "skipped_duplicates": skipped_duplicates,
         "skipped_invalid": skipped_invalid,
         "activities": synced_activities,
+        "next_cursor": next_cursor.model_dump() if next_cursor else None,
     }
 
 
+# Each argument is a consent-form field (or the session cookie) that FastAPI binds
+# by name; it mirrors oauth_authorize so both ends of the flow stay symmetrical.
 @app.post("/api/oauth/authorize/decision")
 async def oauth_authorize_decision(  # noqa: PLR0913
     client_id: str = Form(...),
@@ -961,7 +1194,7 @@ async def oauth_authorize_decision(  # noqa: PLR0913
         )
         return RedirectResponse(denial_redirect, status_code=302)
     try:
-        redirect_target = auth_service.approve_consent(
+        redirect_target = await auth_service.approve_consent(
             request=request, browser_session=browser_session
         )
     except OAuthRepositoryNotConfiguredError as exc:
@@ -1158,38 +1391,18 @@ async def presign_chat_upload(
 ) -> Mapping[str, object]:
     _check_upload_content_type(payload.content_type)
     try:
-        presigned_upload = r2_service.create_presigned_upload(
+        upload_intent = r2_service.create_upload_intent(
             user_id=user_context.user_id, request=payload
         )
     except Exception as exc:
         logger.exception("chat presign failed error_type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Storage service unavailable") from exc
     logger.info(
-        "chat attachment presign issued user_id=%s content_type=%s",
+        "chat attachment upload intent issued user_id=%s content_type=%s",
         user_context.user_id,
         payload.content_type,
     )
-    return presigned_upload.model_dump(mode="json")
-
-
-@app.post("/api/files/presign-upload")
-async def presign_upload(
-    payload: PresignUploadRequest, user_context: UserContext = Depends(require_user_context)
-) -> Mapping[str, object]:
-    _check_upload_content_type(payload.content_type)
-    try:
-        presigned_upload = r2_service.create_presigned_upload(
-            user_id=user_context.user_id, request=payload
-        )
-    except Exception as exc:
-        logger.exception("file presign failed error_type=%s", type(exc).__name__)
-        raise HTTPException(status_code=503, detail="Storage service unavailable") from exc
-    logger.info(
-        "file presign issued user_id=%s content_type=%s",
-        user_context.user_id,
-        payload.content_type,
-    )
-    return presigned_upload.model_dump(mode="json")
+    return upload_intent.model_dump(mode="json")
 
 
 @app.post("/api/chat/attachments/upload")
@@ -1207,7 +1420,7 @@ async def upload_chat_attachment(
     upload_result = await r2_service.upload_file(
         user_id=user_context.user_id,
         object_key=object_key,
-        file_stream=file.file,
+        body=await file.read(),
         content_type=file.content_type or "application/octet-stream",
     )
     logger.info(
@@ -1312,8 +1525,77 @@ async def get_calendar(
         "start": start.isoformat(),
         "end": end.isoformat(),
         "planned_workouts": planned_payload,
-        "activities": [activity.model_dump(mode="json") for activity in activities],
+        # The calendar never shows per-lap/per-set detail; keep a 200-day range bounded.
+        "activities": [
+            _without_fit_structure(activity.model_dump(mode="json")) for activity in activities
+        ],
     }
+
+
+# Per-activity FIT laps/sets are capped (MAX_SERIALIZED_FIT_LAPS/SETS) but can still reach
+# ~180 KB, so a response carrying many activities (a 100-row list read, a 20-member zip)
+# could exceed Vercel's 4.5 MB response limit and flood the coach's context. Such responses
+# keep that detail only for the first few activities carrying it; counts and the scalar
+# interval summary stay in `activity_summary` for every row (#623).
+_MAX_ACTIVITIES_WITH_FIT_STRUCTURE = 3
+_FIT_STRUCTURE_DETAIL_KEYS = ("laps", "sets")
+_FIT_STRUCTURE_NOTE = (
+    f"Per-lap and per-set detail is included only for the first "
+    f"{_MAX_ACTIVITIES_WITH_FIT_STRUCTURE} activities that carry it; activities marked "
+    "fit_structure_omitted keep lap/set counts and the interval summary in "
+    "activity_summary.session. Filtering get_recent_activities by sport can help when newer "
+    "activities are from other sports, but neither sport nor limit can target a specific "
+    "older activity."
+)
+
+
+def _without_fit_structure(dumped: dict[str, object]) -> dict[str, object]:
+    """Drop bulky FIT lap/set arrays from a serialized activity, marking what was omitted.
+
+    The marker sits beside ``raw_extraction`` so the stored evidence shape is not mixed
+    with response-only metadata.
+    """
+    raw_extraction = dumped.get("raw_extraction")
+    if not isinstance(raw_extraction, dict):
+        return dumped
+    omitted = [key for key in _FIT_STRUCTURE_DETAIL_KEYS if key in raw_extraction]
+    if not omitted:
+        return dumped
+    trimmed = {
+        key: value for key, value in raw_extraction.items() if key not in _FIT_STRUCTURE_DETAIL_KEYS
+    }
+    return {**dumped, "raw_extraction": trimmed, "fit_structure_omitted": omitted}
+
+
+def _bound_fit_structure(activities: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Keep FIT lap/set detail on the first few activities carrying it; trim the rest."""
+    detailed = 0
+    bounded: list[dict[str, object]] = []
+    for dumped in activities:
+        if detailed < _MAX_ACTIVITIES_WITH_FIT_STRUCTURE:
+            raw_extraction = dumped.get("raw_extraction")
+            if isinstance(raw_extraction, dict) and any(
+                key in raw_extraction for key in _FIT_STRUCTURE_DETAIL_KEYS
+            ):
+                detailed += 1
+            bounded.append(dumped)
+        else:
+            bounded.append(_without_fit_structure(dumped))
+    return bounded
+
+
+def _bound_zip_fit_structure(processed: list[dict[str, object]]) -> bool:
+    """Apply the FIT detail bound to a zip's saved activities in place; True if any trimmed."""
+    positions = [
+        index
+        for index, entry in enumerate(processed)
+        if entry.get("kind") == "activity" and isinstance(entry.get("activity"), dict)
+    ]
+    originals = [cast(dict[str, object], processed[index]["activity"]) for index in positions]
+    bounded = _bound_fit_structure(originals)
+    for index, dumped in zip(positions, bounded, strict=True):
+        processed[index] = {**processed[index], "activity": dumped}
+    return any("fit_structure_omitted" in dumped for dumped in bounded)
 
 
 def _nutrition_focus_by_week(plan: TrainingPlan | None) -> dict[int, str]:
@@ -1421,6 +1703,12 @@ async def compute_tss_endpoint(
     return {"tss": round(tss, 1)}
 
 
+class MaxEffortInput(BaseModel):
+    duration_seconds: int
+    # The ceiling also keeps non-finite and overflowing values out of the fit arithmetic.
+    power_watts: float = Field(gt=0, le=3000)
+
+
 class EstimateThresholdsRequest(BaseModel):
     sport: str
     # Running
@@ -1429,6 +1717,7 @@ class EstimateThresholdsRequest(BaseModel):
     # Cycling
     test_power_watts: int | None = None
     test_duration_minutes: int | None = None
+    efforts: list[MaxEffortInput] | None = None
 
 
 @app.post("/api/engine/estimate-thresholds")
@@ -1436,9 +1725,25 @@ async def estimate_thresholds_endpoint(
     payload: EstimateThresholdsRequest,
     _: UserContext = Depends(require_user_context),
 ) -> Mapping[str, object]:
+    """Estimate thresholds from a critical power fit, a race result or a single cycling test."""
+    from backend.engine.critical_power import MaxEffort, fit_critical_power
     from backend.engine.thresholds import estimate_cycling_thresholds, estimate_running_thresholds
 
     logger.info("estimate thresholds sport=%s", payload.sport)
+    # Several efforts beat a single test. A failed fit is reported, not replaced by the
+    # single-test path, so the coach can tell the athlete why those efforts did not work.
+    if payload.sport == "cycling" and payload.efforts:
+        try:
+            fit = fit_critical_power(
+                [
+                    MaxEffort(effort.duration_seconds, effort.power_watts)
+                    for effort in payload.efforts
+                ]
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"sport": "cycling", **asdict(fit)}
+
     if payload.sport == "running" and payload.race_time_seconds:
         result = estimate_running_thresholds(
             payload.race_time_seconds,
@@ -1744,40 +2049,72 @@ async def recompute_load_endpoint(
     from backend.engine.training_load import recompute_load_series
 
     user_id = user_context.user_id
-    since = payload.since or date.today()
-    activities = await _list_activities_for_ai(user_id, sport=payload.sport, since=since, limit=500)
+    today = date.today()
+    since = payload.since or today
+    if since > today:
+        raise HTTPException(status_code=422, detail="Load rebuild start must not be in the future.")
+
+    seed = await repo.get_load_snapshot_on_or_before(
+        user_id, since - timedelta(days=1), sport=payload.sport
+    )
+    # A seed older than `since - 1 day` is stale at `since`: applying it verbatim would skip the
+    # intervening days' load and their zero-load decay, writing wrong CTL/ATL/TSB. Rebuild that
+    # gap instead of starting at `since`. The gap provably holds no snapshot for this sport --
+    # the seed is the newest one at or before `since - 1 day` -- so filling it in never
+    # overwrites recorded history. An absent seed still explicitly starts from zero at `since`;
+    # callers wanting a full-history rebuild must request the beginning of that history.
+    rebuild_start = seed.snapshot_date + timedelta(days=1) if seed else since
+    initial_ctl = seed.ctl if seed else 0.0
+    initial_atl = seed.atl if seed else 0.0
+
+    # Finish every page before writing any snapshots. A failed read must never replace load
+    # history with a series derived from partial input.
+    try:
+        daily_tss = await repo.get_daily_activity_tss(
+            user_id,
+            sport=payload.sport,
+            since=rebuild_start,
+            through=today,
+            exclude_sources=_AI_EXCLUDED_ACTIVITY_SOURCES,
+        )
+    except httpx.HTTPError as exc:  # PostgREST errors use the centralized SQLSTATE handler.
+        logger.exception("load input read unavailable user_id=%s", user_id)
+        raise HTTPException(status_code=503, detail="Unable to read training load inputs.") from exc
     logger.debug(
-        "recompute_load user_id=%s sport=%s since=%s activities=%d",
+        "recompute_load user_id=%s sport=%s since=%s rebuild_start=%s activity_days=%d",
         user_id,
         payload.sport,
         since,
-        len(activities),
+        rebuild_start,
+        len(daily_tss),
     )
 
-    daily_tss: dict[date, float] = {}
-    for a in activities:
-        daily_tss[a.activity_date] = daily_tss.get(a.activity_date, 0) + (a.tss or 0)
-
-    prev = await repo.get_latest_load(user_id, sport=payload.sport)
-    initial_ctl = prev.ctl if prev else 0.0
-    initial_atl = prev.atl if prev else 0.0
-
-    snapshots = recompute_load_series(daily_tss, since, date.today(), initial_ctl, initial_atl)
+    snapshots = recompute_load_series(daily_tss, rebuild_start, today, initial_ctl, initial_atl)
 
     await repo.upsert_load_snapshots(user_id, snapshots, sport=payload.sport)
 
     latest = snapshots[-1] if snapshots else {}
+    seed_date = seed.snapshot_date.isoformat() if seed else None
     logger.info(
-        "load recomputed user_id=%s sport=%s snapshots=%d ctl=%.1f atl=%.1f tsb=%.1f",
+        "load recomputed user_id=%s sport=%s snapshots=%d rebuild_start=%s seed_date=%s "
+        "seed_ctl=%.1f seed_atl=%.1f ctl=%.1f atl=%.1f tsb=%.1f",
         user_id,
         payload.sport,
         len(snapshots),
+        rebuild_start,
+        seed_date,
+        initial_ctl,
+        initial_atl,
         latest.get("ctl", 0),
         latest.get("atl", 0),
         latest.get("tsb", 0),
     )
     return {
         "snapshots_written": len(snapshots),
+        "rebuild_start": rebuild_start.isoformat(),
+        "seed_date": seed_date,
+        "seed_ctl": initial_ctl,
+        "seed_atl": initial_atl,
         "latest_ctl": latest.get("ctl", 0),
         "latest_atl": latest.get("atl", 0),
         "latest_tsb": latest.get("tsb", 0),
@@ -1810,40 +2147,80 @@ async def analyze_screenshot_endpoint(
     }
 
 
-def _activity_source_for_filename(filename: str) -> str:
-    suffix = Path(filename).suffix.lower()
-    if suffix == ".fit":
-        return "fit_upload"
-    if suffix == ".gpx":
-        return "gpx_upload"
-    if suffix == ".tcx":
-        return "tcx_upload"
-    return "file_upload"
+ActivityFileFormat = Literal["gpx", "fit", "tcx"]
+ActivityUploadSource = Literal["gpx_upload", "fit_upload", "tcx_upload"]
 
 
-def _parse_uploaded_activity_file(filename: str, content_type: str, file_bytes: bytes):
-    from backend.engine.gpx_parser import parse_fit, parse_gpx, parse_tcx
-
+def _resolve_activity_file_format(filename: str, content_type: str) -> ActivityFileFormat:
     suffix = Path(filename).suffix.lower()
     if content_type == "application/gpx+xml" or suffix == ".gpx":
-        parser = parse_gpx
-        suffix = ".gpx"
-    elif content_type == "application/vnd.garmin.fit" or suffix == ".fit":
-        parser = parse_fit
-        suffix = ".fit"
-    elif content_type == "application/vnd.garmin.tcx+xml" or suffix == ".tcx":
-        parser = parse_tcx
-        suffix = ".tcx"
-    else:
-        raise HTTPException(status_code=415, detail="Unsupported activity file type.")
+        return "gpx"
+    if content_type == "application/vnd.garmin.fit" or suffix == ".fit":
+        return "fit"
+    if content_type == "application/vnd.garmin.tcx+xml" or suffix == ".tcx":
+        return "tcx"
+    raise HTTPException(status_code=415, detail="Unsupported activity file type.")
 
-    with NamedTemporaryFile(suffix=suffix) as tmp:
+
+def _activity_source_for_format(file_format: ActivityFileFormat) -> ActivityUploadSource:
+    match file_format:
+        case "gpx":
+            return "gpx_upload"
+        case "fit":
+            return "fit_upload"
+        case "tcx":
+            return "tcx_upload"
+
+
+def _parse_uploaded_activity_file(
+    file_format: ActivityFileFormat, file_bytes: bytes
+) -> ParsedActivity | ParsedCourse:
+    match file_format:
+        case "gpx":
+            parser = parse_gpx
+        case "fit":
+            parser = parse_fit
+        case "tcx":
+            parser = parse_tcx
+
+    with NamedTemporaryFile(suffix=f".{file_format}") as tmp:
         tmp.write(file_bytes)
         tmp.flush()
         return parser(tmp.name)
 
 
-def _build_uploaded_activity(  # noqa: PLR0913
+def _attach_fit_structure_to_raw_extraction(
+    raw_extraction: dict[str, object], parsed: ParsedActivity
+) -> None:
+    """Attach bounded FIT lap, strength set, and interval structure payloads when present.
+
+    Laps and sets are capped at ``MAX_SERIALIZED_FIT_LAPS`` / ``MAX_SERIALIZED_FIT_SETS``
+    entries to keep JSONB storage and coach tool responses bounded; total counts and a
+    truncation flag are recorded whenever a cap is hit.
+    """
+    if parsed.laps:
+        raw_extraction["laps"] = [lap.to_dict() for lap in parsed.laps[:MAX_SERIALIZED_FIT_LAPS]]
+        if len(parsed.laps) > MAX_SERIALIZED_FIT_LAPS:
+            raw_extraction["laps_total_count"] = len(parsed.laps)
+            raw_extraction["laps_truncated"] = True
+    if parsed.sets:
+        # Garmin interleaves a `rest` set between working sets; count them apart so the
+        # summary never reports rests as sets the athlete lifted.
+        rest_sets = sum(1 for fit_set in parsed.sets if fit_set.set_type == "rest")
+        raw_extraction["working_set_count"] = len(parsed.sets) - rest_sets
+        raw_extraction["rest_set_count"] = rest_sets
+        raw_extraction["sets"] = [
+            fit_set.to_dict() for fit_set in parsed.sets[:MAX_SERIALIZED_FIT_SETS]
+        ]
+        if len(parsed.sets) > MAX_SERIALIZED_FIT_SETS:
+            raw_extraction["sets_total_count"] = len(parsed.sets)
+            raw_extraction["sets_truncated"] = True
+    if parsed.interval_summary is not None:
+        raw_extraction["interval_summary"] = parsed.interval_summary
+
+
+# The keyword-only arguments keep the two upload call sites explicit.
+def _build_uploaded_activity_or_course(  # noqa: PLR0913
     *,
     user_id: str,
     filename: str,
@@ -1851,13 +2228,38 @@ def _build_uploaded_activity(  # noqa: PLR0913
     object_key: str,
     public_url: str | None,
     file_bytes: bytes,
-) -> Activity:
-    """Parse an activity file's bytes and build a summarized ``Activity``.
+) -> Activity | ParsedCourse:
+    """Parse an upload into an activity or an unpersisted course."""
+    file_format = _resolve_activity_file_format(filename, content_type)
+    parsed = _parse_uploaded_activity_file(file_format, file_bytes)
+    if isinstance(parsed, ParsedCourse):
+        logger.info(
+            "course parsed user_id=%s sport=%s distance_m=%.0f gain_m=%.0f",
+            user_id,
+            parsed.sport,
+            parsed.profile.distance_meters,
+            parsed.profile.elevation_gain_meters,
+        )
+        return parsed
 
-    Shared by the single-file and zip upload endpoints so both derive the same
-    ``source``/``source_file_key``/``raw_extraction`` shape from the parsed metrics.
-    """
-    parsed = _parse_uploaded_activity_file(filename, content_type, file_bytes)
+    raw_extraction: dict[str, object] = {
+        "activity_date_source": (
+            "fit_local_timestamp"
+            if parsed.utc_offset_seconds is not None and parsed.started_at is not None
+            else "utc_fallback"
+        ),
+        "content_type": content_type,
+        "declared_sport": parsed.declared_sport,
+        "device_profile_name": parsed.device_profile_name,
+        "filename": filename,
+        "hrv": parsed.hrv_summary,
+        "public_url": public_url,
+        "rr_interval_count": len(parsed.rr_intervals_ms or []),
+        "sub_sport": parsed.sub_sport,
+        "utc_offset_seconds": parsed.utc_offset_seconds,
+    }
+    _attach_fit_structure_to_raw_extraction(raw_extraction, parsed)
+
     activity = Activity(
         user_id=user_id,
         sport=parsed.sport,
@@ -1870,15 +2272,9 @@ def _build_uploaded_activity(  # noqa: PLR0913
         max_hr_bpm=parsed.max_hr_bpm,
         avg_power_watts=parsed.avg_power_watts,
         avg_cadence_rpm=parsed.avg_cadence_rpm,
-        source=_activity_source_for_filename(filename),
+        source=_activity_source_for_format(file_format),
         source_file_key=object_key,
-        raw_extraction={
-            "content_type": content_type,
-            "filename": filename,
-            "hrv": parsed.hrv_summary,
-            "public_url": public_url,
-            "rr_interval_count": len(parsed.rr_intervals_ms or []),
-        },
+        raw_extraction=raw_extraction,
     )
     activity = activity.model_copy(
         update={"activity_summary": build_activity_summary_from_fields(activity)}
@@ -1912,7 +2308,7 @@ async def process_uploaded_file_endpoint(
         user_id=user_context.user_id,
         object_key=object_key,
     )
-    activity = _build_uploaded_activity(
+    parsed = _build_uploaded_activity_or_course(
         user_id=user_context.user_id,
         filename=payload.filename,
         content_type=payload.content_type,
@@ -1920,9 +2316,98 @@ async def process_uploaded_file_endpoint(
         public_url=payload.public_url,
         file_bytes=file_bytes,
     )
-    return await _persist_extracted_activity(
-        user_context.user_id, activity, calling_endpoint="process_uploaded_file"
+    if isinstance(parsed, ParsedCourse):
+        return await _build_course_response(
+            user_context.user_id,
+            parsed,
+            object_key=object_key,
+            public_url=payload.public_url,
+        )
+    try:
+        return await _persist_extracted_activity(
+            user_context.user_id,
+            parsed,
+            calling_endpoint="process_uploaded_file",
+            content_hash=sha256(file_bytes).hexdigest(),
+        )
+    except DuplicateActivityUploadError as exc:
+        raise HTTPException(status_code=409, detail=_duplicate_upload_detail(exc)) from exc
+
+
+def _duplicate_upload_detail(exc: DuplicateActivityUploadError) -> dict[str, str]:
+    return {"code": "duplicate_activity", "activity_id": exc.activity_id, "message": str(exc)}
+
+
+async def _build_course_response(
+    user_id: str,
+    course: ParsedCourse,
+    *,
+    object_key: str,
+    public_url: str | None,
+) -> Mapping[str, object]:
+    """Analyze a course and return it. Deliberately writes nothing.
+
+    The athlete has not done this route, so there is no activity to save and no
+    plan workout to match. The coach gets the terrain and, where the athlete's
+    thresholds allow it, a pacing estimate.
+    """
+    athlete = await _athlete_context_for_course(user_id)
+    logger.info("course analyzed user_id=%s sport=%s", user_id, course.sport)
+    return build_course_payload(
+        course,
+        athlete=athlete,
+        source_file_key=object_key,
+        public_url=public_url,
     )
+
+
+# Infrastructure faults worth degrading over rather than failing the upload. A missing
+# profile row is deliberately *not* here: absence is normal for a new athlete and is
+# handled as missing data, not as a fault.
+_COURSE_CONTEXT_FAULTS = (PostgRESTAPIError, httpx.HTTPError, RepositoryNotConfiguredError)
+
+
+async def _athlete_context_for_course(user_id: str) -> AthleteCourseContext:
+    """Fetch the athlete's profile and thresholds, tolerating their absence.
+
+    These only sharpen the estimate — the terrain is useful without them. A DB
+    problem here is caught rather than propagated (unlike the usual contract in
+    AGENTS.md, which lets ``PostgRESTAPIError`` reach the centralized handler)
+    because failing the whole upload over a missing FTP would be a worse answer
+    than returning distance and vertical with a note explaining the gap.
+
+    The two fetches are independent on purpose. Sharing one ``try`` meant a new
+    athlete with no ``athlete_profiles`` row never reached the threshold query at
+    all, and it also let ``RecordNotFoundError`` — a ``LookupError``, caught by
+    none of the DB fault classes and by no registered exception handler — escape as
+    a 500, losing the very upload this function exists to protect.
+
+    ``lookup_failed`` reports whether a *fault* occurred, so the coach can tell the
+    athlete "we couldn't read your profile just now" instead of wrongly insisting
+    they never supplied an FTP.
+    """
+    lookup_failed = False
+
+    profile: _AthleteProfile | None = None
+    try:
+        profile = await repo.get_athlete_profile(user_id)
+    except RecordNotFoundError:
+        # Normal for an athlete who hasn't onboarded yet — not a fault.
+        logger.info("course analysis: no athlete profile user_id=%s", user_id)
+    except _COURSE_CONTEXT_FAULTS:
+        # error, not warning: a RepositoryNotConfiguredError here is a permanent
+        # deployment fault that would silently degrade every course upload.
+        lookup_failed = True
+        logger.error("course analysis: profile fetch failed user_id=%s", user_id, exc_info=True)
+
+    thresholds: list[SportThreshold] = []
+    try:
+        thresholds = await repo.get_active_thresholds(user_id)
+    except _COURSE_CONTEXT_FAULTS:
+        lookup_failed = True
+        logger.error("course analysis: threshold fetch failed user_id=%s", user_id, exc_info=True)
+
+    return AthleteCourseContext(profile=profile, thresholds=thresholds, lookup_failed=lookup_failed)
 
 
 # Activity/image members inside an uploaded .zip are processed; every other member is
@@ -1932,16 +2417,25 @@ _ACTIVITY_SUFFIX_TO_CONTENT_TYPE: Mapping[str, str] = {
     ".gpx": "application/gpx+xml",
     ".tcx": "application/vnd.garmin.tcx+xml",
 }
-_IMAGE_SUFFIX_TO_CONTENT_TYPE: Mapping[str, str] = {
-    ".gif": "image/gif",
-    ".jpeg": "image/jpeg",
-    ".jpg": "image/jpeg",
-    ".png": "image/png",
-    ".webp": "image/webp",
-}
-# Lightweight MVP guards. Full zip-bomb / decompression-ratio hardening is deferred.
+# Suffixes that route a zip member to image handling. The content type comes from the
+# member's bytes (`_sniff_image_content_type`), never from this suffix.
+_IMAGE_SUFFIXES = frozenset({".gif", ".jpeg", ".jpg", ".png", ".webp"})
+# Decompression guards. `zipfile` never returns more than a member's declared
+# `file_size`, but an unbounded `archive.read()` inflates the whole compressed stream
+# before truncating to it, so a forged small size would not bound memory. Members are
+# therefore read in fixed-size chunks (`_read_zip_member_bounded`), which caps each
+# decompress call's output and makes the declared size a real bound on what is
+# inflated (plus at most one chunk of overshoot, which the budget also charges). The
+# per-member cap bounds one read; the archive-wide budget bounds their sum, which the
+# member-count cap alone would let reach 20 x 25 MB = 500 MB (#351).
 _ZIP_MEMBER_MAX_BYTES = 25 * 1024 * 1024
 _ZIP_MAX_PROCESSED_MEMBERS = 20
+_ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+_ZIP_READ_CHUNK_BYTES = 1024 * 1024
+# Only codecs whose chunked reads bound decompressor output on every supported Python.
+# Before 3.13, bzip2/LZMA members inflate a whole compressed chunk per call, so they are
+# declined; real activity exports and archivers use deflate (or store).
+_ZIP_BOUNDED_COMPRESSION_TYPES = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 
 
 @dataclass(frozen=True)
@@ -1955,6 +2449,55 @@ class _ZipMemberResult:
     # the per-archive cap counts attempts, not just successes, so an archive full
     # of corrupt members cannot make us read every one of them.
     counts_as_attempt: bool = False
+
+
+@dataclass(frozen=True)
+class _ZipWorkUsed:
+    """Work already spent on an archive, checked against the caps before each read."""
+
+    attempts: int = 0
+    decompressed_bytes: int = 0
+
+
+def _read_zip_member_bounded(archive: zipfile.ZipFile, member: zipfile.ZipInfo) -> bytes:
+    """Inflate one member in fixed-size chunks so memory tracks its declared size."""
+    chunks: list[bytes] = []
+    with archive.open(member) as stream:
+        while chunk := stream.read(_ZIP_READ_CHUNK_BYTES):
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _zip_member_inflation_bound(member: zipfile.ZipInfo) -> int:
+    """Most bytes a bounded read of ``member`` can make the decompressor emit.
+
+    Output stops once the declared size is reached, but the final capped decompress
+    call can overshoot it by up to one chunk before truncation, so charge that too.
+    """
+    return member.file_size + _ZIP_READ_CHUNK_BYTES
+
+
+# Signatures of the image formats a zip member may carry (#351). A member's suffix only
+# says it *claims* to be an image; these leading bytes decide whether it is one, so a
+# renamed HTML/SVG/archive is never re-uploaded to the public R2 bucket under an image
+# content type nor sent to the paid vision model.
+_IMAGE_SIGNATURES: tuple[tuple[bytes, str], ...] = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+)
+
+
+def _sniff_image_content_type(data: bytes) -> str | None:
+    """Content type of ``data`` from its leading bytes, or None if it is no supported image."""
+    for signature, content_type in _IMAGE_SIGNATURES:
+        if data.startswith(signature):
+            return content_type
+    # WebP is a RIFF container; RIFF alone also covers WAV/AVI, so check the form type.
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
 
 def _is_zip_junk_member(name: str, basename: str) -> bool:
@@ -1975,7 +2518,7 @@ async def _zip_activity_entry(
     *, user_id: str, filename: str, content_type: str, zip_object_key: str, member_bytes: bytes
 ) -> dict[str, object] | None:
     try:
-        activity = _build_uploaded_activity(
+        parsed = _build_uploaded_activity_or_course(
             user_id=user_id,
             filename=filename,
             content_type=content_type,
@@ -1988,19 +2531,43 @@ async def _zip_activity_entry(
     except Exception:  # best-effort per member; a bad file must not abort the whole zip
         logger.exception("failed to parse activity from zip member user_id=%s", user_id)
         return None
+
+    if isinstance(parsed, ParsedCourse):
+        # A course inside an archive is still a course: analyze it, save nothing.
+        try:
+            return dict(
+                await _build_course_response(
+                    user_id, parsed, object_key=zip_object_key, public_url=None
+                )
+            )
+        except Exception:  # best-effort per member, same as the activity path below
+            logger.exception("failed to analyze course from zip member user_id=%s", user_id)
+            return None
+
+    activity = parsed
     try:
         # Persist like the single-file path so zip activities reach the calendar and
         # compliance instead of being surfaced and dropped.
         persisted = await _persist_extracted_activity(
-            user_id, activity, calling_endpoint="process_uploaded_zip"
+            user_id,
+            activity,
+            calling_endpoint="process_uploaded_zip",
+            content_hash=sha256(member_bytes).hexdigest(),
         )
+    except DuplicateActivityUploadError as exc:
+        return {
+            "kind": "duplicate_activity",
+            "status": "duplicate",
+            **_duplicate_upload_detail(exc),
+        }
     except Exception:  # best-effort per member; a failed save must not abort the whole zip
         # Catch broadly (not just HTTPException): _persist_extracted_activity lets a raw
         # PostgRESTAPIError propagate to the global handler, which would 500 the whole
         # archive instead of skipping this one member.
         logger.exception("failed to persist activity from zip member user_id=%s", user_id)
         return None
-    return {"kind": "activity", **persisted}
+    # `kind` already comes from _finalize_persisted_activity.
+    return dict(persisted)
 
 
 async def _best_effort_delete_r2_object(*, user_id: str, object_key: str) -> None:
@@ -2016,10 +2583,17 @@ async def _best_effort_delete_r2_object(*, user_id: str, object_key: str) -> Non
 
 
 async def _zip_image_entry(
-    *, user_id: str, filename: str, content_type: str, member_bytes: bytes
+    *, user_id: str, filename: str, member_bytes: bytes
 ) -> dict[str, object] | None:
     from backend.services.screenshot import analyze_screenshot
 
+    # The suffix only routed this member here; its bytes say whether it is an image and
+    # which kind. A JPEG named .png is kept as image/jpeg, and non-image bytes are
+    # skipped before any upload or vision call.
+    content_type = _sniff_image_content_type(member_bytes)
+    if content_type is None:
+        logger.warning("zip image member is not a supported image user_id=%s", user_id)
+        return None
     object_key = r2_service.build_object_key(
         user_id=user_id, filename=filename, purpose="chat-attachment"
     )
@@ -2027,7 +2601,7 @@ async def _zip_image_entry(
         uploaded = await r2_service.upload_file(
             user_id=user_id,
             object_key=object_key,
-            file_stream=io.BytesIO(member_bytes),
+            body=member_bytes,
             content_type=content_type,
         )
     except Exception:  # best-effort per member; a failed upload must not abort the whole zip
@@ -2067,7 +2641,7 @@ async def _process_zip_member(
     member: zipfile.ZipInfo,
     user_id: str,
     zip_object_key: str,
-    attempted_count: int,
+    used: _ZipWorkUsed,
 ) -> _ZipMemberResult:
     """Filter, read, and convert one member without aborting the archive."""
     if member.is_dir():
@@ -2077,14 +2651,15 @@ async def _process_zip_member(
     filename = member_path.name
     suffix = member_path.suffix.lower()
     activity_content_type = _ACTIVITY_SUFFIX_TO_CONTENT_TYPE.get(suffix)
-    image_content_type = _IMAGE_SUFFIX_TO_CONTENT_TYPE.get(suffix)
 
-    # Cheap rejects — junk, unknown type, oversized. We never read these, so they
-    # cost nothing and must not consume the work budget.
+    # Cheap rejects — junk, unknown type, oversized, or a codec whose decompression we
+    # cannot bound. We never read these, so they cost nothing and must not consume the
+    # work budget.
     is_unprocessable = (
         _is_zip_junk_member(member.filename, filename)
-        or (activity_content_type is None and image_content_type is None)
+        or (activity_content_type is None and suffix not in _IMAGE_SUFFIXES)
         or member.file_size > _ZIP_MEMBER_MAX_BYTES
+        or member.compress_type not in _ZIP_BOUNDED_COMPRESSION_TYPES
     )
     if is_unprocessable:
         return _ZipMemberResult(counts_as_skipped=True)
@@ -2094,11 +2669,22 @@ async def _process_zip_member(
     # so declining an over-budget member costs nothing and does not count as an
     # attempt. Counting only successes would let a corrupt-heavy archive read every
     # member — the cap must count attempts.
-    if attempted_count >= _ZIP_MAX_PROCESSED_MEMBERS:
+    if used.attempts >= _ZIP_MAX_PROCESSED_MEMBERS:
+        return _ZipMemberResult(counts_as_skipped=True)
+    # Same for the archive-wide decompression budget: decline before inflating. A
+    # smaller later member may still fit, so this skips the member, not the archive.
+    charge = _zip_member_inflation_bound(member)
+    if used.decompressed_bytes + charge > _ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES:
+        logger.warning(
+            "zip member exceeds decompression budget user_id=%s used=%d member=%d",
+            user_id,
+            used.decompressed_bytes,
+            charge,
+        )
         return _ZipMemberResult(counts_as_skipped=True)
 
     try:
-        member_bytes = archive.read(member)
+        member_bytes = _read_zip_member_bounded(archive, member)
     except Exception:  # a corrupt member must not abort the whole zip
         logger.warning("failed to read zip member user_id=%s", user_id)
         return _ZipMemberResult(counts_as_skipped=True, counts_as_attempt=True)
@@ -2112,13 +2698,10 @@ async def _process_zip_member(
             member_bytes=member_bytes,
         )
     else:
-        # Filtering above guarantees that a non-activity member is a supported image.
-        assert image_content_type is not None
+        # Filtering above guarantees that a non-activity member has an image suffix;
+        # _zip_image_entry decides from its bytes whether it really is an image.
         entry = await _zip_image_entry(
-            user_id=user_id,
-            filename=filename,
-            content_type=image_content_type,
-            member_bytes=member_bytes,
+            user_id=user_id, filename=filename, member_bytes=member_bytes
         )
 
     return _ZipMemberResult(entry=entry, counts_as_skipped=entry is None, counts_as_attempt=True)
@@ -2147,7 +2730,7 @@ async def process_uploaded_zip_endpoint(
 
     processed: list[dict[str, object]] = []
     skipped_count = 0
-    attempted = 0
+    used = _ZipWorkUsed()
     with archive:
         for member in archive.infolist():
             result = await _process_zip_member(
@@ -2155,9 +2738,17 @@ async def process_uploaded_zip_endpoint(
                 member=member,
                 user_id=user_id,
                 zip_object_key=object_key,
-                attempted_count=attempted,
+                used=used,
             )
-            attempted += int(result.counts_as_attempt)
+            # Charge every member we tried to read with the most its bounded read can
+            # inflate, including reads that later failed (e.g. a forged size whose CRC
+            # check fails), so total decompressor output stays within the budget.
+            if result.counts_as_attempt:
+                used = _ZipWorkUsed(
+                    attempts=used.attempts + 1,
+                    decompressed_bytes=used.decompressed_bytes
+                    + _zip_member_inflation_bound(member),
+                )
             skipped_count += int(result.counts_as_skipped)
             if result.entry is not None:
                 processed.append(result.entry)
@@ -2171,7 +2762,14 @@ async def process_uploaded_zip_endpoint(
         len(processed),
         skipped_count,
     )
-    return {"processed": processed, "skipped_count": skipped_count, "status": "ok"}
+    response: dict[str, object] = {
+        "processed": processed,
+        "skipped_count": skipped_count,
+        "status": "ok",
+    }
+    if _bound_zip_fit_structure(processed):
+        response["fit_structure_note"] = _FIT_STRUCTURE_NOTE
+    return response
 
 
 def _build_fitness_metrics(
@@ -2207,6 +2805,10 @@ def _build_fitness_metrics(
     return metrics
 
 
+_SUMMARY_RECENT_RECOVERY_LIMIT = 7
+_SUMMARY_HRV_LOOKBACK_LIMIT = 35
+
+
 @app.post("/api/engine/get-athlete-summary")
 async def get_athlete_summary(
     user_context: UserContext = Depends(require_user_context),
@@ -2223,7 +2825,15 @@ async def get_athlete_summary(
     thresholds = await repo.get_active_thresholds(user_id)
     goals = await repo.list_active_goals(user_id)
     latest_load = await repo.get_latest_load(user_id)
-    recovery = await repo.list_recovery_logs(user_id, limit=7)
+    # Recovery values for captured events must be read after the event snapshot.
+    data_changes = await repo.get_coach_data_changes(user_id)
+    recovery_logs = await repo.list_recovery_logs(user_id, limit=_SUMMARY_HRV_LOOKBACK_LIMIT)
+    recent_recovery = recovery_logs[:_SUMMARY_RECENT_RECOVERY_LIMIT]
+    hrv_history = [
+        {"log_date": r.log_date.isoformat(), "hrv_ms": r.hrv_ms}
+        for r in recovery_logs
+        if r.hrv_ms is not None
+    ]
     schedule = await repo.get_schedule(user_id)
     active_plan = await repo.get_active_plan(user_id)
 
@@ -2245,7 +2855,9 @@ async def get_athlete_summary(
         "fitness_metrics": _build_fitness_metrics(profile, thresholds),
         "goals": [g.model_dump(mode="json") for g in goals],
         "current_load": latest_load.model_dump(mode="json") if latest_load else None,
-        "recent_recovery": [r.model_dump(mode="json") for r in recovery],
+        "recent_recovery": [r.model_dump(mode="json") for r in recent_recovery],
+        "hrv_history": hrv_history,
+        "data_changes": data_changes,
         "schedule": schedule.model_dump(mode="json") if schedule else None,
         "active_plan": active_plan.model_dump(mode="json") if active_plan else None,
         "ctl_ceiling_guidance": {
@@ -2372,6 +2984,11 @@ class SaveRecoveryDataRequest(BaseModel):
 def _recovery_log_from_entry(entry: Mapping[str, object], user_id: str) -> RecoveryLog:
     # user_id is always derived from the bearer token; never trust the client payload.
     fields = {key: value for key, value in entry.items() if key != "user_id"}
+    # The coach tool sends source=null when it has no provenance to report. Drop it so it
+    # stays out of model_fields_set: a new row then takes the column default ('manual') and
+    # a partial update never overwrites the provenance already stored on that day's row.
+    if fields.get("source") is None:
+        fields.pop("source", None)
     if fields.get("log_date") is None:
         fields["log_date"] = datetime.now(UTC).date().isoformat()
     fields["user_id"] = user_id
@@ -2389,7 +3006,11 @@ async def save_recovery_data_endpoint(
     try:
         logs = [_recovery_log_from_entry(entry, user_id) for entry in payload.entries]
     except ValidationError as exc:
-        raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        # Validator ValueErrors land in ctx as exception objects, which FastAPI cannot
+        # JSON-encode; without include_context=False a bad source would surface as a 500.
+        raise HTTPException(
+            status_code=422, detail=exc.errors(include_context=False, include_url=False)
+        ) from exc
 
     saved: list[Mapping[str, object]] = []
     try:
@@ -2421,7 +3042,11 @@ async def get_recent_activities(
         payload.sport,
         len(activities),
     )
-    return {"activities": [activity.model_dump(mode="json") for activity in activities]}
+    items = _bound_fit_structure([activity.model_dump(mode="json") for activity in activities])
+    response: dict[str, object] = {"activities": items}
+    if any("fit_structure_omitted" in item for item in items):
+        response["fit_structure_note"] = _FIT_STRUCTURE_NOTE
+    return response
 
 
 class SaveActivityFromTextRequest(BaseModel):
@@ -2437,6 +3062,67 @@ async def _activity_repo_call(awaitable, *, detail: str, log_message: str):
     except httpx.HTTPError as exc:  # PostgREST → centralized _handle_postgrest_error
         logger.exception("%s error_type=%s", log_message, type(exc).__name__)
         raise HTTPException(status_code=503, detail=detail) from exc
+
+
+async def _load_activity_profile_and_thresholds(
+    user_id: str,
+) -> tuple[_AthleteProfile, list[SportThreshold]]:
+    try:
+        profile = await _activity_repo_call(
+            repo.get_athlete_profile(user_id),
+            detail="Failed to load athlete profile.",
+            log_message=f"get_athlete_profile failed for user_id={user_id}",
+        )
+    except RecordNotFoundError:
+        profile = _AthleteProfile(user_id=user_id)
+    thresholds = await _activity_repo_call(
+        repo.get_active_thresholds(user_id),
+        detail="Failed to load athlete thresholds.",
+        log_message=f"get_active_thresholds failed for user_id={user_id}",
+    )
+    return profile, thresholds
+
+
+async def _best_effort_rematch_activity_after_date_change(
+    user_id: str,
+    existing: Activity,
+    updated: Activity,
+) -> tuple[Activity, dict[str, object] | None]:
+    rematch_candidate = updated
+    if existing.planned_workout_id is not None:
+        try:
+            rematch_candidate = await repo.unlink_plan_workout_from_activity(
+                user_id=user_id,
+                workout_id=existing.planned_workout_id,
+                activity_id=updated.id or "",
+            )
+        except Exception:
+            logger.exception(
+                "activity date update failed to unlink old plan workout "
+                "user_id=%s activity_id=%s plan_workout_id=%s",
+                user_id,
+                updated.id,
+                existing.planned_workout_id,
+            )
+            # The atomic RPC failed, so both persisted links remain intact. Do not attach a second
+            # workout, and return the saved activity with its original reverse link preserved.
+            return updated, None
+    try:
+        matched = await _try_match_activity_to_plan(user_id, rematch_candidate)
+    except Exception:
+        # _try_match_activity_to_plan is already best-effort. Keep this boundary defensive so a
+        # substituted implementation cannot turn a successful activity save into an error.
+        logger.exception(
+            "activity date update failed to re-match plan workout user_id=%s activity_id=%s",
+            user_id,
+            rematch_candidate.id,
+        )
+        return rematch_candidate, None
+    if matched is not None:
+        rematch_candidate = rematch_candidate.model_copy(
+            update={"planned_workout_id": matched["plan_workout_id"]}
+        )
+    return rematch_candidate, matched
 
 
 async def _update_activity_from_text(
@@ -2457,13 +3143,22 @@ async def _update_activity_from_text(
         )
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Activity not found.") from exc
+    profile, thresholds = await _load_activity_profile_and_thresholds(user_id)
     try:
-        updated = await merge_activity_text_update(existing, text)
+        result = await merge_activity_text_update(
+            existing,
+            text,
+            profile=profile,
+            thresholds=thresholds,
+        )
     except ActivityTextExtractionUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    date_changed = result.activity.activity_date != existing.activity_date
     try:
+        # Keep the existing reverse link while saving the corrected activity. If the subsequent
+        # atomic unlink fails, both persisted sides still describe the same relationship.
         activity = await _activity_repo_call(
-            repo.update_activity(updated),
+            repo.update_activity(result.activity),
             detail="Failed to update activity.",
             log_message=f"update_activity failed for user_id={user_id} activity_id={activity_id}",
         )
@@ -2474,10 +3169,22 @@ async def _update_activity_from_text(
             "update_activity failed for user_id=%s activity_id=%s", user_id, activity_id
         )
         raise HTTPException(status_code=503, detail="Failed to update activity.") from exc
+    matched = None
+    if date_changed:
+        activity, matched = await _best_effort_rematch_activity_after_date_change(
+            user_id, existing, activity
+        )
     logger.info(
         "save_activity_from_text user_id=%s activity_id=%s status=updated", user_id, activity_id
     )
-    return {"activity": activity.model_dump(mode="json"), "status": "updated"}
+    response: dict[str, object] = {
+        "activity": activity.model_dump(mode="json"),
+        "rejected_updates": result.rejected_updates,
+        "status": "updated",
+    }
+    if matched is not None:
+        response["matched_plan_workout"] = matched
+    return response
 
 
 @app.post("/api/engine/save-activity-from-text")
@@ -2499,19 +3206,7 @@ async def save_activity_from_text(
             raise HTTPException(status_code=422, detail="Activity id must not be empty.")
         return await _update_activity_from_text(user_context.user_id, activity_id, payload.text)
 
-    try:
-        profile = await _activity_repo_call(
-            repo.get_athlete_profile(user_context.user_id),
-            detail="Failed to load athlete profile.",
-            log_message=f"get_athlete_profile failed for user_id={user_context.user_id}",
-        )
-    except RecordNotFoundError:
-        profile = _AthleteProfile(user_id=user_context.user_id)
-    thresholds = await _activity_repo_call(
-        repo.get_active_thresholds(user_context.user_id),
-        detail="Failed to load athlete thresholds.",
-        log_message=f"get_active_thresholds failed for user_id={user_context.user_id}",
-    )
+    profile, thresholds = await _load_activity_profile_and_thresholds(user_context.user_id)
     try:
         result = await build_activity_from_text(
             payload.text,
@@ -2542,10 +3237,11 @@ async def _persist_extracted_activity(
     extracted: Activity,
     *,
     calling_endpoint: ActivityPersistenceEndpoint,
+    content_hash: str | None = None,
 ) -> Mapping[str, object]:
     try:
         activity = await _activity_repo_call(
-            repo.create_activity(extracted),
+            repo.create_activity(extracted, content_hash=content_hash),
             detail="Failed to save activity.",
             log_message=f"create_activity failed for user_id={user_id}",
         )
@@ -2563,7 +3259,13 @@ async def _finalize_persisted_activity(
 ) -> Mapping[str, object]:
     logger.info("%s user_id=%s status=saved", calling_endpoint, user_id)
     matched = await _try_match_activity_to_plan(user_id, activity)
-    response: dict[str, object] = {"activity": activity.model_dump(mode="json"), "status": "saved"}
+    response: dict[str, object] = {
+        # Pairs with kind: "course" so the coach can tell a saved workout from an
+        # analyzed route without inspecting which keys happen to be present.
+        "kind": "activity",
+        "activity": activity.model_dump(mode="json"),
+        "status": "saved",
+    }
     if matched is not None:
         response["matched_plan_workout"] = matched
     return response
@@ -2596,8 +3298,9 @@ class ExplicitPlanWorkoutRequest(BaseModel):
     description: str | None
     phase_name: str | None
     sport: str = Field(min_length=1)
-    target_distance_meters: float | None = Field(gt=0)
-    target_duration_minutes: int | None = Field(gt=0)
+    # Zero is a real prescription (a rest day is 0 minutes), mirroring target_tss.
+    target_distance_meters: float | None = Field(ge=0)
+    target_duration_minutes: int | None = Field(ge=0)
     target_tss: float | None = Field(ge=0)
     title: str = Field(min_length=1)
     workout_date: date
@@ -2779,6 +3482,8 @@ def _select_training_model(
     return "longevity", "auto"
 
 
+# Goal resolution and the explicit-vs-composed workout branches share request-scoped
+# state; splitting them would thread that state through several helpers for no gain.
 @app.post("/api/engine/generate-plan-structure")
 async def generate_plan_structure(  # noqa: C901
     payload: GeneratePlanStructureRequest,
@@ -3392,10 +4097,7 @@ async def confirm_threshold(
     Sets estimation_method=manual, confidence=high, source=user.
     """
     user_id = user_context.user_id
-    client = repo._require_client()
-    client.table("sport_thresholds").update(
-        {"estimation_method": "manual", "confidence": "high", "source": "user"}
-    ).eq("user_id", user_id).eq("sport", payload.sport).is_("superseded_at", "null").execute()
+    await repo.confirm_active_threshold(user_id, payload.sport)
     logger.info("threshold confirmed user_id=%s sport=%s", user_id, payload.sport)
 
     thresholds = await repo.get_active_thresholds(user_id)

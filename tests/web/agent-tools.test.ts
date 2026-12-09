@@ -1,8 +1,21 @@
-import { describe, expect, it, vi } from "vitest";
+import { RunContext, type FunctionTool } from "@openai/agents";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { createCoachTools } from "../../lib/agent/coach-tools";
+import {
+  type CoachAgentRunContext,
+  createAgentCoachTools,
+  createCoachTools,
+} from "../../lib/agent/coach-tools";
+import type { SupabaseAgentSession } from "../../lib/agent/supabase-agent-session";
+import { ToolRoundBudget } from "../../lib/agent/tool-round-budget";
 import { coachToolDefinitions } from "../../lib/agent/tools";
+
+const sentryMocks = vi.hoisted(() => ({
+  captureException: vi.fn(),
+}));
+
+vi.mock("@sentry/nextjs", () => sentryMocks);
 
 type RecordedRequest = { body: unknown; url: string };
 
@@ -81,6 +94,51 @@ describe("coachToolDefinitions", () => {
       "adjust_plan",
       "recalibrate_thresholds",
     ]);
+  });
+
+  it("accepts maximal efforts for estimate_thresholds", () => {
+    const schema = coachToolDefinitions.estimate_thresholds.inputSchema;
+    const singleTest = {
+      race_distance_meters: null,
+      race_time_seconds: null,
+      sport: "cycling",
+      test_duration_minutes: 20,
+      test_power_watts: 300,
+    };
+    const efforts = [
+      { duration_seconds: 300, power_watts: 345.5 },
+      { duration_seconds: 1200, power_watts: 297 },
+    ];
+
+    expect(schema.parse({ ...singleTest, efforts }).efforts).toEqual(efforts);
+    expect(schema.parse({ ...singleTest, efforts: null }).efforts).toBeNull();
+    // Nullable, not optional: OpenAI rejects tool schemas with incomplete `required`.
+    expect(schema.safeParse(singleTest).success).toBe(false);
+    expect(
+      schema.safeParse({
+        ...singleTest,
+        efforts: [{ duration_seconds: 300.5, power_watts: 345 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...singleTest,
+        efforts: [{ duration_seconds: 300, power_watts: 0 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...singleTest,
+        efforts: [{ duration_seconds: 300, power_watts: 3000 }],
+      }).success,
+    ).toBe(true);
+    // Mirrors the engine's ceiling so a unit error fails at the tool boundary.
+    expect(
+      schema.safeParse({
+        ...singleTest,
+        efforts: [{ duration_seconds: 300, power_watts: 3001 }],
+      }).success,
+    ).toBe(false);
   });
 
   it("validates a goal update payload with course details", () => {
@@ -179,6 +237,36 @@ describe("coachToolDefinitions", () => {
     });
   });
 
+  it("accepts a zero-minute rest day in an exact workout schedule", () => {
+    // Real preview payload that was rejected with the SDK's generic
+    // "Invalid JSON input for tool" because duration had to be positive.
+    const restDay = {
+      sport: "rest",
+      title: "Rest",
+      phase_name: "constrained reset",
+      target_tss: null,
+      description: "Full rest day.",
+      workout_date: "2026-10-22",
+      workout_type: "rest",
+      target_distance_meters: null,
+      target_duration_minutes: 0,
+    };
+    const schema = coachToolDefinitions.generate_training_plan.inputSchema;
+
+    const parsed = schema.safeParse({
+      title: "Constrained reset",
+      goal_id: "335cbb02-356c-4faa-8d8b-a21aa493735a",
+      workouts: [restDay, { ...restDay, target_distance_meters: 0 }],
+      training_model: "performance",
+    });
+    const negative = schema.safeParse({
+      workouts: [{ ...restDay, target_duration_minutes: -1 }],
+    });
+
+    expect(parsed.success).toBe(true);
+    expect(negative.success).toBe(false);
+  });
+
   it("accepts complete and abandon actions without a goal payload", () => {
     for (const action of ["complete", "abandon"] as const) {
       const parsed = coachToolDefinitions.update_goals.inputSchema.safeParse({
@@ -189,6 +277,22 @@ describe("coachToolDefinitions", () => {
       expect(
         parsed.success,
         `${action} should be a valid update_goals call`,
+      ).toBe(true);
+    }
+  });
+
+  it("accepts complete and abandon actions with an explicit null goal", () => {
+    // Real preview payload previously rejected as "Invalid JSON input for tool".
+    for (const action of ["complete", "abandon"] as const) {
+      const parsed = coachToolDefinitions.update_goals.inputSchema.safeParse({
+        goal: null,
+        action,
+        goal_id: "21a5eb90-b47d-49bc-af20-1a19cba0d041",
+      });
+
+      expect(
+        parsed.success,
+        `${action} with goal: null should be a valid update_goals call`,
       ).toBe(true);
     }
   });
@@ -283,6 +387,7 @@ describe("coachToolDefinitions", () => {
             sleep_consistency_pct: null,
             sleep_duration_hours: 7.5,
             sleep_score: null,
+            source: null,
             stress_score: 22,
             subjective_energy: 4,
           },
@@ -312,7 +417,9 @@ describe("coachToolDefinitions", () => {
       },
     });
   });
+});
 
+describe("coachToolDefinitions engine routing", () => {
   it("routes athlete profile updates to the engine with nutrition fields", async () => {
     const requests: Array<{ body: unknown; url: string }> = [];
     const fetchImpl = (
@@ -577,7 +684,9 @@ describe("coachToolDefinitions", () => {
       },
     ]);
   });
+});
 
+describe("coachToolDefinitions plan and profile routing", () => {
   it("routes get_compliance_summary to the engine compliance endpoint", async () => {
     const requests: Array<{ body: unknown; url: string }> = [];
     const fetchImpl = (
@@ -896,7 +1005,9 @@ describe("coachToolDefinitions", () => {
       },
     ]);
   });
+});
 
+describe("coachToolDefinitions upload handling", () => {
   it("keeps long activity text extraction requests alive past 30 seconds", async () => {
     vi.useFakeTimers();
     let requestSignal: AbortSignal | undefined;
@@ -946,6 +1057,23 @@ describe("coachToolDefinitions", () => {
     expect(description).toContain(".zip");
     expect(description).toContain("unpacked server-side");
     expect(description).toContain("no_processable_files");
+  });
+
+  it("tells the coach that a course result was not saved", () => {
+    // The backend refuses to log a course, but the model still has to describe it
+    // honestly — reporting a planned route as a completed workout is the failure
+    // this wording exists to prevent.
+    const description = coachToolDefinitions.process_uploaded_file.description;
+
+    expect(description).toContain("Check the 'kind' field on every result");
+    expect(description).toContain(
+      "'activity' is a workout the athlete completed and it has been saved",
+    );
+    expect(description).toContain("'course' is a route they plan to do");
+    expect(description).toContain("nothing was written");
+    expect(description).toContain(
+      "treating it as completed would credit them with a workout they have not done",
+    );
   });
 
   it.each([
@@ -1058,13 +1186,9 @@ describe("coachToolDefinitions", () => {
     });
 
     expect(requests).toEqual([]);
-    expect(result).toEqual({
-      input: {
-        content_type: "application/zip",
-        filename: "garmin-export.zip",
-        public_url: "https://cdn.example.com/garmin-export.zip",
-      },
-      status: "pending_implementation",
+    expect(result).toMatchObject({
+      message: expect.stringContaining("Unsupported file type"),
+      status: "unsupported_file_type",
       tool: "process_uploaded_file",
     });
   });
@@ -1142,5 +1266,519 @@ describe("coachToolDefinitions", () => {
     expect(request.headers.get("x-vercel-protection-bypass")).toBe(
       "preview-bypass",
     );
+  });
+
+  it.each([
+    {
+      code: "duplicate_activity",
+      activity_id: "c9e7f240-318b-46e2-9e43-0ea10fe24446",
+      message: "Already imported.",
+    },
+    "Conflicts with existing data.",
+  ])(
+    "distinguishes an exact upload replay from a generic conflict: %j",
+    async (detail) => {
+      const tools = createCoachTools({
+        accessToken: "token",
+        baseUrl: "https://coach.test",
+        fetchImpl: () =>
+          Promise.resolve(Response.json({ detail }, { status: 409 })),
+      });
+      const result = await (
+        tools["process_uploaded_file"] as {
+          execute: (input: unknown) => Promise<unknown>;
+        }
+      ).execute({
+        content_type: "application/vnd.garmin.fit",
+        filename: "ride.fit",
+        object_key: "users/athlete-1/chat-attachment/2026/07/06/ride.fit",
+      });
+
+      if (typeof detail === "string") {
+        expect(result).toMatchObject({ status: "error" });
+      } else {
+        expect(result).toEqual({
+          ...detail,
+          kind: "duplicate_activity",
+          status: "duplicate",
+        });
+      }
+    },
+  );
+
+  it("returns an error result instead of throwing when the engine rejects a .fit upload", async () => {
+    const fetchImpl = (): Promise<Response> =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            detail:
+              "Could not resolve the file reference in storage. Do not retry this file; report it to the athlete.",
+          }),
+          { status: 404 },
+        ),
+      );
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+
+    const result = await (
+      tools["process_uploaded_file"] as {
+        execute: (input: unknown) => Promise<unknown>;
+      }
+    ).execute({
+      content_type: "application/vnd.garmin.fit",
+      filename: "ride.fit",
+      object_key: "users/athlete-1/chat-attachment/2026/07/06/ride.fit",
+      public_url: "https://cdn.example.com/ride.fit",
+    });
+
+    expect(result).toEqual({
+      detail: expect.stringContaining("could not be processed"),
+      status: "error",
+    });
+    // A retry re-sends the same failing reference and spends one of the turn's
+    // few tool rounds (see ToolRoundBudget), so the result must not invite one
+    // (Sentry 7633993901).
+    const detail = (result as { detail: string }).detail;
+    expect(detail).toContain("Do not retry");
+    expect(detail).not.toMatch(/retry (with|using)/i);
+  });
+
+  it("returns an error result instead of throwing when the engine rejects a .zip upload", async () => {
+    const fetchImpl = (): Promise<Response> =>
+      Promise.resolve(new Response("Internal Server Error", { status: 500 }));
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+
+    const result = await (
+      tools["process_uploaded_file"] as {
+        execute: (input: unknown) => Promise<unknown>;
+      }
+    ).execute({
+      content_type: "application/zip",
+      filename: "rides.zip",
+      object_key: "users/athlete-1/chat-attachment/2026/07/06/rides.zip",
+      public_url: "https://cdn.example.com/rides.zip",
+    });
+
+    expect(result).toEqual({
+      detail: expect.stringContaining("could not be processed"),
+      status: "error",
+    });
+  });
+
+  it("returns a graceful result for unsupported uploaded file types", async () => {
+    let fetchCalled = false;
+    const fetchImpl = (): Promise<Response> => {
+      fetchCalled = true;
+      return Promise.resolve(new Response(null, { status: 200 }));
+    };
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+
+    const result = await (
+      tools["process_uploaded_file"] as {
+        execute: (input: unknown) => Promise<unknown>;
+      }
+    ).execute({
+      content_type: "application/pdf",
+      filename: "plan.pdf",
+      object_key: "uploads/plan.pdf",
+      public_url: "https://files.test/plan.pdf",
+    });
+
+    expect(fetchCalled).toBe(false);
+    expect(result).toMatchObject({
+      status: "unsupported_file_type",
+      tool: "process_uploaded_file",
+    });
+  });
+});
+
+describe("createAgentCoachTools input validation errors", () => {
+  const restDay = {
+    description: "Full rest day.",
+    phase_name: "constrained reset",
+    sport: "rest",
+    target_distance_meters: null,
+    target_duration_minutes: 0,
+    target_tss: null,
+    title: "Rest",
+    workout_date: "2026-10-22",
+    workout_type: "rest",
+  };
+
+  beforeEach(() => {
+    sentryMocks.captureException.mockClear();
+    // Exercise detailed error handling only when the SDK is explicitly allowed
+    // to retain parser details; production keeps its default redaction.
+    vi.stubEnv("OPENAI_AGENTS_DONT_LOG_TOOL_DATA", "false");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function agentTool(
+    name: string,
+    fetchImpl: typeof fetch,
+    updateCoachingMemory = vi.fn(),
+  ): FunctionTool<CoachAgentRunContext> {
+    const modelSession = {
+      updateCoachingMemory,
+    } as unknown as SupabaseAgentSession;
+    const found = createAgentCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+      modelSession,
+    }).find((candidate) => candidate.name === name);
+    if (found?.type !== "function") {
+      throw new Error(`Missing function tool ${name}`);
+    }
+    return found;
+  }
+
+  function invoke(
+    tool: FunctionTool<CoachAgentRunContext>,
+    rawArgs: string,
+  ): Promise<unknown> {
+    return tool.invoke(
+      new RunContext<CoachAgentRunContext>({
+        hasActivityFileAttachment: false,
+        toolCalled: false,
+        toolRounds: new ToolRoundBudget(),
+      }),
+      rawArgs,
+    );
+  }
+
+  it("respects SDK parser redaction without misreporting malformed JSON", async () => {
+    vi.stubEnv("OPENAI_AGENTS_DONT_LOG_TOOL_DATA", "true");
+    const { fetchImpl, requests } = createRecordingFetch({});
+    const tool = agentTool("generate_training_plan", fetchImpl);
+
+    const output = await invoke(
+      tool,
+      JSON.stringify({
+        title: "Private athlete note",
+        workouts: [{ ...restDay, target_duration_minutes: -5 }],
+      }),
+    );
+
+    expect(requests).toEqual([]);
+    expect(output).toContain("arguments did not match the tool input schema");
+    expect(output).not.toContain("not valid JSON");
+    expect(
+      JSON.stringify(sentryMocks.captureException.mock.calls),
+    ).not.toContain("Private athlete note");
+  });
+
+  it("names the failing fields to the model and reports them to Sentry at error level", async () => {
+    const { fetchImpl, requests } = createRecordingFetch({});
+    const tool = agentTool("generate_training_plan", fetchImpl);
+
+    const output = await invoke(
+      tool,
+      JSON.stringify({
+        title: "Constrained reset",
+        goal_id: "335cbb02-356c-4faa-8d8b-a21aa493735a",
+        workouts: [restDay, { ...restDay, target_duration_minutes: -5 }],
+        training_model: "performance",
+      }),
+    );
+
+    expect(requests).toEqual([]);
+    expect(output).toEqual(
+      expect.stringContaining(
+        "Invalid input for generate_training_plan: workouts[1].target_duration_minutes:",
+      ),
+    );
+    expect(output).not.toContain("Invalid JSON input for tool");
+    expect(sentryMocks.captureException).toHaveBeenCalledTimes(1);
+    const [, captureContext] = sentryMocks.captureException.mock.calls[0] as [
+      unknown,
+      {
+        extra: { issues: string[] };
+        fingerprint: string[];
+        level: string;
+        tags: Record<string, string>;
+      },
+    ];
+    expect(captureContext.level).toBe("error");
+    expect(captureContext.fingerprint).toEqual([
+      "coach-tool-input-invalid",
+      "generate_training_plan",
+    ]);
+    expect(captureContext.tags).toMatchObject({
+      tool: "generate_training_plan",
+    });
+    expect(captureContext.extra.issues).toEqual([
+      expect.stringMatching(/^workouts\[1\]\.target_duration_minutes: /),
+    ]);
+    // Raw arguments carry athlete data and must not be attached.
+    expect(JSON.stringify(captureContext)).not.toContain("Full rest day.");
+  });
+
+  it("reports cross-field update_goals refinements with their path", async () => {
+    const { fetchImpl } = createRecordingFetch({});
+    const tool = agentTool("update_goals", fetchImpl);
+
+    const output = await invoke(
+      tool,
+      JSON.stringify({ action: "complete", goal: null }),
+    );
+
+    expect(output).toEqual(
+      expect.stringContaining(
+        "Invalid input for update_goals: goal_id: goal_id is required for complete/abandon.",
+      ),
+    );
+    expect(sentryMocks.captureException).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        fingerprint: ["coach-tool-input-invalid", "update_goals"],
+        level: "error",
+      }),
+    );
+  });
+
+  const memoryRecord = {
+    id: "memory-1",
+    category: "follow_up",
+    statement: "Private athlete note",
+    confidence: 0.8,
+    sourceMessageIds: ["message-1"],
+  };
+
+  it("advertises the actual coaching-memory constraints in strict mode", () => {
+    const tool = agentTool(
+      "update_coaching_memory",
+      createRecordingFetch({}).fetchImpl,
+    );
+
+    expect(tool.strict).toBe(true);
+    expect(tool.parameters).toMatchObject({
+      properties: {
+        operation: {
+          anyOf: [
+            {
+              properties: {
+                record: {
+                  required: expect.arrayContaining([
+                    "sourceMessageIds",
+                    "plannedDate",
+                  ]),
+                  properties: {
+                    id: { minLength: 1 },
+                    sourceMessageIds: { minItems: 1, items: { minLength: 1 } },
+                    confidence: { minimum: 0, maximum: 1 },
+                    plannedDate: {
+                      anyOf: [{ format: "date" }, { type: "null" }],
+                    },
+                  },
+                },
+              },
+            },
+            expect.any(Object),
+            expect.any(Object),
+            expect.any(Object),
+          ],
+        },
+      },
+    });
+  });
+
+  it.each([
+    { action: "upsert", record: memoryRecord },
+    { action: "supersede", id: "old-id", replacement: memoryRecord },
+    { action: "resolve", id: "memory-1" },
+    { action: "dismiss", id: "memory-1" },
+  ])(
+    "accepts $action with omitted or null optional fields",
+    async (operation) => {
+      const update = vi.fn();
+      const tool = agentTool(
+        "update_coaching_memory",
+        createRecordingFetch({}).fetchImpl,
+        update,
+      );
+      const strictRecord = {
+        ...memoryRecord,
+        effectiveFrom: null,
+        effectiveUntil: null,
+        supersededBy: null,
+        plannedDate: null,
+        followUpAt: null,
+        outcome: null,
+      };
+      const strictOperation =
+        operation.action === "upsert"
+          ? { ...operation, record: strictRecord }
+          : operation.action === "supersede"
+            ? { ...operation, replacement: strictRecord }
+            : operation.action === "resolve"
+              ? { ...operation, outcome: null }
+              : operation;
+
+      for (const input of [operation, strictOperation]) {
+        expect(
+          await invoke(tool, JSON.stringify({ operation: input })),
+        ).toEqual({ status: "updated" });
+      }
+      expect(update).toHaveBeenCalledTimes(2);
+      for (const [savedOperation] of update.mock.calls) {
+        expect(JSON.parse(JSON.stringify(savedOperation))).toEqual(operation);
+      }
+      expect(sentryMocks.captureException).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects an empty memory source list with safe diagnostics under SDK redaction", async () => {
+    vi.stubEnv("OPENAI_AGENTS_DONT_LOG_TOOL_DATA", "true");
+    const update = vi.fn();
+    const tool = agentTool(
+      "update_coaching_memory",
+      createRecordingFetch({}).fetchImpl,
+      update,
+    );
+    const output = await invoke(
+      tool,
+      JSON.stringify({
+        operation: {
+          action: "upsert",
+          record: { ...memoryRecord, sourceMessageIds: [] },
+        },
+      }),
+    );
+
+    expect(output).toContain("operation.record.sourceMessageIds:");
+    expect(output).toContain("Nothing was saved.");
+    expect(update).not.toHaveBeenCalled();
+    expect(sentryMocks.captureException).toHaveBeenCalledWith(
+      new Error("Invalid coaching memory input"),
+      expect.objectContaining({
+        fingerprint: ["coach-tool-input-invalid", "update_coaching_memory"],
+        extra: {
+          issues: [
+            { path: "operation.record.sourceMessageIds", code: "too_small" },
+          ],
+        },
+      }),
+    );
+    expect(
+      JSON.stringify(sentryMocks.captureException.mock.calls),
+    ).not.toContain(memoryRecord.statement);
+  });
+
+  it("covers update_coaching_memory and malformed JSON arguments", async () => {
+    const { fetchImpl } = createRecordingFetch({});
+    const tool = agentTool("update_coaching_memory", fetchImpl);
+
+    // V8 quotes a fragment of the input in some JSON.parse messages.
+    const output = await invoke(tool, '{"note": "left knee pain" oops}');
+
+    expect(output).toEqual(
+      expect.stringContaining(
+        "Invalid input for update_coaching_memory: arguments are not valid JSON",
+      ),
+    );
+    expect(String(output)).not.toContain("knee");
+    expect(sentryMocks.captureException).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        fingerprint: ["coach-tool-input-invalid", "update_coaching_memory"],
+        level: "error",
+        extra: { issues: ["arguments are not valid JSON"] },
+      }),
+    );
+  });
+
+  it("keeps the default tool error for failures after validation", async () => {
+    const fetchImpl = (): Promise<Response> =>
+      Promise.resolve(new Response("boom", { status: 500 }));
+    const tool = agentTool("update_goals", fetchImpl);
+
+    const output = await invoke(
+      tool,
+      JSON.stringify({
+        action: "complete",
+        goal: null,
+        goal_id: "21a5eb90-b47d-49bc-af20-1a19cba0d041",
+      }),
+    );
+
+    expect(output).toEqual(
+      expect.stringContaining(
+        "An error occurred while running the tool. Please try again. Error: Error: Engine request failed for /api/engine/update-goals: HTTP 500",
+      ),
+    );
+    expect(sentryMocks.captureException).not.toHaveBeenCalled();
+  });
+
+  describe("save_recovery_data source provenance", () => {
+    const baseEntry = {
+      body_battery: null,
+      hrv_ms: 48,
+      log_date: "2026-05-30",
+      notes: null,
+      resting_hr_bpm: null,
+      sleep_consistency_pct: null,
+      sleep_duration_hours: 7.5,
+      sleep_score: null,
+      stress_score: null,
+      subjective_energy: null,
+    };
+    const schema = coachToolDefinitions.save_recovery_data.inputSchema;
+
+    it("accepts a null source", () => {
+      expect(
+        schema.parse({ entries: [{ ...baseEntry, source: null }] }),
+      ).toMatchObject({ entries: [{ source: null }] });
+    });
+
+    it.each(["", "   ", "x".repeat(65)])(
+      "rejects an empty or oversized source %j at the Zod boundary",
+      (source) => {
+        expect(() =>
+          schema.parse({ entries: [{ ...baseEntry, source }] }),
+        ).toThrow();
+      },
+    );
+
+    // Each of these passes trim/min/max but is rejected by normalize_recovery_source in
+    // backend/models/athlete.py, so it has to fail before tool execution.
+    it.each([
+      ["symbols only", "!!!"],
+      ["separators only", "---"],
+      ["underscores only", "___"],
+      ["no ASCII letter or digit", "心拍"],
+    ])("rejects a source that normalizes to nothing: %s", (_label, source) => {
+      expect(() =>
+        schema.parse({ entries: [{ ...baseEntry, source }] }),
+      ).toThrow("source must contain at least one Latin letter or digit");
+    });
+
+    it("rejects a source whose slug outgrows the limit once folded", () => {
+      // Each "ﬃ" ligature folds to "ffi", so 22 raw characters become a 66-character slug.
+      const source = "ﬃ".repeat(22);
+      expect(() =>
+        schema.parse({ entries: [{ ...baseEntry, source }] }),
+      ).toThrow("source must normalize to at most 64 characters");
+    });
+
+    it("accepts a dotted capital I, which folds to a plain ASCII letter", () => {
+      expect(() =>
+        schema.parse({ entries: [{ ...baseEntry, source: "İ".repeat(64) }] }),
+      ).not.toThrow();
+    });
   });
 });

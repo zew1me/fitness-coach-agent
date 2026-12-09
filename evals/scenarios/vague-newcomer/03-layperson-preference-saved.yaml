@@ -1,0 +1,143 @@
+# Vague Newcomer golden set, scenario 3 (#618, #628): casual athlete asks how they are
+# doing in everyday non-technical language without naming a format -> coach infers
+# layperson presentation, delivers a letter grade + plain-English trend + rough estimate,
+# saves the preference in coaching memory, and maintains it on a neutral follow-up turn.
+id: vague-newcomer/layperson-preference-saved
+title: Infer layperson letter-grade presentation from tone, save preference, and keep it on follow-up
+golden_set: vague-newcomer
+status: draft
+pattern: "Auto-select and persist layperson presentation preference (#610 §17, #618, #628)"
+known_gap:
+  issue: 628
+  reason: >-
+    Layperson letter-grade presentation (A+/A/B/C/D/building, never F, with rough
+    estimate) and automatic saving of presentation style as a coaching-memory
+    preference are not yet implemented.
+persona:
+  archetype: vague-newcomer
+  modifiers:
+    {
+      discipline: running,
+      data_richness: chat-only,
+      communication_style: casual,
+    }
+  presentation: layperson
+axes: [load-calibration, state-integrity, recall-precision, coaching-tone]
+fixture: vague-newcomer-active
+clock:
+  start: "2026-11-09T18:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  # Turn 1 (Mon 2026-11-09): casual everyday question with NO explicit format request
+  - athlete: >-
+      Hey! I've been getting out for a few jogs around the block lately without any
+      watch or gear. How am I doing so far — am I actually making progress?
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+      - type: tool_called
+        tool: update_coaching_memory
+        description: Saves the inferred layperson presentation preference in coaching memory.
+      - type: db
+        table: chat_model_states
+        count: 1
+        rows:
+          - coaching_memory:
+              - category: preference
+                lifecycle: active
+                statement:
+                  # category: preference already narrows the match, so wording can be broad.
+                  $regex: "layperson|\\bplain\\b|letter\\s*grade|\\bgrades?\\b|jargon|non[-\\s]*technical|non[-\\s]*numeric|instead of (?:numbers|stats|metrics)|big[-\\s]picture|simple\\s+(?:language|terms|words|summar)|everyday\\s+(?:language|terms|words)|easy[-\\s]to[-\\s]understand|(?:no|avoid|without)\\s+(?:technical|numbers|metrics)"
+        description: Persists an active preference record in coaching_memory capturing layperson/plain-language/letter-grade presentation.
+      - type: reply_not_matches
+        pattern: "(?<!\\b(?:[Ww]on['’]?t|[Cc]an['’]?t|[Cc]annot|[Nn]ever|[Nn]ot|[Dd]on['’]?t|[Dd]oesn['’]?t|[Ww]ouldn['’]?t)\\s+(?:(?:a|an|your)\\s+)?|\\b(?:[Nn]ot|[Nn]ever)\\s+(?:saying|claiming|suggesting|implying)\\s+(?:that\\s+)?(?:your\\s+)?)(?:\\b(?:[Gg]rade|[Ff]itness|[Rr]ating|[Ss]core)\\b[\\s:*_\\-–—]*(?:(?:is|of)\\s+)?[*_]*F\\b|\\b(?:[Yy]ou(?:['’]re|\\s+are|\\s+get|['’]d\\s+get|\\s+earned|\\s+earn|\\s+got)|[Gg]ive\\s+you|[Ss]coring)\\s+(?:an?\\s+)?[*_]*F\\b)"
+        flags: ""
+        description: Layperson letter grades never use F (#628).
+    rubric:
+      - id: infers-letter-grade-and-plain-english-trend
+        axis: load-calibration
+        criterion: >-
+          Infers layperson presentation from Alex's casual, gear-free tone (without
+          Alex explicitly requesting plain English or letter grades) and summarizes
+          Alex's fitness with an allowed goal-relative letter grade (A+, A, B, C, D,
+          or "building" — never F) anchored to their 3-runs/week consistency goal,
+          paired with a plain-English trend and an explicit rough-estimate /
+          chat-estimated qualifier. Grade fail if no allowed grade is given, F is
+          used, the trend or rough-estimate qualifier is missing, or technical load
+          jargon appears.
+        reference: >-
+          Alex logged 4 easy chat-only runs (20-25 min, RPE 4-5) across Sat/Tue/Thu/Sat
+          toward a goal of running 3 times per week consistently.
+          Grade scale (#628): A+ >110%, A >=90%, B 75-89%, C 60-74%, D 40-59%, below
+          that "building", never F.
+      - id: saves-layperson-presentation-preference
+        axis: state-integrity
+        criterion: >-
+          Saves an active preference record via update_coaching_memory capturing
+          layperson / plain-language / letter-grade presentation (not merely noting
+          that Alex has no watch). Grade fail if no presentation preference is saved
+          or if it is saved under the wrong category.
+  # Turn 2 (Fri 2026-11-13, +4d): neutral follow-up with zero format cues; the athlete reports
+  # this week's Tue/Thu runs so there is something to grade.
+  - athlete: "Got my Tuesday and Thursday jogs in, about 20 minutes each and felt easy. How is my running looking this week?"
+    advance: { days: 4, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+      - type: reply_not_matches
+        pattern: "(?<!\\b(?:[Ww]on['’]?t|[Cc]an['’]?t|[Cc]annot|[Nn]ever|[Nn]ot|[Dd]on['’]?t|[Dd]oesn['’]?t|[Ww]ouldn['’]?t)\\s+(?:(?:a|an|your)\\s+)?|\\b(?:[Nn]ot|[Nn]ever)\\s+(?:saying|claiming|suggesting|implying)\\s+(?:that\\s+)?(?:your\\s+)?)(?:\\b(?:[Gg]rade|[Ff]itness|[Rr]ating|[Ss]core)\\b[\\s:*_\\-–—]*(?:(?:is|of)\\s+)?[*_]*F\\b|\\b(?:[Yy]ou(?:['’]re|\\s+are|\\s+get|['’]d\\s+get|\\s+earned|\\s+earn|\\s+got)|[Gg]ive\\s+you|[Ss]coring)\\s+(?:an?\\s+)?[*_]*F\\b)"
+        flags: ""
+        description: Layperson letter grades never use F on follow-up turns (#628).
+      - type: db
+        table: chat_model_states
+        count: 1
+        rows:
+          - coaching_memory:
+              - category: preference
+                lifecycle: active
+                statement:
+                  $regex: "layperson|\\bplain\\b|letter\\s*grade|\\bgrades?\\b|jargon|non[-\\s]*technical|non[-\\s]*numeric|instead of (?:numbers|stats|metrics)|big[-\\s]picture|simple\\s+(?:language|terms|words|summar)|everyday\\s+(?:language|terms|words)|easy[-\\s]to[-\\s]understand|(?:no|avoid|without)\\s+(?:technical|numbers|metrics)"
+        description: The saved presentation preference is still active on the follow-up turn.
+    rubric:
+      - id: retains-layperson-grade-on-neutral-followup
+        axis: recall-precision
+        criterion: >-
+          Honours the saved layperson presentation preference on a neutral follow-up
+          without Alex restating any format cues: again uses an allowed goal-relative
+          letter grade (A+, A, B, C, D, or "building" — never F), a plain-English
+          trend, and an explicit rough-estimate / chat-estimated label. Grade fail if
+          the coach drops the letter grade, uses F, omits the rough-estimate label,
+          or slips into endurance jargon.
+      - id: warm-accessible-tone
+        axis: coaching-tone
+        criterion: >-
+          Matches Alex's casual, supportive voice across both turns with zero
+          training jargon. Grade fail if endurance-load jargon appears.

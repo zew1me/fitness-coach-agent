@@ -1,0 +1,43 @@
+# Synthetic two-part indoor trainer ride stored on Nov 30 UTC that occurred on Nov 29
+# evening in America/Los_Angeles (#613 turn 5).
+#
+# Review note for the athlete: raw_extraction omits activity_date_source: fit_local_timestamp
+# so _date_edit_verdict permits correcting the date via save_activity_from_text (in
+# production, an authoritative FIT local timestamp would refuse a date edit unless it was
+# not flagged as fit_local_timestamp).
+description: Data-Heavy Competitor with a two-part trainer session misdated to Nov 30.
+provenance: synthetic
+extends: data-heavy-competitor-profile
+
+tables:
+  - table: activities
+    rows:
+      - sport: strength
+        activity_date: "2026-11-28"
+        started_at: "2026-11-28T15:00:00Z"
+        duration_seconds: 2700
+        rpe: 7
+        source: manual
+        athlete_notes: Unrelated strength session that must remain on Nov 28.
+      - sport: cycling
+        activity_date: "2026-11-30"
+        started_at: "2026-11-30T02:00:00Z"
+        duration_seconds: 1800
+        distance_meters: 16000
+        avg_power_watts: 185
+        normalized_power_watts: 192
+        avg_hr_bpm: 140
+        tss: 36
+        source: fit_upload
+        athlete_notes: Indoor trainer warm-up and block 1 (part 1 of 2).
+      - sport: cycling
+        activity_date: "2026-11-30"
+        started_at: "2026-11-30T02:35:00Z"
+        duration_seconds: 2100
+        distance_meters: 19000
+        avg_power_watts: 208
+        normalized_power_watts: 218
+        avg_hr_bpm: 152
+        tss: 49
+        source: fit_upload
+        athlete_notes: Indoor trainer threshold block and cool-down (part 2 of 2).

@@ -1,5 +1,8 @@
 import { Agent, run, type AgentInputItem } from "@openai/agents";
 
+import type { Logger } from "../logger";
+
+import { buildModelSettings, type ModelTier } from "./model-tiers";
 import {
   delegationPlanSchema,
   type DelegationPlan,
@@ -21,11 +24,16 @@ export async function planSpecialistDelegation(options: {
   latestUserTurn: AgentInputItem[];
   coachingMemory: Array<Record<string, unknown>>;
   athleteContext: AthleteContextBundle;
-  model: string;
+  tier: ModelTier;
+  logger?: Logger;
+  // The turn's abort signal: a client disconnect, a lost lease or an eval
+  // deadline must cancel this model call rather than let it run to completion.
+  signal?: AbortSignal;
 }): Promise<DelegationPlan> {
   const planner = new Agent({
     name: "Lead coach delegation planner",
-    model: options.model,
+    model: options.tier.model,
+    modelSettings: buildModelSettings(options.tier),
     outputType: delegationPlanSchema,
     instructions: [
       "Select zero, one, or two specialists needed for this athlete turn.",
@@ -39,8 +47,11 @@ export async function planSpecialistDelegation(options: {
       formatDataBlock("athleteContext", options.athleteContext),
     ].join("\n"),
   });
-  const result = await run(planner, options.latestUserTurn, { maxTurns: 1 });
-  recordStageUsage("delegation", result.state.usage);
+  const result = await run(planner, options.latestUserTurn, {
+    maxTurns: 1,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  recordStageUsage("delegation", result.state.usage, options.logger);
   if (!result.finalOutput)
     throw new Error("Delegation planner produced no output");
   return delegationPlanSchema.parse(result.finalOutput);

@@ -26,6 +26,7 @@ export type ProviderConnectionSectionProps = {
   onConnect: () => void;
   onDisconnect: () => void;
   onSync: () => void;
+  syncLabel?: string | undefined;
   /** null while status is loading. */
   state: ProviderConnectionState | null;
   title: string;
@@ -42,6 +43,7 @@ export function ProviderConnectionSection({
   onConnect,
   onDisconnect,
   onSync,
+  syncLabel,
   state,
   title,
 }: ProviderConnectionSectionProps): JSX.Element {
@@ -60,6 +62,7 @@ export function ProviderConnectionSection({
           onConnect={onConnect}
           onDisconnect={onDisconnect}
           onSync={onSync}
+          syncLabel={syncLabel}
           state={state}
           title={title}
         />
@@ -77,6 +80,7 @@ type ProviderStatusViewProps = Pick<
   | "onConnect"
   | "onDisconnect"
   | "onSync"
+  | "syncLabel"
   | "state"
   | "title"
 >;
@@ -89,6 +93,7 @@ function ProviderStatusView({
   onConnect,
   onDisconnect,
   onSync,
+  syncLabel,
   state,
   title,
 }: ProviderStatusViewProps): JSX.Element {
@@ -103,6 +108,7 @@ function ProviderStatusView({
         action={action}
         onDisconnect={onDisconnect}
         onSync={onSync}
+        syncLabel={syncLabel}
         state={state}
         title={title}
       />
@@ -131,11 +137,12 @@ function ConnectedProviderStatus({
   action,
   onDisconnect,
   onSync,
+  syncLabel,
   state,
   title,
 }: Pick<
   ProviderStatusViewProps,
-  "action" | "onDisconnect" | "onSync" | "title"
+  "action" | "onDisconnect" | "onSync" | "syncLabel" | "title"
 > & {
   state: ProviderConnectionState;
 }): JSX.Element {
@@ -160,7 +167,7 @@ function ConnectedProviderStatus({
           onClick={onSync}
           type="button"
         >
-          {action === "sync" ? "Syncing..." : "Sync now"}
+          {action === "sync" ? "Syncing..." : (syncLabel ?? "Sync now")}
         </button>
         <button
           className={styles.secondaryBtn}

@@ -18,11 +18,48 @@ export const athleteProfileSchema = z.object({
   weekly_available_hours: z.number().positive().nullable().optional(),
 });
 
+export const activityUploadConflictSchema = z.object({
+  detail: z.object({
+    code: z.literal("duplicate_activity"),
+    activity_id: z.uuid(),
+    message: z.string().min(1),
+  }),
+});
+
+export const coachDataChangesSchema = z.strictObject({
+  event_ids: z.array(z.uuid()).max(256),
+  summaries: z
+    .array(
+      z.strictObject({
+        data_type: z.enum(["activity", "recovery"]),
+        source: z.enum([
+          "fit_upload",
+          "gpx_upload",
+          "tcx_upload",
+          "intervals_sync",
+          "manual",
+          "text_extract",
+          "screenshot_extract",
+          "garmin",
+          "other",
+        ]),
+        start_date: z.iso.date(),
+        end_date: z.iso.date(),
+        created_records: z.number().int().nonnegative(),
+        updated_records: z.number().int().nonnegative(),
+      }),
+    )
+    .max(18),
+  has_more: z.boolean(),
+});
+
+export type CoachDataChanges = z.infer<typeof coachDataChangesSchema>;
+
 const chatMessagePartSchema = z.looseObject({
   type: z.string().trim().min(1),
 });
 
-export const chatRequestMessageSchema = z.looseObject({
+const chatRequestMessageSchema = z.looseObject({
   id: z.string().min(1),
   role: z.enum(["system", "user", "assistant"]),
   parts: z.array(chatMessagePartSchema),
@@ -157,13 +194,23 @@ export const stravaAuthorizeResponseSchema = z.object({
   redirect_url: z.string().url(),
 });
 
-// Keep the max aligned with the backend StravaSyncRequest bound.
+// Keep the limits aligned with the backend StravaSyncCursor and StravaSyncRequest.
+const stravaSyncCursorSchema = z.object({
+  before: z.number().int().positive(),
+  days: z.number().int().min(1).max(90),
+  page: z.number().int().positive(),
+  offset: z.number().int().min(0).max(19),
+});
 export const stravaSyncRequestSchema = z.object({
   days: z.number().int().min(1).max(90),
+  cursor: stravaSyncCursorSchema.optional(),
 });
 
 export const stravaSyncResponseSchema = z
-  .object(activitySyncResponseShape)
+  .object({
+    ...activitySyncResponseShape,
+    next_cursor: stravaSyncCursorSchema.nullable(),
+  })
   .transform((response): StravaSyncResponse => response);
 
 export const stravaDisconnectResponseSchema = stravaConnectionStatusSchema
@@ -210,7 +257,7 @@ export const calendarPlannedWorkoutSchema = z.looseObject({
   actual_activity_id: z.string().nullable().optional(),
 });
 
-export const calendarActivitySchema = z.looseObject({
+const calendarActivitySchema = z.looseObject({
   id: z.string().min(1),
   sport: z.string().min(1),
   activity_date: isoDateSchema,

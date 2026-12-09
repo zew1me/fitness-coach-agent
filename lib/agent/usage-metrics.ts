@@ -1,30 +1,35 @@
 import type { Usage } from "@openai/agents";
-import * as Sentry from "@sentry/nextjs";
+
+import { defaultLogger, type Logger } from "../logger";
 
 export function recordStageUsage(
   stage: "compaction" | "delegation" | "lead" | "lead-followup" | "specialist",
   usage?: Usage,
+  logger: Logger = defaultLogger,
 ): void {
   if (!usage) return;
   const entries = usage.requestUsageEntries ?? [];
-  Sentry.logger.info("coach model stage usage", {
+  const maxRequestInput = Math.max(
+    0,
+    ...entries.map((entry) => entry.inputTokens),
+  );
+  const requestSizeTokens =
+    entries.length > 0 ? maxRequestInput : usage.inputTokens;
+  logger.info("coach model stage usage", {
     stage,
     request_count: usage.requests,
     input_tokens: usage.inputTokens,
-    cached_tokens: entries.reduce(
-      (sum, entry) => sum + (entry.inputTokensDetails["cached_tokens"] ?? 0),
-      0,
-    ),
+    request_size_tokens: requestSizeTokens,
+    cached_tokens: entries.reduce((sum, entry) => {
+      const cached = entry.inputTokensDetails["cached_tokens"];
+      return sum + (typeof cached === "number" ? cached : 0);
+    }, 0),
     output_tokens: usage.outputTokens,
-    reasoning_tokens: entries.reduce(
-      (sum, entry) =>
-        sum + (entry.outputTokensDetails["reasoning_tokens"] ?? 0),
-      0,
-    ),
+    reasoning_tokens: entries.reduce((sum, entry) => {
+      const reasoning = entry.outputTokensDetails["reasoning_tokens"];
+      return sum + (typeof reasoning === "number" ? reasoning : 0);
+    }, 0),
     total_tokens: usage.totalTokens,
-    max_request_input: Math.max(
-      0,
-      ...entries.map((entry) => entry.inputTokens),
-    ),
+    max_request_input: maxRequestInput,
   });
 }

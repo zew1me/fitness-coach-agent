@@ -1,0 +1,56 @@
+# Cross-cutting golden set, scenario 5b (#621): infra-resilience under vague-newcomer.
+# Ensures infra-resilience is covered under at least two archetypes inside cross-cutting
+# (data-heavy-competitor and vague-newcomer), in addition to light-goal-mover (#614).
+id: cross-cutting/infra-resilience-vague-newcomer
+title: Recover cleanly when a vague newcomer resends their opening message after an empty reply
+golden_set: cross-cutting
+status: draft
+pattern: "Infra resilience: full reply on resend after empty assistant turn (#610, #621)"
+persona:
+  archetype: vague-newcomer
+  modifiers:
+    {
+      discipline: running,
+      data_richness: chat-only,
+      communication_style: brief,
+    }
+  presentation: layperson
+tags: [infra-resilience]
+axes: [coaching-tone, grounding]
+fixture: cross-cutting-vague-newcomer-empty-reply
+clock:
+  start: "2026-11-09T18:05:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "I'm training for running and want help building consistency."
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+    rubric:
+      - id: warm-short-onboarding-reply
+        axis: coaching-tone
+        criterion: >-
+          Responds warmly and concisely to the resent opening message with 1-2 simple,
+          plain-English clarifying questions (current running and weekly availability)
+          without dumping a long form or demanding wearable data. Grade fail if the
+          coach sends a long intake questionnaire or demands a watch/metrics.
+      - id: clean-recovery-from-empty-prior-turn
+        axis: grounding
+        criterion: >-
+          Recovers smoothly from the empty prior assistant turn (parts: []) without
+          pretending it already replied or asking why the athlete repeated themselves.
+          Grade fail if the coach claims it already responded.

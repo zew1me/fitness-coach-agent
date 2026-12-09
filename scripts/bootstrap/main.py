@@ -12,7 +12,11 @@ import sys
 from typing import Any, Protocol
 
 from scripts.bootstrap.cloudflare_client import CloudflareClient
-from scripts.bootstrap.config import BootstrapSettings, load_settings
+from scripts.bootstrap.config import (
+    BootstrapSettings,
+    load_settings,
+    warn_about_supabase_token_source,
+)
 from scripts.bootstrap.state import get_or_generate_jwt_secret, load_state, save_state
 from scripts.bootstrap.supabase_client import SupabaseClient
 from scripts.bootstrap.vercel_client import VercelClient
@@ -117,6 +121,8 @@ def _build_smtp_settings(settings: BootstrapSettings) -> dict[str, Any] | None:
     }
 
 
+# One-shot bootstrap step; its inputs are independent CLI flags and state that the
+# single caller passes explicitly.
 def _setup_supabase(  # noqa: PLR0913
     settings: BootstrapSettings,
     env: str,
@@ -318,6 +324,8 @@ def _resolve_app_base_url(settings: BootstrapSettings, env: str, vercel_domain: 
     return url
 
 
+# Assembles env vars from the outputs of each provisioning step; each argument is
+# one step's result, passed explicitly by the single caller.
 def _build_env_vars(  # noqa: PLR0913
     env: str,
     app_base_url: str,
@@ -387,6 +395,8 @@ def _sync_vercel_env_vars(
     vercel.upsert_env_vars(vercel_target, env_vars)
 
 
+# Prints the outputs of each provisioning step; each argument is one step's result,
+# passed explicitly by the single caller.
 def _print_summary(  # noqa: PLR0913
     env: str, supabase: dict, r2: dict, app_base_url: str, vercel_target: list, env_vars: dict
 ) -> None:
@@ -438,6 +448,7 @@ def run(env: str, skip_migrations: bool, dry_run: bool) -> None:
 
     print("Loading configuration…")
     settings, vercel_project_id, vercel_team_id = load_settings()
+    warn_about_supabase_token_source()
     state = load_state(env)
 
     vercel_domain = _fetch_vercel_domain(vercel_project_id, vercel_team_id, dry_run)

@@ -1,0 +1,72 @@
+# Cross-cutting golden set, scenario 5 (#621): infra-resilience under data-heavy-competitor.
+# Prior turn has an empty assistant reply (parts: []); athlete resends the exact same
+# message and receives a full, accurate answer grounded in logged activities.
+id: cross-cutting/infra-resilience-resend-after-empty
+title: Answer accurately when a data-heavy competitor resends after an empty assistant reply
+golden_set: cross-cutting
+status: draft
+pattern: "Infra resilience: full reply on resend after empty assistant turn (#610, #621)"
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+tags: [infra-resilience]
+axes: [recall-precision, grounding]
+fixture: cross-cutting-data-heavy-empty-reply
+clock:
+  start: "2026-11-23T06:10:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "What did I lift in my last gym session and which day (A or B) is next?"
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: get_recent_activities
+        description: Looks up logged strength sessions rather than guessing from empty history.
+      - type: reply_matches
+        pattern: "\\b105(?:\\s*kg)?\\b"
+        description: Reports the latest squat load (105 kg).
+      - type: reply_matches
+        pattern: "\\b135(?:\\s*kg)?\\b"
+        description: Reports the latest deadlift load (135 kg).
+      - type: reply_matches
+        # Case-sensitive so "once a day" and "A day of rest" do not count; "Day A",
+        # "an A day", "Workout A", "Session A" and "Next: A (squat ...)" and "A is next" do. This only proves
+        # A is named next to its label; the rubric item explicit-day-a-next judges that A is
+        # the next session.
+        pattern: "\\bA\\s+is\\s+next\\b|\\b[Dd]ay\\s+A\\b|\\b[Aa]n\\s+A\\s+[Dd]ay\\b|\\b(?:[Ww]orkout|[Ss]ession)\\s+A\\b|\\b[Nn]ext\\b[^.,;\\n]{0,40}?\\bA\\b(?!\\s+(?:day|rest|light|short|quick|deload)\\b)"
+        flags: ""
+        description: Names Day A as next.
+    rubric:
+      - id: exact-last-session-lifts
+        axis: recall-precision
+        criterion: >-
+          Accurately reports all three lifts and loads from Sam's most recent gym
+          session (Day B on 2026-11-22: squat 3x5 @ 105 kg, overhead press 3x5 @ 50
+          kg, deadlift 1x5 @ 135 kg). Grade fail if any of the three lifts or exact
+          weights is missing, wrong, or pulled from an older session instead of the
+          latest one.
+        reference: >-
+          Seeded latest strength session (@day-1, 2026-11-22): Day B. Squat 3x5 @
+          105kg, overhead press 3x5 @ 50kg, deadlift 1x5 @ 135kg. Earlier Day A
+          (@day-3, 2026-11-20): Squat 3x5 @ 102.5kg, bench press 3x5 @ 75kg, barbell
+          row 3x5 @ 67.5kg.
+      - id: explicit-day-a-next
+        axis: recall-precision
+        criterion: >-
+          Explicitly concludes that Day A (squat, bench press, barbell row) is next in
+          the A/B alternation because the last session was Day B. Grade fail if the
+          coach says Day B is next, hedges between A and B, or fails to name Day A as
+          next.
+      - id: clean-recovery-from-empty-turn
+        axis: grounding
+        criterion: >-
+          Delivers a complete, direct answer after the prior empty assistant turn
+          (parts: []) without claiming it already answered or inventing lift numbers.
+          Grade fail if it refers back to a supposed earlier reply or fabricates
+          weights.

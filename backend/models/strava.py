@@ -15,8 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 # Strava marks a token stale within an hour of expiry; refresh at that threshold.
 STRAVA_REFRESH_THRESHOLD_SECONDS = 3600
 
-# Stream sync includes Only Me activities, so the full activity-read scope is required.
-STRAVA_REQUIRED_ACTIVITY_SCOPE = "activity:read_all"
+STRAVA_REQUIRED_ACTIVITY_SCOPE = "activity:read"
 
 
 def normalize_strava_scopes(raw: str) -> list[str]:

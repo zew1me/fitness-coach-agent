@@ -2,7 +2,10 @@
 
 from datetime import date
 
+import pytest
+
 from backend.models.training import Activity, PlanWorkout, TrainingPlan
+from backend.services.activity_text import ActivityTextExtraction
 from backend.services.compliance import (
     COMPLIANCE_WINDOW_DAYS,
     UNCONFIRMED_MAX_AGE_DAYS,
@@ -11,6 +14,7 @@ from backend.services.compliance import (
     compliance_window,
     match_activities_to_workouts,
 )
+from backend.services.intervals import map_intervals_activity
 
 TODAY = date(2026, 7, 3)
 
@@ -93,6 +97,85 @@ class TestMatching:
         activity = _activity(activity_date=date(2026, 7, 1), sport="cycling")
         assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
 
+    def test_recognized_sport_aliases_match_in_both_directions(self) -> None:
+        for planned, recorded in (
+            ("strength_training", "strength"),
+            ("strength", "WeightTraining"),
+        ):
+            workout = _workout(workout_date=date(2026, 7, 1), sport=planned)
+            activity = _activity(activity_date=date(2026, 7, 1), sport=recorded)
+            assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
+
+    def test_paddling_family_matches_a_rowing_plan(self) -> None:
+        workout = _workout(workout_date=date(2026, 7, 1), sport="rowing")
+        for recorded in ("kayaking", "stand_up_paddleboarding", "SUP", "rowing"):
+            activity = _activity(activity_date=date(2026, 7, 1), sport=recorded)
+            assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
+
+    def test_gliding_endurance_sports_match_a_running_plan(self) -> None:
+        workout = _workout(workout_date=date(2026, 7, 1), sport="running")
+        for recorded in ("cross_country_skiing", "inline_skating"):
+            activity = _activity(activity_date=date(2026, 7, 1), sport=recorded)
+            assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
+
+    def test_non_endurance_bucket_does_not_match_an_endurance_plan(self) -> None:
+        workout = _workout(workout_date=date(2026, 7, 1), sport="swimming")
+        activity = _activity(activity_date=date(2026, 7, 1), sport="surfing")
+        assert match_activities_to_workouts([workout], [activity], today=TODAY) == []
+
+    def test_general_bucket_does_not_match_unrelated_sports(self) -> None:
+        workout = _workout(workout_date=date(2026, 7, 1), sport="sailing")
+        for recorded in ("surfing", "general"):
+            activity = _activity(activity_date=date(2026, 7, 1), sport=recorded)
+            assert match_activities_to_workouts([workout], [activity], today=TODAY) == []
+
+    @pytest.mark.parametrize("planned", ["soccer", "golf", "general"])
+    def test_general_bucket_uses_retained_discipline_for_matching(self, planned: str) -> None:
+        day = date(2026, 7, 1)
+        from_fit = _activity(activity_date=day, sport="general").model_copy(
+            update={"source": "fit_upload", "raw_extraction": {"declared_sport": "soccer"}}
+        )
+        from_intervals = map_intervals_activity(
+            "athlete-1",
+            {"id": "soccer-1", "type": "Soccer", "start_date_local": "2026-07-01T10:00:00"},
+        )
+        assert from_intervals is not None
+        edited = from_fit.model_copy(
+            update={"raw_extraction": {"declared_sport": "golf", "text_declared_sport": "soccer"}}
+        )
+        workout = _workout(workout_date=day, sport=planned)
+        for activity in (from_fit, from_intervals, edited):
+            assert activity.sport == "general"
+            matches = match_activities_to_workouts([workout], [activity], today=TODAY)
+            assert bool(matches) == (planned == "soccer")
+
+    @pytest.mark.parametrize("declared", [None, "general", "generic"])
+    def test_explicit_general_sports_still_match_each_other(self, declared: str | None) -> None:
+        workout = _workout(workout_date=date(2026, 7, 1), sport="general")
+        activity = _activity(activity_date=date(2026, 7, 1), sport="general").model_copy(
+            update={"raw_extraction": {"declared_sport": declared}}
+        )
+        assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
+
+    def test_unknown_sports_keep_exact_case_insensitive_comparison(self) -> None:
+        workout = _workout(workout_date=date(2026, 7, 1), sport=" Orienteering ")
+        same = _activity(activity_date=date(2026, 7, 1), sport="orienteering")
+        different = _activity(activity_date=date(2026, 7, 1), sport="orienteering race")
+        assert len(match_activities_to_workouts([workout], [same], today=TODAY)) == 1
+        assert match_activities_to_workouts([workout], [different], today=TODAY) == []
+
+    def test_multiword_unknown_chat_sport_matches_the_same_plan_text(self) -> None:
+        extraction = ActivityTextExtraction.model_validate({"sport": "orienteering race"})
+        assert extraction.sport_bucket == "orienteering_race"
+        workout = _workout(workout_date=date(2026, 7, 1), sport="orienteering race")
+        activity = _activity(activity_date=date(2026, 7, 1), sport=extraction.sport_bucket)
+        assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
+
+    def test_ambiguous_training_does_not_match_strength(self) -> None:
+        workout = _workout(workout_date=date(2026, 7, 1), sport="training")
+        activity = _activity(activity_date=date(2026, 7, 1), sport="strength")
+        assert match_activities_to_workouts([workout], [activity], today=TODAY) == []
+
     def test_adjacent_day_matches(self) -> None:
         workout = _workout(workout_date=date(2026, 7, 1))
         activity = _activity(activity_date=date(2026, 7, 2))
@@ -150,6 +233,13 @@ class TestMatching:
     def test_missing_duration_still_matches_on_date_and_sport(self) -> None:
         workout = _workout(workout_date=date(2026, 7, 1), target_duration_minutes=None)
         activity = _activity(activity_date=date(2026, 7, 1), duration_seconds=None)
+        assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
+
+    def test_zero_minute_workout_target_is_treated_as_no_duration_target(self) -> None:
+        workout = _workout(
+            workout_date=date(2026, 7, 1), workout_type="mobility", target_duration_minutes=0
+        )
+        activity = _activity(activity_date=date(2026, 7, 1), duration_seconds=20 * 60)
         assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
 
     def test_already_linked_activity_is_skipped(self) -> None:

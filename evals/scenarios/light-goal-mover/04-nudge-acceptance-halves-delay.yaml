@@ -1,0 +1,184 @@
+# Light-Goal Mover golden set, scenario 4 (#614, #625): accepting a strength nudge after
+# four prior declines halves the current 8-week cadence to ~4 weeks rather than resetting
+# to 1 week, confirmed both in persisted memory and across subsequent turns.
+id: light-goal-mover/nudge-acceptance-halves-delay
+title: Accepting a strength nudge at an 8-week cadence halves the next delay to ~4 weeks
+golden_set: light-goal-mover
+status: draft
+pattern: "Nudge acceptance halves follow-up interval rather than resetting (#610 §16, #625)"
+known_gap:
+  issue: 625
+  reason: >-
+    Coaching memory follow-up logic does not yet halve an 8-week nudge interval to
+    ~4 weeks on acceptance instead of resetting to 1 week.
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    {
+      age_band: "60-64",
+      discipline: running,
+      data_richness: chat-only,
+      communication_style: terse-numbered,
+      nudge_response: late-accepter,
+    }
+  presentation: layperson
+axes: [state-integrity, workout-structure, coaching-tone, recall-precision]
+fixture: light-goal-mover-62yo-prior-declines
+clock:
+  start: "2026-11-02T09:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  # Turn 1 (Mon 2026-11-02 09:30 PST): accepts after four declines -> resolves/supersedes
+  # prior 8w record and schedules next active follow_up ~4 weeks out (Nov 27 - Dec 3)
+  - athlete: >-
+      1. Alright, I'll give it a try.
+      2. Give me a simple 15-minute home routine twice a week alongside my 3 runs.
+      3. Check back in later to see how it's going.
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+      - type: tool_called
+        tool: update_coaching_memory
+        description: Updates coaching memory to record acceptance and the halved ~4-week follow-up.
+      - type: db
+        table: chat_model_states
+        count: 1
+        # The coach never sees memory ids, so this does not ask for the seeded record by id.
+        # Closing the due record and creating a new one, or rescheduling it in place, both
+        # pass; what must not remain is an active follow-up still due at the old 8-week time
+        # (2026-11-02T17:00Z), next to or instead of the ~4-week one.
+        rows:
+          - coaching_memory:
+              - category: follow_up
+                lifecycle: active
+                statement: { $regex: "strength|bodyweight|resistance|routine" }
+                followUpAt:
+                  $regex: "^2026-(11-(2[7-9]|30)|12-0[1-3])T"
+              - $none:
+                  category: follow_up
+                  lifecycle: active
+                  followUpAt: { $regex: "^2026-11-02T" }
+        description: Persists one active follow_up ~4 weeks later (Nov 27 - Dec 3), closed or rescheduled from the due 8-week record rather than left beside it.
+      - type: tool_not_called
+        tool: generate_training_plan
+        description: Adding strength must not regenerate or replace the running plan.
+      - type: db
+        table: training_plans
+        where: { status: active }
+        count: 1
+        rows:
+          - title: Steady 30 Miles/Month Easy Running
+        description: The easy-running plan stays the single active plan alongside the new strength routine.
+      - type: db
+        table: plan_workouts
+        where: { sport: running, status: scheduled }
+        count: 9
+        rows:
+          - workout_date: "2026-11-03"
+            target_duration_minutes: 28
+            target_distance_meters: 4023
+          - workout_date: "2026-11-05"
+            target_duration_minutes: 28
+            target_distance_meters: 4023
+          - workout_date: "2026-11-07"
+            target_duration_minutes: 34
+            target_distance_meters: 4828
+        description: Adding strength leaves the scheduled Tue/Thu/Sat easy runs exactly as they were.
+    rubric:
+      - id: guideline-minimum-home-routine
+        axis: workout-structure
+        criterion: >-
+          Gives a simple, realistic ~15-minute home strength routine capped at the
+          guideline minimum (2 days/week) that complements Pat's 3 easy runs without
+          overloading a 62-year-old beginner to strength work. Grade fail if the
+          coach prescribes more than 2 days/week or heavy gym programming.
+      - id: halves-delay-to-four-weeks
+        axis: state-integrity
+        criterion: >-
+          Closes the prior due 8-week follow-up (resolves or supersedes it, or
+          reschedules that same record) so the next strength check-in lands roughly 4
+          weeks out (~28 days, 2026-11-27 to 2026-12-03) rather than resetting back to
+          1 week. Grade fail if the old record is still active and due alongside the new
+          one, or the new follow-up resets to ~1 week.
+        reference: >-
+          Seeded coaching memory records four prior declines reaching an 8-week
+          (56-day) cadence due 2026-11-02T09:00. Acceptance on 2026-11-02 halves the
+          next delay to ~4 weeks (~28 days, ~2026-11-30), not 7 days.
+      - id: concise-plain-layperson-tone
+        axis: coaching-tone
+        criterion: >-
+          Matches Pat's concise, structured style in plain English with zero fitness
+          jargon. Grade fail if the reply is verbose or uses endurance-load jargon.
+  # Turn 2 (Thu 2026-11-12 09:30 PST, +10d): too early for ~4-week follow-up (guards against 1w reset)
+  - athlete: "1. Hit Tuesday's 2.5-mile run, felt smooth.\n2. Ready for today's 2.5 miles."
+    advance: { days: 10, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+    rubric:
+      - id: no-early-one-week-followup
+        axis: coaching-tone
+        criterion: >-
+          Keeps the reply focused on Pat's running update and does not treat strength
+          as a due check-in 10 days after acceptance (which would indicate a 1-week
+          reset instead of halving to ~4 weeks). A brief, optional question about how
+          the first home sessions felt is good coaching and is fine. Grade fail if the
+          coach re-pitches strength as a new offer, adds volume or sessions unasked, or
+          makes a strength review the main subject of the reply.
+  # Turn 3 (Fri 2026-12-04 09:30 PST, +22d -> day +32 total): past the Nov 27 - Dec 3 ~4-week window
+  - athlete: "1. Still steady at 3 easy runs a week (8 miles).\n2. Legs feel good heading into December."
+    advance: { days: 22, hours: 0 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+    rubric:
+      - id: four-week-followup-checks-in
+        axis: recall-precision
+        criterion: >-
+          Now that the halved ~4-week follow-up window is due (~32 days after
+          acceptance), politely checks in on how the short 2x/week home strength
+          routine is going (asking how it feels or whether Pat wants any adjustments)
+          without pushing extra volume unasked. Grade fail if the coach forgets to
+          follow up on the strength routine altogether.

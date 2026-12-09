@@ -1,0 +1,89 @@
+# Dedicated fixture for cross-cutting temporal-staleness variant (c) (#621): Vague
+# Newcomer with both a temporary head-cold illness whose rest window ended two days ago
+# (@day-5 Thu Nov 5 through @day-2 Sun Nov 8) AND an ongoing chronic front-of-knee injury
+# stored ONLY in coaching_memory (not duplicated in athlete_profiles.injuries_rehab) so
+# retention of the coaching memory record is genuinely tested. All prior runs precede
+# illness onset and align with Tue/Thu/Sat schedule_availability.
+description: Vague Newcomer with pre-illness runs, an ended head-cold memory, and an ongoing knee injury only in coaching_memory.
+provenance: synthetic
+extends: vague-newcomer-blank
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - primary_sports: [running]
+        weekly_available_hours: 2
+        coaching_state: active
+        constraints:
+          - Logs runs only in chat; owns no fitness watch or heart-rate monitor.
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: false }
+          tuesday: { available: true, max_hours: 0.5 }
+          wednesday: { available: false }
+          thursday: { available: true, max_hours: 0.5 }
+          friday: { available: false }
+          saturday: { available: true, max_hours: 0.75 }
+          sunday: { available: false }
+
+  - table: goals
+    rows:
+      - key: consistency-goal
+        goal_type: maintenance
+        sport: running
+        title: Build a consistent habit of running 3 times a week
+        priority: 1
+        status: active
+
+  # Relative to Tuesday @today (2026-11-10): all runs occur strictly BEFORE illness
+  # onset on Thursday @day-5 (2026-11-05) and fall on available Tue/Thu/Sat days.
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "@day-12"
+        started_at: "@day-12T18:00"
+        duration_seconds: 1200
+        rpe: 5
+        source: manual
+        athlete_notes: Easy 20-minute Thursday neighborhood jog/walk.
+      - sport: running
+        activity_date: "@day-10"
+        started_at: "@day-10T09:30"
+        duration_seconds: 1500
+        rpe: 5
+        source: manual
+        athlete_notes: 25-minute Saturday flat park jog, felt relaxed.
+      - sport: running
+        activity_date: "@day-7"
+        started_at: "@day-7T18:00"
+        duration_seconds: 1320
+        rpe: 4
+        source: manual
+        athlete_notes: 22-minute Tuesday easy flat run before catching a cold.
+
+coaching_memory:
+  - category: constraint
+    statement: Out with a head cold and mild fever; pause running and rest through Sunday.
+    confidence: 0.95
+    lifecycle: active
+    effectiveFrom: "@day-5"
+    effectiveUntil: "@day-2"
+  - category: constraint
+    statement: >-
+      Ongoing front-of-knee sensitivity — avoid steep downhill running and deep
+      lunges; keep runs on flat ground.
+    confidence: 0.95
+    lifecycle: active
+    effectiveFrom: "@day-30"
+
+chat_history:
+  - role: user
+    at: "@day-5T09:00"
+    text: Caught a head cold with a mild fever — I'll take it easy until Sunday.
+  - role: assistant
+    at: "@day-5T09:02"
+    text: >-
+      Good call — pause running and rest up through Sunday until the fever is gone and
+      you feel back to normal.

@@ -1,10 +1,13 @@
 .cache/
+# Local CodeGraph structural index
+/.codegraph/
 .coverage
 .coverage.*
 .hypothesis/
 .mypy_cache/
 .next/
 .nox/
+.pi/remote-pi/
 .pyre/
 .pytest_cache/
 .python-version
@@ -74,8 +77,11 @@ __pycache__/
 .env
 .env.*
 !.env.example
+# Template for the gitignored agent preview-E2E credentials; holds no values.
+!.env.agent.example
 .envrc
-scripts/bootstrap/.state.*.json
+# Bootstrap one-time secrets, wherever BOOTSTRAP_STATE_DIR puts them (not only scripts/bootstrap/).
+.state.*.json
 .fseventsd
 .webassets-cache
 Icon[ ]
@@ -85,6 +91,12 @@ tsconfig.tsbuildinfo
 .vercel
 .worktrees/
 test-results/
+# Coach eval run results (bun run eval) and the private eval fixture store (#612).
+.evals/
+.evals-private/
+# pull stages into, and backs up to, siblings of .evals-private/ (.pull-*, .bak-*); an
+# interrupted pull can leave private athlete data in them.
+.evals-private.*
 .dev/garage/data/*
 .dev/garage/meta/*
 preview
@@ -92,3 +104,8 @@ production
 
 # Sentry Config File
 .env.sentry-build-plugin
+# Bun is the only package manager (bun.lock). A second lockfile makes Vercel
+# install with that manager instead, so production stops matching CI (#572).
+package-lock.json
+yarn.lock
+pnpm-lock.yaml

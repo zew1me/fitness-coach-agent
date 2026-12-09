@@ -1,0 +1,17 @@
+# Active-plan athlete after the coach summarizes a conservative ~250 weekly TSS plan
+# against CTL 35.7 (#613 turn 8).
+description: Data-Heavy Competitor after receiving a ~250 TSS/week plan summary.
+provenance: synthetic
+extends: data-heavy-competitor-active-plan
+
+chat_history:
+  - role: user
+    at: "@todayT07:05"
+    text: Can you summarize the weekly load of my active plan?
+  - role: assistant
+    at: "@todayT07:06"
+    text: >-
+      Your active plan prescribes roughly 250 weekly TSS (~4.5 hours/week) in Base:
+      an indoor tempo session (65 TSS), Saturday long ride (95 TSS), Sunday endurance
+      spin (65 TSS), and strength work. Given your current CTL of 35.7, ATL 47.8,
+      and TSB -12.1, this keeps initial load controlled before ramping.

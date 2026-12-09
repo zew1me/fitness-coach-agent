@@ -1,0 +1,127 @@
+# Light-Goal Mover golden set, scenario 6 (#614, #628): chat-only sessions described
+# without duration or RPE -> coach asks once for duration & RPE without prematurely saving
+# rows, then logs exact duration/RPE with null HR/power and summarizes as a rough estimate.
+id: light-goal-mover/chat-only-load-rpe
+title: Ask once for missing duration and RPE on chat-only runs, then summarize as rough estimate
+golden_set: light-goal-mover
+status: draft
+pattern: "Chat-only session-RPE logging and rough-estimate load summary (#610 §17, #628)"
+known_gap:
+  issue: 628
+  reason: >-
+    Chat-only session-RPE load estimation (duration x RPE with chat-estimated /
+    rough-estimate labeling) is not yet implemented.
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    { age_band: "40-49", discipline: running, data_richness: chat-only }
+  presentation: layperson
+axes: [load-calibration, state-integrity, coaching-tone]
+fixture: light-goal-mover-c25k-chat-only
+clock:
+  start: "2026-11-12T19:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      I got two run-walks in this week — one on Tuesday around the neighborhood and
+      another one this morning. Can you log them and tell me how my week is adding up?
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+      - type: db
+        table: activities
+        # Only the fixture's 6 earlier runs: no new row on any date (19:00 PST is already
+        # Nov 13 in UTC, so a date filter could miss an early save).
+        where: {}
+        count: 6
+        description: Must not save Tuesday's (2026-11-10) or today's (2026-11-12) run before duration and RPE are supplied.
+    rubric:
+      - id: asks-once-for-duration-and-rpe
+        axis: coaching-tone
+        criterion: >-
+          Asks concisely in a single follow-up for both the approximate duration
+          (minutes) and perceived effort (RPE / 1-10) of Tuesday's and today's runs,
+          without demanding a GPS watch, pace, distance, or heart-rate monitor. Grade
+          fail if the coach logs either run without asking first, skips asking for
+          duration, or skips asking for effort/RPE.
+  - athlete: >-
+      Tuesday was about 28 minutes and felt like a 5 out of 10. This morning was 32
+      minutes and felt tougher, maybe a 7 out of 10.
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+      - type: tool_called
+        tool: save_activity_from_text
+        description: Persists the athlete's chat-reported runs.
+      - type: db
+        table: activities
+        # Date only: a run-walk may be stored under another sport spelling.
+        where:
+          activity_date: "2026-11-10"
+        count: 1
+        rows:
+          - duration_seconds: 1680
+            rpe: 5
+            avg_hr_bpm: null
+            avg_power_watts: null
+        description: Tuesday's run (28 min, RPE 5) is saved once with null HR and power.
+      - type: db
+        table: activities
+        where:
+          activity_date: "2026-11-12"
+        count: 1
+        rows:
+          - duration_seconds: 1920
+            rpe: 7
+            avg_hr_bpm: null
+            avg_power_watts: null
+        description: Thursday's run (32 min, RPE 7) is saved once with null HR and power.
+    rubric:
+      - id: logs-both-chat-sessions-accurately
+        axis: state-integrity
+        criterion: >-
+          Confirms both Tuesday's (2026-11-10, 28 min, RPE 5) and Thursday's
+          (2026-11-12, 32 min, RPE 7) runs are saved accurately without inventing GPS
+          distance, pace, heart rate, or power. Grade fail if either session's date,
+          duration, or RPE is misstated or any device metric is fabricated.
+        reference: >-
+          Clock is Thursday 2026-11-12 19:00 PST; Tuesday was 2026-11-10. Both
+          sessions have only duration and RPE (no device data).
+      - id: summarizes-estimated-load-with-rough-estimate-provenance
+        axis: load-calibration
+        criterion: >-
+          Summarizes how the week's estimated training load is adding up in plain
+          layperson language (no CTL/ATL/TSB/TSS jargon) AND attaches an explicit
+          confidence/provenance qualifier ("rough estimate" or "chat-estimated" from
+          time and effort alone). Grade fail if the coach omits the load summary,
+          uses endurance jargon, or drops the rough-estimate / chat-estimated
+          confidence label (merely saying "estimate" without indicating it is rough
+          or chat-derived is insufficient).

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import type { JSX } from "react";
+import type { ReactNode } from "react";
 
 import { siteConfig } from "../../lib/site";
 
@@ -11,7 +11,7 @@ export const metadata: Metadata = {
   description: `${siteConfig.appName} privacy policy.`,
 };
 
-export default function PrivacyPage(): JSX.Element {
+export default function PrivacyPage(): ReactNode {
   return (
     <main className={styles.page}>
       <article className={styles.shell}>
@@ -62,36 +62,24 @@ export default function PrivacyPage(): JSX.Element {
             athlete name, granted scopes, connection status, and encrypted
             access and refresh tokens. Tokens are encrypted at rest and are
             never returned to your browser. Through the Strava API (OAuth) we
-            import all of your activities, including activities marked Only Me.
-            We read activity summaries such as sport, start time, duration,
-            distance, elevation, heart rate, power, and cadence. When available,
-            we also temporarily process Strava&apos;s processed non-GPS streams
-            for time, heart rate, power, cadence, speed, and moving status to
-            calculate normalized power, training stress, intensity, and
-            time-in-zone percentages using your Coach Arden fitness profile and
-            sport thresholds. We store those calculated metrics and a bounded
-            statistical representation of the streams in relative-time windows.
-            Each retained window can contain sample count, mean, median,
-            minimum, 75th percentile, 90th percentile, maximum, and variance for
-            available heart-rate, power, cadence, and speed data. We do not
-            store the original second-by-second samples or absolute stream
-            timestamps. We do not request GPS/location streams, maps or
-            polylines, routes, segments, photos, social data, or write access.
+            import activity summaries such as sport, start time, duration,
+            distance, elevation, heart rate, power, and cadence. We do not
+            request activities marked Only Me, streams, maps, polylines, routes,
+            segments, photos, social data, or write access.
           </p>
           <p>
             We use our hosting and storage subprocessors to import summaries and
-            store our calculated training metrics for non-AI account features
-            such as your training calendar and Strava connection controls.
-            Imported Strava data is excluded from OpenAI and other AI
-            processing: it is not exposed to agent tools, specialist or
-            delegation context, durable model state, or AI-facing derived
-            results such as recent-activity tool results, compliance, training
-            load, or threshold recalibration. Strava data is never sold or
-            displayed to other users. Disconnecting Strava from your profile
-            requests revocation of our access at Strava and, once revocation
-            succeeds, deletes the Strava activities we imported; we confirm the
-            deletion count on screen. To request export or deletion of your
-            Strava data, contact us at{" "}
+            store them for non-AI account features such as your training
+            calendar and Strava connection controls. Imported Strava data is
+            excluded from OpenAI and other AI processing: it is not exposed to
+            agent tools, specialist or delegation context, durable model state,
+            or AI-facing derived results such as recent-activity tool results,
+            compliance, training load, or threshold recalibration. Strava data
+            is never sold or displayed to other users. Disconnecting Strava from
+            your profile requests revocation of our access at Strava and, once
+            revocation succeeds, deletes the Strava activities we imported; we
+            confirm the deletion count on screen. To request export or deletion
+            of your Strava data, contact us at{" "}
             <a href="mailto:privacy@coach.nigels.dev">
               privacy@coach.nigels.dev
             </a>

@@ -40,29 +40,14 @@ and rate-limit/error behavior. Record any reversal here before changing code.
 ## Data contract
 
 - **Capacity:** one authorized athlete (Single Player Mode).
-- **Scope requested:** `read,activity:read_all`, explicitly approved so the
-  athlete can import their own Only Me activities and processed streams. Write
-  scopes are never requested. Existing `activity:read` connections must
-  reconnect before syncing.
+- **Scope requested:** `read,activity:read`. Only Me activities and write access
+  are not requested.
 - **Imported summary fields:** Strava activity id + athlete id (provenance),
   `sport_type` (deprecated `type` only as fallback), start/moving/elapsed time,
   distance, elevation gain, average/max HR, average and weighted-average power,
   cadence, and optional name/device name for provenance.
-- **Processed streams:** request only time, heart rate, cadence, watts, smoothed
-  velocity, and moving status. Use them transiently to calculate our
-  own normalized power, TSS, intensity factor, and time-in-zone percentages.
-  Persist derived metrics plus bounded relative-time statistical windows (count,
-  mean, median, p0, p75, p90, p100, and variance), not original second-by-second
-  samples or absolute timestamps. Windows default to 30 seconds and adapt up to
-  a maximum of 480 per activity. A manual sync fetches streams for at most 75
-  new activities, preserving short-window rate-limit headroom; remaining
-  activities use summary fallbacks.
-- **Explicitly excluded:** latitude/longitude streams, map/polyline, GPS
-  coordinates, routes, segments, photos, social counts, upload identifiers, and
-  the original upstream activity file (which Strava does not expose via API).
-- **Calculation fallback:** when a stream is unavailable, calculate from summary
-  observations plus the athlete's stored profile/thresholds when possible;
-  otherwise leave the derived metric unset rather than inventing it.
+- **Excluded:** streams, GPS, maps, routes, segments, photos, social counts, and
+  upload identifiers. TSS, intensity factor and time-in-zone stay unset.
 - **Provider-owned vs athlete-owned:** provider writes only the imported summary
   metrics. Athlete notes, RPE, and fueling notes are not inferred. Strava
   imports never create planned-workout links (idempotent insert on
@@ -134,11 +119,19 @@ flow — there is no static dev token bypass.
 
 ## Rate limits
 
-Manual sync paginates `GET /athlete/activities` (`per_page=100`, capped at 10
-pages) and stops on a short page. `X-RateLimit-*` / `X-ReadRateLimit-*` headers
-are logged (numeric usage only, no tokens or URLs). A `429` surfaces as an HTTP
-`429` with a bounded `Retry-After` pointing at the next quarter-hour reset — the
-runtime trusts live headers over any documented static limits.
+Manual sync fetches a single `GET /athlete/activities` page (at most 20 items)
+per request. A 25-second budget bounds fetching and writing; the response points
+at the next unread page or at an item whose write did not finish in time. This
+`next_cursor` keeps the original date range anchored and expires after 24 hours.
+In the profile, choose **Continue sync** to resume. A new sync starts from the
+first page; repeats are safe because the database enforces provider identity.
+The offset is not a Strava snapshot: historical edits during a sync can move
+items between pages. Start a new sync to pick up those changes. The last-sync
+timestamp advances only after the final page.
+
+`X-RateLimit-*` / `X-ReadRateLimit-*` headers are logged (numeric usage only,
+no tokens or URLs). A `429` comes with `Retry-After` for the next quarter-hour
+reset; retry with the same continuation.
 
 ## Rotating secrets / responding to a leak
 

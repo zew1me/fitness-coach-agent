@@ -21,18 +21,118 @@ bun run db:reset    # wipe + replay all migrations locally
 bun dev          # Next.js dev server
 bun run build    # Production build
 bun run lint     # ESLint (zero warnings)
+bun run lint:css  # Stylelint on CSS
+bun run lint:actions  # actionlint (pinned zew1me fork) on GitHub workflows
 bun run typecheck  # tsc + Next.js typegen
 bun run test     # Vitest unit tests (tests/web/)
-bun run check    # lint + typecheck + test
+bun run check    # lint + lint:css + lint:actions + typecheck + test + ast-grep:check + react-doctor
+bun run cpd      # jscpd copy-paste detection over app/ components/ lib/ api/ backend/
+bun run knip     # unused files, exports and dependencies
+bun run react-doctor  # React Doctor: React correctness, a11y and security diagnostics
+bun run eval     # golden coach scenarios against local Supabase + real models (docs/evals.md)
+bun run eval:private -- pull   # fetch private eval fixtures into .evals-private/ (docs/evals.md)
 
-# Python backend
-uv run pytest tests/python/          # all Python tests
-uv run pytest tests/python/test_api.py  # single test file
+# Python backend and uv workspace tools
+uv run pytest                         # all Python and workspace-tool tests
+uv run pytest tests/python/test_api.py  # single application test file
+uv run pytest tools/garmin-sidecar/tests/  # Garmin workspace tool
+uv run pytest tools/self-data-backup/tests/  # backup workspace tool
+uv run pytest tools/reachability-check/tests/  # reachability workspace tool
+uv run pytest tools/coach-cli/tests/  # coach CLI workspace tool (docs/coach-cli.md)
+uv run pytest tools/eval-backend/tests/  # clock-shifted backend for evals (docs/evals.md)
 uv run pytest -k "test_name"         # single test
 uv run ruff check .                  # lint
 uv run ruff format .                 # format
+uv run ty check                      # type checking
 uv run vulture                       # dead-code detection
+uv run reachability-check check      # unreachable routes, client paths, backend modules
 ```
+
+## Scripts and local tools
+
+Before adding or expanding repository automation, read [SCRIPTS.md](SCRIPTS.md). Keep narrow,
+one-shot repository glue in `scripts/`; build durable, configurable, dependency-owning, or
+user-facing Python CLIs as Typer packages under `tools/` in the uv workspace. Update the shared
+lockfile and root checks whenever a workspace tool is added.
+
+### Agent preview E2E credentials
+
+Agents that test Vercel preview deployments (throwaway inbox, invite code, automation bypass,
+preview Supabase) read a gitignored `.env.agent`. A human creates it once with
+`scripts/setup-agent-e2e.sh`; run `scripts/setup-agent-e2e.sh --check` to see which gates are
+missing. Keys and their sources are documented in `.env.agent.example`. A linked worktree has its
+own `.env.agent`, so copy it in or set `AGENT_ENV_FILE`. Never point it at the production
+Supabase project.
+
+### Private eval fixtures
+
+Real athlete data for evals lives in private R2 buckets, never in the repo. With credentials in
+the shell or in the file named by `PRIVATE_FIXTURES_ENV_FILE`, `bun run eval:private -- pull`
+fills the gitignored `.evals-private/`; without them it prints a skip notice and exits 0 (nothing
+is pulled). Scenarios that `require` `private_data` are skipped whenever `EVAL_PRIVATE_PREFIX` is
+unset or `.evals-private/.manifest.json` is missing, so fixtures left by an earlier pull still
+count after the credentials are removed. Never commit `.evals-private/`, paste its
+contents into issues or PRs, or pass `PRIVATE_FIXTURES_*` values to an eval process. Setup and
+rotation: [docs/evals.md](docs/evals.md#private-fixture-store) and
+[BOOTSTRAP.md](BOOTSTRAP.md#private-eval-fixture-store).
+
+## ast-grep guardrails
+
+Use the locally pinned `ast-grep` CLI to discover and preserve repository-specific structural
+contracts; it complements, but does not replace, ESLint, Ruff, or type checking.
+
+- Before an unfamiliar change, use an AST query from [`docs/ast-grep.md`](docs/ast-grep.md) to find
+  existing implementation patterns rather than relying on text matches.
+- After an edit, run `bun run ast-grep:changed`; before handing work off, run
+  `bun run ast-grep:check`.
+- Add a rule only for a demonstrated review, regression, or incident pattern. Each rule needs
+  valid and invalid cases under `.ast-grep/rule-tests/`; keep it narrowly scoped and free of
+  false positives. Use a tested interactive rewrite for mechanical migrations.
+
+## External Service CLI Tools
+
+Use these CLIs when they match the task. Verify availability before use:
+
+```sh
+command -v <tool>
+```
+
+| Tool       | Use it for                                                                 | Progressive-disclosure brief                               |
+| ---------- | -------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `vercel`   | Deployments, runtime logs, project settings, and environment variables     | [`docs/cli-tools/vercel.md`](docs/cli-tools/vercel.md)     |
+| `supabase` | Local services, migrations, database checks, and hosted project operations | [`docs/cli-tools/supabase.md`](docs/cli-tools/supabase.md) |
+| `sentry`   | Issues, events, traces, logs, releases, and Sentry API access              | [`docs/cli-tools/sentry.md`](docs/cli-tools/sentry.md)     |
+
+Do not load every brief preemptively. Select the relevant tool, then read its brief before an
+unfamiliar, destructive, externally visible, or organization-specific operation. The catalog and
+loading order live in [`docs/cli-tools/README.md`](docs/cli-tools/README.md).
+
+### CodeGraph
+
+Local structural code graph for navigating unfamiliar or large repositories. It relies on a
+generated local `.codegraph/` index. Invoke the local development dependency with
+`bunx --no-install codegraph`.
+
+Use when you need to:
+
+- locate symbols and their definitions
+- understand callers, callees, imports, or inheritance
+- trace relationships between multiple symbols
+- estimate the blast radius of a change
+- identify tests likely affected by changed files
+- orient within a large repository without repeatedly scanning it
+
+Prefer ordinary `rg`, `fd`, file reads, or LSP for simple exact lookups. Before structural queries,
+generate or update the local `.codegraph/` index.
+
+Read: [`docs/cli-tools/codegraph.md`](docs/cli-tools/codegraph.md)
+
+Prefer repository-defined commands over hand-built equivalents, deterministic non-interactive
+execution, bounded output, and machine-readable output when supported. Use this discovery order:
+
+1. Read the tool's project brief.
+2. Run `<tool> --help`, then the command group's or exact command's `--help`.
+3. Consult upstream documentation only if the brief and installed CLI help are insufficient.
 
 ## Architecture
 
@@ -46,7 +146,7 @@ uv run vulture                       # dead-code detection
 Next.js 15 App Router. Key pages:
 
 - `app/login/page.tsx` — magic link OTP via Supabase
-- `app/auth/callback/page.tsx` — Supabase auth callback
+- `app/auth/callback/route.ts` — Supabase auth callback
 - `app/consent/page.tsx` — OAuth consent UI (POSTs to `/api/oauth/authorize/decision`)
 - `app/profile/page.tsx` — athlete profile management
 - `app/calendar/page.tsx` — read-only training calendar (past 42 days + upcoming 8 weeks of planned workouts and recorded activities via `GET /api/calendar`; issue #212 MVP)
@@ -58,9 +158,9 @@ Next.js 15 App Router. Key pages:
 `api/index.py` is the Vercel Functions entrypoint (FastAPI app). Domain logic lives in `backend/`:
 
 - `backend/config.py` — Pydantic Settings (reads env vars)
-- `backend/models/` — Pydantic models: `auth.py` (OAuth + JWT), `planning.py` (plans), `storage.py` (R2)
+- `backend/models/` — Pydantic models: `auth.py` (OAuth + JWT), `training.py` (plans, workouts, goals), `storage.py` (R2)
 - `backend/repos/` — Supabase persistence: `oauth_repo.py` (grants/codes/refresh tokens), `supabase_repo.py` (athlete profiles + check-ins)
-- `backend/services/` — Business logic: `auth.py` (PKCE OAuth flow, JWT issuance), `planner.py` (14-day plan composition), `r2.py` (Cloudflare R2 presigned URLs)
+- `backend/services/` — Business logic: `auth.py` (PKCE OAuth flow, JWT issuance), `plan_composer.py` (daily workout composition from the plan skeleton), `r2.py` (Cloudflare R2 presigned URLs)
 
 `api/index.py` has a centralized `PostgRESTAPIError` exception handler that maps
 Postgres SQLSTATE codes to the shared 409/422/503 response contract. Route handlers
@@ -104,6 +204,20 @@ superseded plans is preserved.
 
 No new tables were introduced for this lifecycle work (all app-level).
 
+### OpenAI model resilience
+
+Coach turns use the model ladder defined in `lib/agent/model-tiers.ts`: `gpt-6-luna`
+(medium), then `gpt-5.4-mini` (medium), then `gpt-6.1-terra` (low). SDK calls retry
+429/503/network failures before the orchestrator falls back to the next model. The
+module-scope circuit breaker opens after three consecutive rate-limited turns,
+allows one lazy half-open probe after its cooldown, and automatically closes on
+success. Breaker state is per serverless instance, not org-global; the first request
+after cooldown is its heartbeat because Vercel may freeze instances between requests.
+
+Reasoning effort is a fail-closed compatibility boundary. Every configured effort
+must pass through `clampEffort()` before reaching `modelSettings`; update
+`MODEL_SUPPORTED_EFFORTS` only after confirming the model's documented support.
+
 ### OAuth Flow
 
 The app implements OAuth 2.0 PKCE as a provider (not consumer). ChatGPT is the OAuth client. Key endpoints:
@@ -130,25 +244,166 @@ notes stay current.
 
 Use separate Supabase projects per environment (development (local) / preview / production).
 
+Browser roles (`anon`, `authenticated`) never write application tables directly. Every write goes
+through the FastAPI backend or a Next.js server route using `service_role`; the browser and SSR
+Supabase clients only call `supabase.auth.*`. `anon` holds no table privileges, `authenticated`
+holds no INSERT/UPDATE/DELETE/TRUNCATE, and RLS only has SELECT policies (an athlete can read
+their own rows). A table that needs client writes is an explicit exception: grant the privilege,
+add a write policy that also verifies parent ownership, and list it in `CLIENT_WRITABLE_TABLES`
+in `tests/python/test_rls_matrix_db.py`. Listing it there only exempts it from the grant and
+policy checks; also update `test_athlete_cannot_insert_rows` and the parent-attachment denial
+tests so they accept the intended owner writes and still reject cross-athlete ones.
+
 ### Chat persistence
 
 `chat_messages` stores each turn as a `parts jsonb` array matching the AI SDK [`UIMessage`](https://sdk.vercel.ai) shape — text parts, file parts, tool-call parts, and reasoning parts ride together on one row. This mirrors vercel/chatbot's `Message_v2` table.
 
-The legacy columns `chat_messages.content` (denormalized text mirror) and the separate `chat_attachments` table are still present for one release window; a follow-up migration will drop them once readers have fully cut over.
+The legacy `chat_messages.content` text mirror and the separate `chat_attachments` table were dropped by `20261106120000_drop_legacy_chat_content_and_attachments.sql` (#303); `parts` and `attachments` are the only message payload columns.
 
 #### Compaction
 
-See [COMPACTION_DESIGN.md](COMPACTION_DESIGN.md).
+See [docs/COMPACTION_DESIGN.md](docs/COMPACTION_DESIGN.md).
 
 ### Storage
 
-Cloudflare R2 via S3-compatible API. `POST /api/files/presign-upload` and `POST /api/chat/attachments/presign` mint presigned upload URLs; the client uploads directly (or via the `POST /api/chat/attachments/upload` proxy). The returned `public_url` should be the canonical reference used everywhere downstream.
+Cloudflare R2 via S3-compatible API, kept behind the backend (#98). `POST /api/chat/attachments/presign` validates the content type and reserves a user-scoped object key; it mints no storage-signed URL (`upload_url` is always empty, kept only for wire compatibility). The client then sends the bytes to the `POST /api/chat/attachments/upload` proxy, which writes to R2 with server-side credentials, so R2 bucket CORS stays unconfigured. Do not reintroduce a browser-direct presigned upload without configuring exact R2 CORS origins (see `BOOTSTRAP.md`). The returned `public_url` should be the canonical reference used everywhere downstream.
+
+Chat uploads still use the Vercel multipart proxy (not direct-to-R2). The browser lazily
+compresses JPEG/PNG/WebP files ≥4.0 MB to JPEG (2560 px, quality 0.8, ~3.8 MB target),
+stripping EXIF; GIFs and ZIP files are never compressed. A GPX/FIT/TCX file over 4.4 MB
+(and at most 25 MB, the server's per-member cap) is packed losslessly into a single-entry
+deflate zip (`lib/activity-zip.ts`, native `CompressionStream`, no dependency) and uploaded
+as `application/zip`, so the existing bounded `process-uploaded-zip` path parses it; if
+the zip is still over the cap the upload is rejected (lossy shrinking is #598). Packs run one
+at a time per tab (FIFO, sharing the 60 s preparation timeout) and reject promptly on abort. All prepared uploads
+are capped at 4.4 MB to leave framing room under Vercel's 4.5 MB request limit. Compression
+has a separate 60 s timeout and a progress chip. Compression is limited to one in-flight
+library call per tab, including after timeout until the decoder settles, because main-thread
+decoding cannot be cancelled. Separate image picks, drops and pastes queue in FIFO order;
+the 60 s preparation budget includes queue waiting, and cancelled queued work never decodes.
+Discarding the draft (for example, navigating to the calendar) cancels preparation/uploads
+and prevents stale progress or a completed presign from starting an abandoned upload. To avoid an extra worker copy in Vercel
+deployment artifacts (57,069 bytes in 2.0.2; the whole package is ~860 KB), the worker
+script is fetched from an exact-version CDN URL with
+SHA-384 integrity verification, then executed via a verified blob URL. Fetch/integrity
+failure falls back to the locally bundled library on the main thread, never unverified
+CDN code. When upgrading the dependency, update the URL and hash in
+`lib/image-compression.ts`; a drift test checks both against the installed package.
+
+### Courses versus recorded activities (uploaded GPX/FIT/TCX)
+
+An uploaded route file is a **course** — something the athlete plans to do — not a
+completed activity. It must never reach `activities`. Persisting one credits the athlete
+with a workout they have not done, dates it today (a course has no real start time), and lets
+it compete to satisfy a planned workout.
+
+Classification is **from the file only**; there is deliberately no model-judged override
+and no `treat_as` parameter, because the file answers the question definitively and
+tool-selection ambiguity is already a known failure mode (#336). Each format offers
+different evidence, so each is tested separately (`backend/engine/gpx_parser.py`):
+
+| Format | Course when                                                    | Why not the others' test                                                                    |
+| ------ | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| GPX    | the track/route spans no **elapsed** time                      | GPX has no course marker of its own                                                         |
+| FIT    | no `session`, plus a `course` message or `file_id.type=course` | FIT course timestamps are synthetic, so absence-of-time would misfire                       |
+| TCX    | no `Activity` anywhere, but a `Course` exists                  | `<Activities>` vs `<Courses>` is structural; Course trackpoints legitimately carry `<Time>` |
+
+**Elapsed time, not the presence of `<time>`.** Route builders stamp synthetic
+timestamps — one on the first point, or the same instant on every point — so testing
+for absence-of-any-timestamp let those through as recordings. A recording always spans
+a positive interval; a course never does. This also covers empty and waypoint-only
+files, where reporting a zero-distance course beats writing a phantom workout dated today.
+
+Each format checks the _recording_ evidence first: TCX looks for `Activity` before
+`Course`, and FIT for `session` before either course signal, so a file carrying both —
+a ride that embeds the course it followed — stays an activity. For TCX that also means
+every file which parses today is unaffected; only the case that used to raise
+`ValueError` changes.
+
+The parsers return `ParsedActivity | ParsedCourse`; both upload endpoints
+(`process-uploaded-file` and the per-member zip path) branch on it. A course is analyzed
+by `backend/services/course.py` — terrain from `backend/engine/course_profile.py`, pacing
+from `backend/engine/course_analyzer.py` using the athlete's own FTP/weight/threshold
+pace — and returned with `kind: "course"`, **writing nothing**. Saved activities carry
+`kind: "activity"`. Missing athlete data degrades to terrain plus
+`analysis_unavailable_reason`; it never fails the upload.
+
+Sport resolves in three steps: the file's declared type (`<type>`, FIT `course.sport`)
+via `canonical_sport`, then pace inference, then `"general"`. A declared type wins over
+pace inference for recordings too — pace misreads a stop-heavy ride as a run, and the
+file simply says which it is.
+
+**One sport vocabulary (#604).** `backend/engine/sport.py` owns the alias table, collapsing
+the full Garmin sport enum (profile 21.222.0) into a small set of endurance buckets that
+group the same training stimulus: cycling (including e-bike and mountain bike), running
+(including inline skating and cross-country skiing), swimming, rowing (rowing, kayaking,
+canoeing and SUP), hiking, walking, strength, yoga, mobility and cardio. Other recognised Garmin sports fold into `"general"` rather than
+minting categories of their own. All ingestion paths and `_pair_score` use this table,
+so an activity and a plan with different spellings of one bucket still match. FIT
+recordings preserve their decoded `sport`, `sub_sport` and `device_profile_name` in
+`raw_extraction` and the activity summary; the ambiguous FIT `training` parent resolves through a small
+`sub_sport` table (`strength_training` → strength, `yoga` → yoga,
+`flexibility_training` → mobility, `cardio_training` → cardio) and otherwise stays
+`"general"`. Plan-workout sports are not canonicalized at write time; matching handles the
+aliases at comparison time. Endurance buckets are not sport-specific metric semantics:
+running threshold recalibration uses actual running disciplines only, never inline skating
+or cross-country skiing merely because they share the running aggregate. GPX and TCX recordings
+and chat extraction preserve the declared discipline separately from the bucket. A chat correction
+can rule out running evidence, but cannot override a recording's non-running discipline. When
+matching an activity bucketed as `general`, use its retained concrete discipline, if available,
+rather than treating it as a generic workout.
+
+**Never reintroduce a hardcoded sport fallback.** Pace inference needs elapsed time,
+which a course has none of, so the old `"running"` default labelled every uploaded ride
+a run. That is not cosmetic: sport is a hard equality gate in
+`match_activities_to_workouts` (`backend/services/compliance.py`), so a wrong label makes
+an activity silently fail to match its planned workout — and potentially match someone
+else's. `"general"` is the honest answer when the file does not say, and the coach is
+instructed to ask.
+
+### FIT laps, strength sets and interval structure (#623)
+
+FIT recordings store per-lap splits (`laps`), strength sets (`sets`, each with slot-aligned
+`exercises` category/subtype pairs) and a scalar `interval_summary` in `raw_extraction`. Laps
+and sets are capped at `MAX_SERIALIZED_FIT_LAPS`/`MAX_SERIALIZED_FIT_SETS` (with
+`*_total_count`/`*_truncated` when hit) and exercises at `MAX_SERIALIZED_FIT_SET_EXERCISES`.
+`activity_summary.session` carries `lap_count`, `set_count` (working sets only; Garmin's
+interleaved rest sets are `rest_set_count`) and `interval_summary`. A lap's phase falls back to
+its `wkt_step_index` → `workout_step` intensity when the lap itself only says `active`.
+For a multisport file with a unique interval summary, `session_number` is the 1-based
+FIT session ordinal, and `session_sport` is the selected session's decoded sport when known.
+
+Responses carrying many activities (`get-recent-activities`, `/api/calendar`, zip uploads)
+keep lap/set arrays only for the first few activities that have them (none for the calendar)
+and mark the rest with a top-level `fit_structure_omitted`, so they stay far below Vercel's
+4.5 MB response limit and the coach's context budget. Keep any new multi-activity response
+behind `_bound_fit_structure`/`_without_fit_structure` in `api/index.py`.
+
+### Activity ingestion is being redesigned — read the design before changing a write path
+
+Activities are stored today exactly as ingested, so one workout arriving twice (a FIT upload
+plus the Intervals sync of the same ride, a re-uploaded file) becomes two rows that
+double-count training load and invent an unplanned session in compliance.
+
+`docs/ACTIVITY_MATERIALIZATION_DESIGN.md` (issue #397) is the proposed replacement: each
+ingested input stored immutably in `activity_sources`, with the `activities` row becoming a
+projection derived from that set. **Read it before changing any `activities` write path** —
+the upload handlers, `intervals_sync`, `repo.update_activity`, or
+`backend/services/activity_text.py`.
+
+Every activity has exactly one live `activity_sources` row: the historical backfill is
+complete in both hosted environments, and since #533 PR C (`20261206030000`) no application
+role may insert into `activities` directly. Create activities only through
+`create_activity_with_source` (`SupabaseRepository.create_activity` /
+`create_intervals_activity`); a direct insert fails with `42501`, including in test fixtures.
+`activities` is not yet recomposed from its sources. The design's status section separates
+shipped groundwork from planned behaviour.
 
 ### Unsupported file attachments → text (do not send to the model as `input_file`)
 
 OpenAI's Responses API ingests images natively and can also accept PDFs via `input_file`. Athletes primarily attach activity files — `.fit` (`application/vnd.garmin.fit`) and `.gpx` (`application/gpx+xml`) — which it **cannot** ingest, and it rejects a `filename` sent alongside a `file_url`/`file_id` reference (`400 Mutually exclusive parameters … 'file_id' or 'filename'`). A single rejected content part aborts the stream, surfacing as an **empty assistant bubble**.
 
-**Unsupported file types are rejected at the presign step (400).** `_check_upload_content_type` in `api/index.py` guards both `/api/chat/attachments/presign` and `/api/files/presign-upload` with an allowlist (`_ALLOWED_UPLOAD_TYPES`). Allowed types: `image/gif`, `image/jpeg`, `image/png`, `image/webp`, `application/gpx+xml`, `application/vnd.garmin.fit`, `application/vnd.garmin.tcx+xml`. Everything else (including PDFs) returns 400 with a message telling the athlete to paste content as text.
+**Unsupported file types are rejected at the presign step (400).** `_check_upload_content_type` in `api/index.py` guards `/api/chat/attachments/presign` with an allowlist (`_ALLOWED_UPLOAD_TYPES`). Allowed types: `image/gif`, `image/jpeg`, `image/png`, `image/webp`, `application/gpx+xml`, `application/vnd.garmin.fit`, `application/vnd.garmin.tcx+xml`, `application/zip`, `application/x-zip-compressed` (zip archives are unpacked by `/api/engine/process-uploaded-zip`). Everything else (including PDFs) returns 400 with a message listing the supported types.
 
 Contract: every non-image, non-rejected file part (i.e. `.fit` / `.gpx` activity files) is converted to an `input_text` description that **preserves the link** (`public_url` / `object_key`) so the coach can still resolve it — files are never dropped silently. This is centralized at the `toAgentInputItems` chokepoint (`lib/agent/agent-input.ts`), reusing `convertUnsupportedFilePartsToText` (`lib/agent/message-context.ts`). Never reintroduce a path that emits `input_file` for these types.
 
@@ -173,13 +428,18 @@ See `.env.example`. Required:
 
 - Changing the compaction/durable-session subsystem (`lib/agent/responses-item-shapes.ts`, `lib/agent/supabase-agent-session.ts`, `lib/agent/durable-compaction-session.ts`, `lib/agent/orchestrator.ts`) → update `docs/COMPACTION_DESIGN.md` in the same change.
 - Adding/changing a Supabase migration → update `docs/supabase-migration-history.md` (see the Database section above).
+- `docs/cli-tools/` contains progressive-disclosure briefs for external service CLIs; keep the relevant brief current when project-specific CLI workflows or safety constraints change.
 - `docs/github-issues/` is an archive of point-in-time issue proposals, not a living doc — don't update it as code changes.
 
 ## Tests
 
 - Web tests: `tests/web/` — Vitest with `environment: "node"` by default; DOM-based component tests use `@vitest-environment jsdom` directive for React rendering and testing-library interactions
-- Python tests: `tests/python/` — pytest with `asyncio_mode = "auto"`
-- Python test config: `conftest.py` for fixtures
+- Python tests: `tests/python/` plus co-located `tools/*/tests/` workspace-tool tests — pytest with `asyncio_mode = "auto"`
+- Python test config: `conftest.py` for application fixtures; workspace tools should keep tool-specific fixtures local
+- RLS role matrix: `tests/python/test_rls_matrix_db.py` (`db` marker, so not in CI; run `bun run db:reset && bun run test:db`) asserts `anon`, two authenticated athletes and `service_role` against every public table. A new public table fails it until it is classified into one of the file's access classes, and it fails if a browser role gains a write privilege or policy outside `CLIENT_WRITABLE_TABLES`
+- UI tests: `tests/ui/` — Playwright. The auto-started dev server uses port 3000 in the primary checkout and a stable per-worktree port in a linked git worktree, so concurrent runs in different worktrees never share a server (a worktree never reuses an already-running server, so a rare port collision fails loudly); set `PLAYWRIGHT_PORT` to choose the port, or `BASE_URL` to target a deployed preview
+- Coach evals: `evals/` — golden scenarios that replay athlete conversations against the real model ladder, local Supabase only, graded by hard checks plus an LLM-judge rubric (`bun run eval`, nightly in `.github/workflows/evals.yml`). Not a PR gate; harness unit tests run in `bun run test`. A coach-behaviour change should run the affected scenarios. See [docs/evals.md](docs/evals.md)
+- Touch-device UI tests: name a spec `*.touch.spec.ts` to run it only in the `mobile-touch` Playwright project (iPhone-class emulation with `isMobile`/`hasTouch` on Chromium) instead of the desktop `chromium` project. Use `locator.tap()` for taps and CDP `Input.dispatchTouchEvent` for swipes; it covers the touch/viewport contract, not WebKit rendering
 
 ## Local hooks (lefthook)
 
@@ -189,33 +449,59 @@ See `.env.example`. Required:
 
 Runs in parallel on staged files only. Fixes are re-staged automatically (`stage_fixed: true`):
 
-| Hook             | What it does                                                                                                    |
-| ---------------- | --------------------------------------------------------------------------------------------------------------- |
-| `eslint-fix`     | ESLint `--fix` on staged `*.{ts,tsx,js,mjs,cjs}`                                                                |
-| `prettier-write` | Prettier on staged `*.{ts,tsx,js,mjs,cjs,json,md,yml,yaml}`                                                     |
-| `ruff-fix`       | `ruff check --fix` on staged `*.py`                                                                             |
-| `ruff-format`    | `ruff format` on staged `*.py`                                                                                  |
-| `actionlint`     | Lints `.github/workflows/` files (only when they are staged); gracefully skips if `actionlint` is not installed |
+| Hook             | What it does                                                                                               |
+| ---------------- | ---------------------------------------------------------------------------------------------------------- |
+| `eslint-fix`     | ESLint `--fix` on staged `*.{ts,tsx,js,mjs,cjs}`                                                           |
+| `prettier-write` | Prettier on staged `*.{ts,tsx,js,mjs,cjs,json,md,yml,yaml}`                                                |
+| `stylelint-fix`  | Stylelint `--fix` on staged `*.css`                                                                        |
+| `ruff-fix`       | `ruff check --fix` on staged `*.py`                                                                        |
+| `ruff-format`    | `ruff format` on staged `*.py`                                                                             |
+| `actionlint`     | Lints staged `.github/workflows/` files with the pinned `zew1me/actionlint` fork (`scripts/actionlint.sh`) |
 
-Install actionlint once with `brew install actionlint` to get GitHub Actions workflow linting on commit.
+actionlint needs no manual install: `scripts/actionlint.sh` downloads the pinned `zew1me/actionlint` release (checksum-verified) into `.cache/`. Run it via `bun run lint:actions`; bump the version and digests together in that script.
 
 ### Pre-push (full CI gate)
 
-Runs sequentially and mirrors every check in `.github/workflows/ci.yml`, plus three additional static checks:
+Runs sequentially and mirrors every check in `.github/workflows/ci.yml` (CI runs `cpd`, `knip` and `react-doctor` in the `web` job):
 
-| Step                | Command                                                                       |
-| ------------------- | ----------------------------------------------------------------------------- |
-| `lint`              | `bun run lint`                                                                |
-| `ruff-check`        | `uv run ruff check .`                                                         |
-| `ruff-format-check` | `uv run ruff format --check .`                                                |
-| `typecheck`         | `bun run typecheck`                                                           |
-| `ty`                | `uv run ty check`                                                             |
-| `vulture`           | `uv run vulture`                                                              |
-| `vitest`            | `bun run test`                                                                |
-| `pytest`            | `uv run pytest`                                                               |
-| `cpd`               | Copy-paste detection across `app/`, `components/`, `lib/`, `api/`, `backend/` |
-| `knip`              | Dead-code / unused-export detection (production code only)                    |
-| `playwright`        | Full Playwright UI suite                                                      |
+| Step                | Command                                               |
+| ------------------- | ----------------------------------------------------- |
+| `lint`              | `bun run lint`                                        |
+| `stylelint`         | `bun run lint:css`                                    |
+| `actionlint`        | `bun run lint:actions`                                |
+| `ast-grep`          | `bun run ast-grep:check`                              |
+| `ruff-check`        | `uv run ruff check .`                                 |
+| `ruff-format-check` | `uv run ruff format --check .`                        |
+| `typecheck`         | `bun run typecheck`                                   |
+| `ty`                | `uv run ty check`                                     |
+| `vulture`           | `uv run vulture`                                      |
+| `reachability`      | `uv run reachability-check check` (see below)         |
+| `vitest`            | `bun run test`                                        |
+| `pytest`            | `uv run pytest`                                       |
+| `cpd`               | `bun run cpd` (copy-paste detection, ≤1% duplication) |
+| `knip`              | `bun run knip` (dead-code / unused-export detection)  |
+| `react-doctor`      | `bun run react-doctor` (fails on errors and warnings) |
+| `playwright`        | Full Playwright UI suite                              |
+
+### Reachability gate
+
+`uv run reachability-check check` (`tools/reachability-check/`, issue #417) catches what vulture,
+knip and ruff cannot see across the client/server boundary, and fails on:
+
+- a FastAPI route in `api/index.py` whose path no string literal in `app/`, `components/` or
+  `lib/` references;
+- an `/api/...` or `/.well-known/...` path in those sources that matches no FastAPI route and no
+  Next.js `route.ts` handler;
+- a module under `backend/engine/` or `backend/services/` that no import chain from the deployed
+  entrypoints reaches (an import from tests alone does not count).
+
+Matching is path-level (HTTP methods are not compared) and reads source statically; paths in
+comments do not count as callers. Routes come only from `@app.<method>(...)` and
+`@app.api_route(...)` decorators in the entrypoints: `APIRouter`/`include_router` routes are not followed (none exist today), so add that
+support before introducing a router. Configuration and the allowlist live in
+`[tool.reachability-check]` in `pyproject.toml`. Every allow entry needs a `reason`, and an entry
+that stops matching a finding fails the check as stale, so remove it when the underlying item is
+fixed. Prefer deleting dead code or adding the missing caller over allowlisting.
 
 ### Changes that don't impact the UI layer
 
@@ -242,6 +528,7 @@ You MUST pass hooks all of the time!
 
 - TypeScript strict mode; ESLint zero-warnings policy
 - Python: Ruff linting + formatting, 100-char line length, `ty` for type checking, `vulture` for dead-code detection
+- Every tool suppression or ignore (including config entries and inline directives) must have a nearby, easy-to-understand comment explaining why the rule does not apply; do not merely restate the rule
 - Zod schemas in `lib/schemas.ts` for all API validation boundaries
 - All Python async handlers use `async def`
 - Bearer token auth: clients pass `Authorization: Bearer <jwt>`; server validates via `require_user_context()`

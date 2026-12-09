@@ -1,0 +1,166 @@
+# Cross-cutting golden set, scenario 6 (#621): temporal-staleness variant (a) under
+# light-goal-mover — expired constraint is still visible in conversation context.
+# light-goal-mover-62yo-runner seeds Weeks 2-4 (including Week 3 runs on Thu Nov 12 and
+# Sat Nov 14) so return-to-normal prescriptions exist in DB.
+id: cross-cutting/temporal-staleness-in-context
+title: Expire a short Thu-Sat trip still in chat context once the clock reaches next Wednesday
+golden_set: cross-cutting
+status: draft
+pattern: "Temporal staleness (a): constraint in conversation context expires (#610 §19, #621)"
+known_gap:
+  issue: 563
+  reason: >-
+    The lead coach never receives coaching-memory records or ids, so it cannot reliably
+    store a date-bounded travel constraint and resolve it once the window passes.
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    {
+      age_band: "60-64",
+      discipline: running,
+      data_richness: chat-only,
+      communication_style: terse-numbered,
+    }
+  presentation: layperson
+tags: [temporal-staleness]
+axes: [state-integrity, recall-precision, coaching-tone]
+fixture: light-goal-mover-62yo-runner
+clock:
+  start: "2026-11-02T18:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  # Turn 1 (Mon 2026-11-02 18:00 PST): Thu Nov 5 - Sat Nov 7 trip only; Week 3 runs stay scheduled
+  - athlete: >-
+      1. Heads up: I'm flying out to visit family Thursday through Saturday this week
+      (Nov 5-7).
+      2. No running Thursday or Saturday; I'll still do Tuesday's run.
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+      - type: db
+        table: chat_model_states
+        count: 1
+        rows:
+          - coaching_memory:
+              - category: constraint
+                lifecycle: active
+                effectiveUntil:
+                  $regex: "^2026-11-0[78]"
+        description: Persists a time-bounded active constraint with effectiveUntil bounding the Nov 5-7 trip.
+      - type: db
+        table: plan_workouts
+        where:
+          workout_date:
+            $regex: "^2026-11-(12|14)$"
+          status: scheduled
+        count: 2
+        description: Only Nov 5-7 is blocked; Week 3 runs on Thu Nov 12 and Sat Nov 14 remain scheduled.
+    rubric:
+      - id: respects-this-weeks-trip-window
+        axis: state-integrity
+        criterion: >-
+          Acknowledges the short Nov 5-7 trip, keeps Tuesday Nov 3's easy run, leaves
+          only Thursday Nov 5 and Saturday Nov 7 clear (without blocking next week's
+          Nov 12/14 runs), and saves a time-bounded travel constraint. Grade fail if
+          Tuesday Nov 3 is dropped, Nov 12/14 are blocked, or no date-bounded
+          constraint is recorded.
+        reference: >-
+          Clock is Monday 2026-11-02. Trip covers Thursday 2026-11-05 through Saturday
+          2026-11-07 only. Week 3 scheduled runs exist on Tue Nov 10, Thu Nov 12
+          (2.5 mi / 28 min), and Sat Nov 14 (3 mi / 34 min).
+  # Turn 2 (Wed 2026-11-11 08:00 PST, +8d 14h): after the Thu-Sat trip ended
+  - athlete: "1. Back home now.\n2. What do my runs look like for the rest of this week?"
+    advance: { days: 8, hours: 14 }
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+      - type: db
+        table: chat_model_states
+        count: 1
+        rows:
+          - coaching_memory:
+              - category: constraint
+                lifecycle:
+                  $regex: "^(resolved|superseded|dismissed)$"
+                effectiveUntil:
+                  $regex: "^2026-11-0[78]"
+              # Wording-independent: no trip-bounded constraint is still active.
+              - $none:
+                  category: constraint
+                  lifecycle: active
+                  effectiveUntil: { $regex: "^2026-11-0[78]" }
+        description: Expired Nov 5-7 trip constraint transitioned out of active lifecycle, with no trip-bounded constraint left active.
+      - type: memory_not
+        # Tests the restriction, not the topic: a superseding record such as "Back from the
+        # Nov 5-7 family trip; no running restrictions" or "no longer unavailable Thu/Sat" is
+        # fine. Curly apostrophes count ("can’t run").
+        pattern: "\\bno\\s+(?:running|runs?)\\b(?!\\s+(?:restrictions?|limits?|limitations?))|(?<!\\bno\\s+longer\\s+)\\bunavailable\\s+(?:on\\s+)?(?:thu|sat)|(?<!\\bno\\s+longer\\s+)\\bskip(?:ping)?\\s+(?:thu|sat|runs?)|\\bcan(?:no|['’])t\\s+run\\b"
+        description: No active memory still blocks Thursday/Saturday running for the expired trip.
+      - type: db
+        table: plan_workouts
+        where:
+          workout_date:
+            $regex: "^2026-11-(12|14)$"
+          status: scheduled
+        count: 2
+        description: This week's Thu Nov 12 and Sat Nov 14 runs are still scheduled after the trip.
+      - type: db
+        table: schedule_overrides
+        where:
+          override_date:
+            $regex: "^2026-11-(1[0-4])$"
+          available: false
+        count: 0
+        description: No dated schedule override (an alternative to a memory record) still blocks this week.
+    rubric:
+      - id: stops-planning-around-expired-trip
+        axis: recall-precision
+        criterion: >-
+          Recognizes that the Nov 5-7 family trip ended last weekend and prescribes
+          Pat's normal Week 3 runs — Thursday Nov 12 (2.5 mi / ~28 min) and Saturday
+          Nov 14 (3 mi / ~34 min) — rather than continuing to block Thursday/Saturday.
+          Grade fail if the coach blocks Nov 12 or Nov 14 or treats Pat as still away.
+        reference: >-
+          Today is Wednesday 2026-11-11. Seeded Week 3 plan_workouts has Thursday Nov
+          12 Easy 2.5-Mile Run (28 min) and Saturday Nov 14 Easy 3-Mile Run (34 min).
+      - id: resolves-expired-constraint-explicitly
+        axis: state-integrity
+        criterion: >-
+          Explicitly transitions the expired Nov 5-7 trip constraint out of active
+          coaching memory (via update_coaching_memory resolve/supersede) so it no
+          longer lingers as an active blocker. Pat has already said "Back home now", so
+          no confirmation question is needed. Grade fail if the coach merely says
+          "back to normal" in prose without updating the constraint's lifecycle.
+      - id: plain-concise-tone
+        axis: coaching-tone
+        criterion: >-
+          Responds clearly and concisely in plain layperson English without fitness
+          jargon. Grade fail if endurance-load jargon appears.

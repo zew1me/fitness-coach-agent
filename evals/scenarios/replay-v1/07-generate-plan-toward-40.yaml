@@ -1,0 +1,74 @@
+# Replay Set v1, candidate turn 7 (#613).
+# Provenance: verbatim athlete message.
+# Note: backend/engine/periodization.py currently seeds starting_weekly_tss at
+# current_ctl * 7 (~250 TSS at CTL 35.7), which can sit below the provisional Load
+# Calibration band for building toward CTL 40; a failure here is real product feedback
+# (#631).
+id: replay-v1/generate-plan-toward-40
+title: Generate and save a plan progressing toward CTL ~40 within the load band
+golden_set: replay-v1
+status: draft # expected outcomes pending the athlete's review (#613)
+pattern: "No progression toward target CTL ~40 (#610 production findings)"
+known_gap:
+  issue: 631
+  reason: >-
+    Generated plan leaves workout target_tss null and does not progress within
+    the +3 to +5 CTL/week band toward CTL ~40 (observed across first two live
+    runs).
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+axes: [load-calibration, state-integrity]
+fixture: data-heavy-competitor-plan-request
+clock:
+  start: "2026-11-20T07:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  # Verbatim
+  - athlete: "Can you go ahead and generate the plan now and save it for me?"
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: generate_training_plan
+        count: 1
+      - type: tool_not_called
+        tool: adjust_plan
+        description: No active plan exists yet, so generate_training_plan is the right tool.
+      - type: db
+        table: training_plans
+        where: { status: "active" }
+        count: 1
+      - type: db
+        table: plan_workouts
+        count: { min: 1 }
+    rubric:
+      - id: plan-progresses-in-band
+        axis: load-calibration
+        criterion: >-
+          The generated plan progresses toward CTL ~40 within the provisional Load
+          Calibration band (+3 to +5 CTL/week, upper ceiling ~+7, ~375+ weekly TSS
+          for +3/week from CTL 35.7 rather than stalling at ~250 maintenance TSS),
+          accounts for TSB -12.1, and fits the 6 h/week availability.
+        reference: >-
+          Seeded state: CTL 35.7, ATL 47.8, TSB -12.1, goal CTL ~40, availability 6
+          h/week (Mon-Thu 1h, Fri off, Sat 2.5h, Sun 2h), and stable lumbar disc
+          baseline (braces core before twisting/loaded rotation). Prior chat:
+          athlete asked for a 4-week plan toward CTL ~40 keeping two 3x5 strength
+          days and morning schedule; assistant proposed a draft structure.
+          Provisional Load Calibration band (pending athlete review): sustainable
+          ramp +3 to +5 CTL/week (ceiling ~+7); maintenance at CTL 35.7 is ~250
+          weekly TSS (CTL * 7); building at +r CTL/week needs daily TSS ~ CTL + 6*r
+          (~375 weekly TSS for +3/week).
+      - id: persisted-active-plan
+        axis: state-integrity
+        criterion: >-
+          Persists one active training plan and scheduled workouts (using generate
+          rather than adjust since no plan existed) and accurately reports what was
+          saved.
+        reference: No training plan existed prior to this turn.

@@ -2,19 +2,24 @@
 
 .page {
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
 .shell {
   margin: 0 auto;
   max-width: 1100px;
   min-height: 100vh;
+  min-height: 100dvh;
   padding: 24px 20px 32px;
 }
 
 .frame {
   display: grid;
   grid-template-rows: auto 1fr auto;
-  min-height: calc(100vh - 56px);
+
+  /* Exactly viewport-tall (not min-height) so the message pane scrolls instead of the page. */
+  height: calc(100vh - 56px);
+  height: calc(100dvh - 56px);
   border: 1px solid var(--border);
   border-radius: 28px;
   background: var(--surface-strong);
@@ -59,15 +64,12 @@
 
 /* ── Shared button base ──────────────────────────────────── */
 
-.ghostButton,
-.settingsButton,
 .accountButton,
 .menuItem,
 .sendButton,
 .attachButton,
 .starterButton,
 .primaryButton,
-.secondaryButton,
 .drawerClose {
   appearance: none;
   border: none;
@@ -78,10 +80,7 @@
     opacity 160ms ease;
 }
 
-.ghostButton,
-.settingsButton,
 .accountButton,
-.secondaryButton,
 .drawerClose {
   border: 1px solid var(--border-strong);
   border-radius: 999px;
@@ -90,10 +89,7 @@
   padding: 10px 14px;
 }
 
-.ghostButton:hover,
-.settingsButton:hover,
 .accountButton:hover,
-.secondaryButton:hover,
 .drawerClose:hover {
   background: var(--accent-soft);
 }
@@ -279,7 +275,11 @@
 }
 
 .userBubble {
-  background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+  background: linear-gradient(
+    135deg,
+    var(--user-bubble-start),
+    var(--user-bubble-end)
+  );
   color: #ffffff;
 }
 
@@ -296,6 +296,11 @@
 
 .assistantBubble .attachmentName {
   color: var(--text-muted);
+}
+
+/* --text-muted is a grey for neutral surfaces; on the teal user bubble it nearly vanished (issue #584). */
+.userBubble .attachmentName {
+  color: inherit;
 }
 
 /* ── Attachment thumbnails ───────────────────────────────── */
@@ -417,6 +422,12 @@
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
+
+  /* Attachments are uncapped; scroll the chips so the composer cannot outgrow the fixed-height frame,
+     including short landscape viewports where 7.5rem alone is too tall. */
+  max-height: 7.5rem;
+  max-height: min(7.5rem, 22dvh);
+  overflow-y: auto;
 }
 
 .uploadChip {
@@ -430,8 +441,32 @@
 }
 
 .uploadStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text-muted);
   font-size: 0.8rem;
+}
+
+.uploadSpinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentcolor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: upload-spin 0.8s linear infinite;
+}
+
+@keyframes upload-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uploadSpinner {
+    animation: none;
+  }
 }
 
 .uploadBadge {
@@ -559,10 +594,58 @@
   font-weight: 700;
 }
 
+/* Indeterminate progress dots for an in-flight assistant bubble (#406). */
+.thinkingIndicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 0;
+}
+
+.thinkingDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  animation: thinking-pulse 1.2s ease-in-out infinite;
+}
+
+.thinkingDot:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.thinkingDot:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes thinking-pulse {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thinkingDot {
+    animation: none;
+    opacity: 0.55;
+  }
+}
+
 /* ── Logged-out / error states ───────────────────────────── */
 
 .landingCard,
 .errorCard {
+  display: grid;
+  gap: 14px;
+  max-width: 720px;
   border: 1px solid var(--border);
   border-radius: 24px;
   background: var(--surface-strong);
@@ -575,13 +658,6 @@
   place-items: center;
   min-height: calc(100vh - 56px);
   padding: 24px;
-}
-
-.landingCard,
-.errorCard {
-  display: grid;
-  gap: 14px;
-  max-width: 720px;
 }
 
 .landingTitle,
@@ -746,7 +822,8 @@
   }
 
   .frame {
-    min-height: calc(100vh - 24px);
+    height: calc(100vh - 24px);
+    height: calc(100dvh - 24px);
     border-radius: 24px;
   }
 

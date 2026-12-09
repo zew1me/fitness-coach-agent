@@ -211,6 +211,14 @@ test("opens a read-only day detail panel with full session context", async ({
     "Nothing planned or recorded for this day.",
   );
 
+  // The panel is modal: with the close button as its only focusable control,
+  // Tab and Shift+Tab must keep focus on it rather than reach the page behind.
+  await expect(page.getByTestId("calendar-detail-close")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("calendar-detail-close")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByTestId("calendar-detail-close")).toBeFocused();
+
   // Escape also closes the dialog, returning focus to the day cell.
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("calendar-day-detail")).not.toBeVisible();
@@ -306,6 +314,53 @@ test("confirms an unconfirmed past workout from the day detail panel", async ({
   await expect(
     page.getByTestId("calendar-resolve-completed"),
   ).not.toBeVisible();
+});
+
+test("opens the account menu and profile drawer from the calendar", async ({
+  page,
+}) => {
+  await mockCalendarView(page);
+  await page.goto("/calendar");
+
+  await page.getByRole("button", { name: /Account menu/i }).click();
+  await expect(page.getByRole("menu", { name: /Account/i })).toBeVisible();
+  await expect(
+    page.getByRole("menuitem", { name: /Export JSONL/i }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: /Sign out/i })).toBeVisible();
+
+  await page.getByRole("menuitem", { name: /Profile/i }).click();
+  const drawer = page.getByRole("dialog", {
+    name: /Profile and preferences/i,
+  });
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByRole("button", { name: /Close/i })).toBeFocused();
+  await expect(page.getByRole("heading", { name: /Profile/i })).toBeVisible();
+  await expect(page.getByLabel(/Display name/i)).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(drawer).not.toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Account menu/i }),
+  ).toBeFocused();
+});
+
+test("submits the logout form when Sign out is clicked (issue #525)", async ({
+  page,
+}) => {
+  await mockCalendarView(page);
+  await page.goto("/calendar");
+
+  // The click handler that closes the menu must not unmount the form before the
+  // browser submits it, or Sign out silently does nothing.
+  const logout = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      request.url().endsWith("/api/oauth/browser-session/logout"),
+  );
+  await page.getByRole("button", { name: /Account menu/i }).click();
+  await page.getByRole("menuitem", { name: /Sign out/i }).click();
+  await logout;
 });
 
 test("navigates chat → calendar → chat via the topbar toggles", async ({

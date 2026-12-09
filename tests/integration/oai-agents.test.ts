@@ -27,10 +27,17 @@ import { z } from "zod";
 
 import { DurableCompactionSession } from "../../lib/agent/durable-compaction-session";
 import {
+  buildModelSettings,
+  MODEL_SUPPORTED_EFFORTS,
+  MODEL_TIERS,
+  REASONING_EFFORT_LADDER,
+} from "../../lib/agent/model-tiers";
+import {
   type SpecialistReport,
   specialistReportSchema,
   specialistReportWireSchema,
 } from "../../lib/agent/orchestration-types";
+import { SupabaseAgentSession } from "../../lib/agent/supabase-agent-session";
 import { buildLeadCoachPrompt } from "../../lib/agent/system-prompt";
 import { coachToolDefinitions } from "../../lib/agent/tools";
 import { athleteContextFixture } from "../web/agent-fixtures";
@@ -208,7 +215,67 @@ class InMemoryCompactionSession implements SessionHistoryRewriteAwareSession {
   }
 }
 
+const SUPPORTED_MODEL_EFFORT_PAIRS = Object.entries(
+  MODEL_SUPPORTED_EFFORTS,
+).flatMap(([model, efforts]) =>
+  REASONING_EFFORT_LADDER.filter((effort) => efforts.has(effort)).map(
+    (effort) => ({ effort, model }),
+  ),
+);
+
 describe("OpenAI Agents SDK — Responses API integration", () => {
+  it.each(SUPPORTED_MODEL_EFFORT_PAIRS)(
+    "accepts documented reasoning compatibility: $model / $effort",
+    async ({ effort, model }) => {
+      const agent = new Agent({
+        name: "Reasoning compatibility probe",
+        instructions: "Reply with exactly OK.",
+        model,
+        modelSettings: {
+          reasoning: { effort },
+          text: { verbosity: "low" },
+        },
+      });
+      const result = await run(agent, MINIMAL_USER_INPUT, { maxTurns: 1 });
+      expect(result.finalOutput).toEqual(expect.any(String));
+    },
+    60_000,
+  );
+
+  it("rejects max reasoning effort on gpt-5.4-mini", async () => {
+    const client = new OpenAI();
+    await expect(
+      client.responses.create({
+        model: "gpt-5.4-mini",
+        input: "Reply with exactly OK.",
+        reasoning: {
+          // The OpenAI API documents `max`, but openai@6.44.0 does not yet
+          // expose it in this SDK type. This live negative probe verifies the
+          // model-specific rejection that the production allowlist prevents.
+          effort: "max" as "xhigh",
+        },
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+  }, 60_000);
+  // The compatibility matrix above hand-builds `modelSettings`. This is the
+  // only test that sends the object production actually ships — including the
+  // `retry` policy the rate-limit ladder configures — so a retry/backoff field
+  // the Responses API rejects surfaces here rather than as a 400 in prod.
+  it.each(MODEL_TIERS.map((tier, index) => ({ index, tier })))(
+    "accepts the production model settings for ladder tier $index: $tier.model",
+    async ({ tier }) => {
+      const agent = new Agent({
+        name: "Production model settings probe",
+        instructions: "Reply with exactly OK.",
+        model: tier.model,
+        modelSettings: buildModelSettings(tier),
+      });
+      const result = await run(agent, MINIMAL_USER_INPUT, { maxTurns: 1 });
+      expect(result.finalOutput).toEqual(expect.any(String));
+    },
+    60_000,
+  );
+
   it("accepts the specialist structured-output schema without a 400", async () => {
     const agent = new Agent({
       name: "Intake specialist",
@@ -356,7 +423,46 @@ describe("OpenAI Agents SDK — Responses API integration", () => {
     expect(eventTypes.has("response.output_text.delta")).toBe(false);
   }, 60_000);
 
-  it("compacts with an Agents responseId without sending an unknown OpenAI parameter", async () => {
+  it("replays unstored encrypted reasoning across three turns", async () => {
+    // The second stored replay of reasoning from an unstored response can fail
+    // with 409 item_conflict. Exercise three calls: one continuation misses it.
+    const tier = MODEL_TIERS[0]!;
+    const agent = new Agent({
+      name: "Encrypted reasoning replay probe",
+      instructions: "Calculate carefully, then answer briefly.",
+      model: tier.model,
+      modelSettings: buildModelSettings(tier),
+    });
+    const runner = new Runner({ tracingDisabled: true });
+    let result = await runner.run(
+      agent,
+      "Calculate (67431*81937 - 13721*9317) modulo 100003. Return only the integer.",
+      { maxTurns: 1 },
+    );
+    expect(
+      result.history.some(
+        (item) =>
+          "type" in item &&
+          item.type === "reasoning" &&
+          typeof item.providerData?.["encrypted_content"] === "string",
+      ),
+    ).toBe(true);
+
+    for (let turn = 0; turn < 2; turn += 1) {
+      result = await runner.run(
+        agent,
+        [
+          ...result.history,
+          { role: "user", content: "Confirm the result; reply briefly." },
+        ],
+        { maxTurns: 1 },
+      );
+      expect(result.finalOutput).toEqual(expect.any(String));
+      expect(String(result.finalOutput).length).toBeGreaterThan(0);
+    }
+  }, 120_000);
+
+  it("compacts in input mode despite an Agents responseId and continues from the canonical output", async () => {
     const client = new OpenAI();
     const previous = await client.responses.create({
       model: MODEL,
@@ -383,7 +489,6 @@ describe("OpenAI Agents SDK — Responses API integration", () => {
     const session = new DurableCompactionSession({
       underlyingSession: store,
       client,
-      model: MODEL,
     });
 
     const result = await session.runCompaction({
@@ -398,26 +503,47 @@ describe("OpenAI Agents SDK — Responses API integration", () => {
     expect(
       compacted.some((item) => "type" in item && item.type === "compaction"),
     ).toBe(true);
-    const compactedRecords = compacted as Record<string, unknown>[];
-    const remainingCallIds = new Set(
-      compactedRecords
-        .filter((item) => item["type"] === "function_call")
-        .map((item) => item["call_id"])
-        .filter((callId): callId is string => typeof callId === "string"),
+
+    // OpenAI documents compacted.output as the canonical next context window.
+    // It may retain earlier items, but no particular message or tool pair is
+    // guaranteed to survive outside the opaque compaction item. Replay exactly
+    // what the endpoint returned, through the same pure shape preparation used
+    // by the production durable session, and prove a subsequent turn succeeds.
+    const replaySession = new SupabaseAgentSession({
+      accessToken: "unused",
+      baseUrl: "http://unused",
+      leaseId: "unused",
+    });
+    const replayed = compacted.map((item) =>
+      replaySession.prepareHistoryItemForModelInput(item),
     );
-    const remainingOutputIds = new Set(
-      compactedRecords
-        .filter((item) => item["type"] === "function_call_output")
-        .map((item) => item["call_id"])
-        .filter((callId): callId is string => typeof callId === "string"),
+    const continuationAgent = new Agent({
+      name: "Compaction continuation probe",
+      instructions: "Reply with exactly CONTINUED.",
+      model: MODEL,
+    });
+    const continuation = await run(
+      continuationAgent,
+      [
+        ...replayed,
+        {
+          role: "user",
+          content: [
+            {
+              type: "input_text",
+              text: "Continue from the compacted conversation.",
+            },
+          ],
+        },
+      ],
+      { maxTurns: 1 },
     );
-    expect(
-      [...remainingCallIds].every((callId) => remainingOutputIds.has(callId)),
-    ).toBe(true);
+    expect(continuation.finalOutput).toEqual(expect.any(String));
+    expect(String(continuation.finalOutput)).toMatch(/CONTINUED/i);
   }, 60_000);
 
   it("compacts a real reasoning-model run's history, including provider-attached metadata, without a 400", async () => {
-    // gpt-5.6-luna (the production compaction model) is a reasoning model, so
+    // The lead model is a reasoning model, so
     // a real tool-using turn against it produces reasoning items and
     // function_call/function_call_output items that the SDK stamps with its
     // own providerData — this is the actual shape stored in
@@ -457,7 +583,6 @@ describe("OpenAI Agents SDK — Responses API integration", () => {
     const session = new DurableCompactionSession({
       underlyingSession: store,
       client: new OpenAI(),
-      model: MODEL,
     });
 
     const compactionResult = await session
@@ -501,25 +626,44 @@ describe("OpenAI Agents SDK — Responses API integration", () => {
       instructions:
         "You are an endurance coach. Use the echo_note tool once to record a one-word note, then reply in one short sentence.",
       model: MODEL,
+      // This fixture needs a real reasoning item. Default/medium effort can
+      // complete this trivial task with zero reasoning tokens on current models.
+      modelSettings: { reasoning: { effort: "high" } },
       tools: [echo],
     });
-    const result = await run(
-      agent,
-      [
-        {
-          role: "user",
-          content: [
-            { type: "input_text", text: "Logging today's easy 5km run." },
-          ],
-        },
-      ],
-      { maxTurns: 3 },
-    );
+    // Whether a turn this simple emits a reasoning item is not deterministic —
+    // it varies run to run, and pinning `reasoning.effort` does not control it
+    // (verified against medium and high). A reasoning item is this test's
+    // prerequisite, not its subject, so retry the setup run a bounded number of
+    // times to obtain one. Retrying the prerequisite is not the same as
+    // loosening the assertion: if no attempt produces a reasoning item, the
+    // test still fails rather than silently testing nothing.
+    const REASONING_ATTEMPTS = 3;
+    const runInput = [
+      {
+        role: "user" as const,
+        content: [
+          {
+            type: "input_text" as const,
+            text: "Logging today's easy 5km run.",
+          },
+        ],
+      },
+    ];
+    const hasReasoning = (items: AgentInputItem[]): boolean =>
+      items.some((item) => "type" in item && item.type === "reasoning");
+
+    let result = await run(agent, runInput, { maxTurns: 3 });
+    for (
+      let attempt = 1;
+      attempt < REASONING_ATTEMPTS && !hasReasoning(result.history);
+      attempt += 1
+    ) {
+      result = await run(agent, runInput, { maxTurns: 3 });
+    }
     expect(
-      result.history.some(
-        (item) => "type" in item && item.type === "reasoning",
-      ),
-      "Expected the real run to produce a reasoning item to test namespace against",
+      hasReasoning(result.history),
+      `No reasoning item after ${REASONING_ATTEMPTS} runs of ${MODEL}; cannot test namespace against real reasoning history`,
     ).toBe(true);
 
     const toolCallId = "call_namespaced_tool";
@@ -545,7 +689,6 @@ describe("OpenAI Agents SDK — Responses API integration", () => {
     const session = new DurableCompactionSession({
       underlyingSession: store,
       client: new OpenAI(),
-      model: MODEL,
     });
 
     const compactionResult = await session

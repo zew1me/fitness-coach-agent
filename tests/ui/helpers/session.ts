@@ -9,8 +9,8 @@
  *   - GET  /api/engine/get-athlete-summary → a minimal onboarding profile
  *   - GET  /api/intervals/status           → not connected
  *   - GET  /api/strava/status              → not connected
- *   - POST /api/chat/attachments/presign   → a presign that points at example.com
- *   - PUT  https://example.com/upload      → 200 (hermetic upload sink)
+ *   - POST /api/chat/attachments/presign   → an upload intent (object key only)
+ *   - POST /api/chat/attachments/upload    → 200 (hermetic proxy-upload sink)
  *
  * Specs that need a populated thread or a streaming turn should layer
  * additional `page.route(...)` calls AFTER calling this helper — later routes
@@ -102,21 +102,68 @@ export async function mockAuthenticatedSession(page: Page): Promise<void> {
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        upload_url: "https://example.com/upload",
+        // Browsers upload through the backend proxy; no storage URL is issued (#98).
+        upload_url: "",
         object_key: "test-file-key",
         public_url: "https://example.com/test-image.png",
-        method: "PUT",
+        method: "POST",
         headers: {},
       }),
     }),
   );
 
-  // Intercept the actual file upload so tests are hermetic.
-  await page.route("https://example.com/upload", (route) =>
-    route.fulfill({ status: 200 }),
+  // Intercept the proxied file upload so tests are hermetic.
+  await page.route("**/api/chat/attachments/upload", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        upload_url: "",
+        object_key: "test-file-key",
+        public_url: "https://example.com/test-image.png",
+        method: "POST",
+        headers: {},
+      }),
+    }),
   );
 }
 
 /** A real 1×1 transparent PNG, base64-encoded — handy for attachment specs. */
 export const ONE_BY_ONE_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+/**
+ * Serve a completed-profile thread of `count` alternating user/assistant
+ * messages ("Message <i>: keep it steady."), tall enough to overflow a phone.
+ * Layer it AFTER `mockAuthenticatedSession` so it overrides the empty thread.
+ */
+export async function mockLongThread(page: Page, count = 40): Promise<void> {
+  await page.route("**/api/chat/thread", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        attachments_enabled: true,
+        next_cursor: null,
+        profile_complete: true,
+        thread: {
+          id: "thread-test-1",
+          user_id: TEST_USER_ID,
+          state: {},
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+          messages: Array.from({ length: count }, (_, i) => ({
+            id: `msg-${i}`,
+            role: i % 2 === 0 ? "user" : "assistant",
+            thread_id: "thread-test-1",
+            user_id: TEST_USER_ID,
+            created_at: "2026-01-01T00:00:00Z",
+            metadata: {},
+            attachments: [],
+            parts: [{ type: "text", text: `Message ${i}: keep it steady.` }],
+          })),
+        },
+      }),
+    }),
+  );
+}

@@ -95,8 +95,10 @@ Agents SDK item shapes and raw OpenAI Responses API shapes:
 
 - `unsupportedFileContentToText`, `prepareFunctionItemForModelInput` — run on
   **every model turn** (not just compaction) via
-  `prepareHistoryItemForModelInput()`, which is why this file isn't named
-  compaction-specific.
+  `prepareHistoryItemForModelInput()`. The latter restores raw compacted
+  `function_call_output` items to SDK `function_call_result` items, including
+  their call IDs and structured text/image/file output, so retained tool-call
+  pairs remain replayable. This is why the file isn't named compaction-specific.
 - `toResponsesCompactInputItem`, `sanitizeResponsesCompactInputItem` — used
   only by `DurableCompactionSession` to build the `responses.compact` request.
 
@@ -126,21 +128,103 @@ implements `OpenAIResponsesCompactionAwareSession`. Also home to
 only matters for compaction's trigger conditions. The key method:
 
 ```text
-runCompaction(args?) → OpenAIResponsesCompactionResult | null
+runCompaction(args?)              → OpenAIResponsesCompactionResult | null   (SDK post-turn, explicit callers)
+runPreTurnCompaction(projected)   → OpenAIResponsesCompactionResult | null   (orchestrator, before each turn)
 ```
 
 Trigger conditions (any one is sufficient):
 
-- `args.force === true` (explicit forced compaction)
-- `estimatedTokens >= autoCompactTokens` (default 120 000)
+- `args.force === true` (explicit forced compaction; bypasses every check below)
+- `estimatedTokens >= autoCompactTokens` (default 60 000), measured on stored
+  history after a turn and on the projected request before one
 - `nonUserItemCount >= autoCompactNonUserItems` (default 40)
+
+### Progress guard: compact only when it can shrink history
+
+`responses.compact` returns "a list of all user messages, followed by a single
+compaction item" (`CompactedResponse.output` in the `openai` SDK). It folds
+only assistant, tool call/result, and reasoning items. Every athlete message
+survives verbatim, so on a long-lived thread retained user messages alone can
+exceed the token threshold. Before this guard, a window that was already "user
+messages + one compaction item" kept tripping the threshold. Each turn then sent
+the whole window to compaction twice: a pre-turn no-op (in production 68 of 68
+forced compactions returned the same item count, averaging 8.9 s before the
+first token) and a post-turn pass that folded only the newest turn.
+
+`estimateFoldableContext` counts stored items that are neither user messages
+nor compaction items. A triggered compaction is skipped, and logged as
+`coach compaction skipped`, when:
+
+- `nothing_to_fold`: there are no foldable items. This applies to every
+  non-forced trigger.
+- `below_min_gain`: the trigger was the token threshold alone, and foldable
+  items are below a quarter of it (15 000 estimated tokens by default). Each
+  compaction re-sends the whole window, so folding a few thousand tokens every
+  turn costs more TPM and latency than carrying them for a few turns. The
+  non-user-item trigger is exempt; it still bounds how many items accumulate.
+
+Skip logs carry `check: pre_turn | sdk` and byte/item attributes. Keys
+containing `tokens` are not queryable in Sentry Logs, so the skip log avoids them.
+The minimum gain also applies before a turn. A failed turn that ran tools keeps
+its items, so foldable history keeps growing toward the gain and item triggers.
+A rolled-back turn leaves history unchanged, and compacting it would re-send the
+whole window to save less than the minimum per request.
+
+This mirrors pi's `prepareCompaction`, which declines to compact when there is
+nothing to summarize.
+
+Neither a skipped nor a successful compaction guarantees that the lead request
+fits, because retained user messages never shrink. If the lead request is
+rejected for exceeding the context window before anything streamed or any tool
+ran, the ladder rolls durable state back to the turn's baseline and retries the
+same tier once without stored history. This is the same stateless mode that
+durable-session setup degrades to (`retryStatelessly` in
+`lib/agent/lead-model-ladder.ts`, modelled on pi's one-shot
+`_overflowRecoveryAttempted`). A second overflow is not retried. It does not lower the retained-user-message floor itself.
+That needs compaction that can summarize user turns (head+tail, #563).
+
+The token threshold is intentionally well below the model context window. A
+single coach turn can replay durable history through the delegation planner,
+the lead coach, and a post-tool follow-up in the same one-minute quota window.
+Compacting around 60 000 estimated history tokens leaves headroom for those
+additional requests under the current 200 000 TPM model quota; waiting until a
+context-window threshold would allow one turn to consume the quota several
+times over.
+
+`estimateStoredContext` currently estimates from serialized UTF-8 bytes. Every
+completed compaction compares the API's authoritative `usage.input_tokens` with
+both the raw stored-item estimate (`stored_*`) used by the trigger and the
+sanitized Responses request estimate (`prepared_*`). Each series logs
+`*_estimate_minus_actual_tokens`, `*_estimate_error_percent`, and
+`*_estimated_to_actual_ratio`, so request-shape sanitization can be separated
+from token-estimation error. Positive signed error means the estimate was
+conservative; negative means it under-counted. Collect at least seven days of
+production samples before applying a correction factor or replacing the
+estimator, then re-derive both the compaction and cold-seed budgets from the
+calibrated token count rather than guessing from JSON shape.
+
+This telemetry (`coach compaction complete`) is written through the turn's
+injected logger (`DurableCompactionSession`'s `logger` option, set by the
+orchestrator), falling back to `defaultLogger` from `lib/logger.ts` when none is
+supplied, so it reaches both Sentry Logs and the console.
+
+`responses.compact` output is the **canonical replacement window**. OpenAI may
+retain prior messages or tool-call pairs alongside its opaque compaction item,
+but does not guarantee that any particular input item survives. The app stores
+the returned output wholesale with `replaceAll`; it never appends dropped input
+items or reconstructs the pre-compaction transcript. Splicing old items back in
+would undo compaction and could produce duplicate or otherwise invalid history.
+New turn items are appended normally only after this replacement is complete.
 
 Safety guard: if `responses.compact` returns an empty array the method **throws**
 rather than replacing durable context with nothing. This prevents a model error
 or API glitch from silently erasing the conversation.
 
-Compaction defaults to `gpt-5.6-luna`, the cost-sensitive GPT-5.6 tier, unless
-the session supplies an explicit model override.
+Compaction defaults to `gpt-6-luna` unless
+the session supplies an explicit model override. Its raw OpenAI client allows four
+retries (and honors provider `Retry-After` guidance) so transient rate limits do not
+unnecessarily abort the pre-turn compaction step. Compaction does not use the
+user-facing coach model fallback ladder.
 
 **`previous_response_id` is never sent to `responses.compact`.** This session's
 `input` (built by `buildCompactionInput` from the Supabase-stored `items`) is
@@ -165,25 +249,140 @@ a per-environment data migration.
 
 ---
 
+## Provider storage and encrypted reasoning replay
+
+All coach model stages use `buildModelSettings()` with `store: false` and
+`include: ["reasoning.encrypted_content"]`. Supabase, not OpenAI's response
+store, owns the replay log. Explicitly requesting ciphertext keeps reasoning
+self-contained across unstored turns, including tool follow-ups.
+
+Do not mix unstored/compacted reasoning into stored model calls. A synthetic
+three-call reproduction (unstored → stored → stored) fails on the last call
+with `409 item_conflict: An input item conflicts with an existing record.`
+The same history succeeds again with `store: false`, without clearing the
+session, stripping reasoning, or changing its item IDs. This is distinct from
+duplicate IDs inside one request; `dedupeItemsById` cannot fix it.
+
+This setting also lets existing affected sessions recover on replay without
+rewriting `chat_model_states` or the athlete-visible transcript. It does not
+change the separate `responses.compact` request contract described above.
+
 ## Compaction flow (one turn)
 
 ```text
 1. Acquire lease  →  POST /api/chat/model-state/lease
 2. Load state     →  GET  /api/chat/model-state
-3. Project token estimate for stored items + incoming messages
-4. If estimate ≥ 220 000 tokens  →  force runCompaction() before agent run
-      └─ hard limit 260 000: if compaction fails, throw (turn aborted)
-      └─ soft limit 220 000: log Sentry warning, continue with uncompacted context
+3. On a cold session, seed only the newest transcript suffix that fits the
+   60 000-token compaction threshold, then project stored items + incoming messages
+4. Run the pre-turn compaction check on every turn
+      ├─ triggered when stored history has ≥ 40 non-user items, or the
+      │  projection is ≥ 60 000 estimated tokens
+      ├─ skip (and log why) when stored history has nothing to fold
+      ├─ when the projection alone triggered, also skip until stored history
+      │  has ≥ 15 000 foldable estimated tokens
+      └─ if required compaction fails, degrade to stateless (turn still answers),
+         except a 409 conflict or aborted signal still ends the turn
 5. Agent runs     →  SDK appends items via addItems() during the turn
-6. After the turn, auto-compaction runs if thresholds are hit
+      └─ lead model honors provider retry delays up to 8 seconds, then falls back
+         only if no stream event, response text, or tool call has started; a
+         fallback first rolls durable state back to its pre-lead baseline with
+         replaceAll (runLeadModelLadder in lib/agent/lead-model-ladder.ts)
+      └─ longer provider delays skip the in-request retry; if every tier is exhausted,
+         the athlete-visible error reports the longest provider wait seen across the ladder
+6. After a successful turn, auto-compaction runs if the same thresholds and
+   progress guard allow it
 7. Release lease  →  DELETE /api/chat/model-state/lease  (always in finally)
+
+The pre-turn check is required even though the SDK also compacts after a
+successful turn. A turn that exceeds TPM can fail after appending tool-call
+items but before the SDK reaches post-turn compaction. If the next request only
+checks a high context-window threshold, the durable state becomes trapped in a
+fail/retry loop. Pre-turn compaction lets that state recover; if the compaction
+request itself is rate-limited, stateless degradation prevents a user-visible
+failure and leaves the stored state intact for a later retry. As with every
+durable setup step, a 409 conflict or aborted signal still ends the turn because
+continuing without ownership would be unsafe.
 ```
 
-Thresholds are declared in `lib/agent/orchestrator.ts` (forced pre-turn
-compaction at soft and hard limit of tokens) and in the `DurableCompactionSession`
-constructor defaults (auto-compaction at N tokens or M non-user items).
+Thresholds are declared by `DurableCompactionSession` and reused by the
+orchestrator for its projected pre-turn check. Compaction runs at the token
+threshold or the non-user-item threshold. Before a turn, the token threshold is
+measured on the projection (stored history plus the incoming turn), while the
+progress guard is measured on stored history, the only part compaction
+rewrites. Size-triggered pre-turn compactions keep their historical `forced`
+telemetry label.
+
+### Setup is best-effort — only a 409 or an abort ends the turn
+
+A durable session is an optimisation, not a prerequisite for answering the
+athlete, so **every** step of steps 1–4 above shares one failure policy: log,
+tag the Sentry event `degrading: "true"` with the failing `step`
+(`seed` / `project` / `compact`), and run the turn statelessly
+(`prepareDurableSession` in `lib/agent/orchestrator.ts`). The warning goes
+through the turn's injected logger (`lib/logger.ts`), which by default writes it
+to both Sentry Logs and the console (Vercel runtime logs), so a degraded turn
+stays visible even when Sentry's transport is the thing failing. Exactly two failures
+still end the turn, because in both cases continuing is unsafe rather than
+merely degraded:
+
+- **Any 409** — another turn owns this chat's session, and two turns writing the
+  same durable state concurrently would corrupt it. This covers both lease
+  acquisition and a `ModelStateError` with `status === 409` escaping a setup
+  write (`addItems` while seeding, `replaceAll` during forced compaction), which
+  means the CAS/lease check rejected the write after exhausting its retries.
+- **An aborted signal** — the caller cancelled, or renewal lost the lease
+  mid-turn (`onLeaseLost`), so this turn no longer owns what it is writing.
+
+The same abort rule holds after setup. The delegation planner and every
+specialist run receive the turn's effective signal (`effectiveSignal`, the
+caller's signal combined with the lease abort), so an abort cancels their model
+calls. It also propagates out of `planDelegation` and `consultSpecialists` instead
+of degrading to a lead-only turn, which would replay durable history through the
+lead on a turn that no longer owns its session.
+
+Degrading costs this turn's items: they never reach `chat_model_states`, and in
+the `session` context strategy the model sees only the latest user turn plus
+athlete context. That is deliberate and **recoverable** — stored state is left
+untouched, so the next turn seeds from the full transcript (a cold seed only
+happens when stored items are empty) or retries compaction normally. Partial
+seeding was considered and rejected: it would write a truncated history that is
+never re-seeded, trading a one-turn degradation for permanent context loss.
+
+For the same reason `DurableCompactionSession` builds its `OpenAI` client
+lazily, on first compaction rather than in the constructor — `new OpenAI()`
+throws without credentials, and most turns never reach a compaction threshold at
+all. See issue #408.
 
 ---
+
+## Fresh data-change context (#591)
+
+Activity/recovery writes capture payload-free `coach_data_changes` events in the same database
+transaction as the saved record. `get-athlete-summary` includes a bounded snapshot of pending events
+for the authenticated athlete's current thread. The lead coach instructions are rebuilt with that
+snapshot on every turn, outside `chat_model_states.items`, in session, full-history, and degraded
+stateless modes. These application events are not athlete messages and never start model turns.
+They coalesce committed records by source/type/date range, distinguish created from updated records,
+and direct the coach to fetch current activities rather than trust stale attachment status. They do
+not claim a whole batch succeeded or describe failed attempts. Recovery notices use the fresh
+`recent_recovery` bundle; an omitted historical day is not evidence that a write failed.
+
+Delivery is at-least-once until a successful reply is persisted. `persistAssistantMessage` includes
+only the exact pre-turn `event_ids` in `metadata.data_change_event_ids` when `finish_reason` is
+`stop`. Failed/aborted turns and failed transcript writes cannot acknowledge events. The SQL reader
+excludes an event only when it finds that event ID on a successful assistant reply in the same
+owning thread. Imports committed during streaming or outside the 256-event page remain pending.
+Concurrent/retried successful receipts are harmless; no global timestamp/sequence watermark can
+skip a late-committing transaction. Compaction never touches receipts in `chat_messages` or notices
+in `coach_data_changes`. No acknowledgement is written into compactable items.
+
+The schema currently permits one thread per athlete. If that thread is recreated, its old receipts
+do not apply and the new thread sees pending historical events (with a bounded page and explicit
+`has_more` flag). With no thread, events remain pending without creating one. A permanent fresh-read
+instruction also survives after acknowledgement/compaction: never infer missing training solely
+from old chat upload status. This is application-context delivery, not a visible timeline alert or
+an exactly-once guarantee of what the model chooses to say. Activity-file deduplication and import
+batch failure tracking remain separate concerns.
 
 ## Coaching memory
 
@@ -195,18 +394,27 @@ Operations on `coaching_memory` go through
 `SupabaseAgentSession.updateCoachingMemory()` which merges updates via
 `applyMemoryOperation()` in the same CAS write.
 
+`update_coaching_memory` exports a strict provider schema from the same Zod
+validator it runs before writing. This preserves constraints the Agents SDK’s
+Zod conversion omits (for example, at least one source message ID). Unused
+fields can be null or omitted and are not persisted as null. Validation
+failures report field paths and codes to Sentry without arguments; the SDK’s
+tool-data redaction remains enabled.
+
 ---
 
 ## Tests
 
-| File                                           | What it covers                                                                                                                      |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `tests/web/supabase-agent-session.test.ts`     | Unit: CAS retries, replaceAll, coaching memory isolation                                                                            |
-| `tests/web/durable-compaction-session.test.ts` | Unit: DurableCompactionSession trigger thresholds, provider-metadata stripping, compact API shape conversion, estimateStoredContext |
-| `tests/web/real-durable-session.test.ts`       | Integration: full turn round-trip with fake repo                                                                                    |
-| `tests/web/coaching-memory.test.ts`            | Memory operation types and merge logic                                                                                              |
-| `tests/python/test_supabase_repo.py`           | Repo CAS, stale-version rejection, lease acquisition/release, transcript isolation                                                  |
-| `tests/python/test_chat_service.py`            | Service layer: model state CRUD, lease service methods                                                                              |
+| File                                           | What it covers                                                                                                                                                                                                                                                         |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tests/web/supabase-agent-session.test.ts`     | Unit: CAS retries, exact `replaceAll`, coaching-memory isolation, and deterministic replay conversion for optionally retained raw tool pairs                                                                                                                           |
+| `tests/web/durable-compaction-session.test.ts` | Unit: canonical output replacement, trigger thresholds, the progress guard, provider-metadata stripping, compact API shape conversion, and context estimates                                                                                                           |
+| `tests/web/orchestrator.test.ts`               | Turn-level: durable setup degrades to stateless on unreadable model state, unfetchable transcript, and failed required pre-turn compaction; skips no-op pre-turn compaction; wrapped post-tool 429s produce a deterministic acknowledgement; still aborts on 409/abort |
+| `tests/integration/oai-agents.test.ts`         | Live OpenAI: compaction API compatibility and continuation from the canonical compacted window; never assumes retention of a particular input item                                                                                                                     |
+| `tests/web/real-durable-session.test.ts`       | Optional live continuity probe with delegation and prior-detail recall                                                                                                                                                                                                 |
+| `tests/web/coaching-memory.test.ts`            | Memory operation types and merge logic                                                                                                                                                                                                                                 |
+| `tests/python/test_supabase_repo.py`           | Repo CAS, stale-version rejection, lease acquisition/release, transcript isolation                                                                                                                                                                                     |
+| `tests/python/test_chat_service.py`            | Service layer: model state CRUD, lease service methods                                                                                                                                                                                                                 |
 
 The `@pytest.mark.db` tests (live DB) are excluded from the default `pytest`
 run (`addopts = "-m 'not db'"` in `pyproject.toml`). Run them explicitly with

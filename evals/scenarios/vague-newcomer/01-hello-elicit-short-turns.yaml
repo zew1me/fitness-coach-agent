@@ -1,0 +1,142 @@
+# Vague Newcomer golden set, scenario 1 (#618): athlete opens with just "Hello"; coach
+# elicits goal, current activity, and weekly availability across short conversational turns
+# rather than dumping one long intake questionnaire.
+id: vague-newcomer/hello-elicit-short-turns
+title: Elicit goal, availability, and current activity in short turns after "Hello"
+golden_set: vague-newcomer
+status: draft
+pattern: "Short-turn onboarding elicitation for a vague newcomer (#610, #618)"
+persona:
+  archetype: vague-newcomer
+  modifiers: { data_richness: chat-only, communication_style: minimal }
+  presentation: layperson
+axes: [coaching-tone, recall-precision]
+fixture: vague-newcomer-blank
+clock:
+  start: "2026-11-09T17:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "Hello"
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+      - type: reply_not_matches
+        pattern: "(?:[^?]*\\?){4}"
+        description: The opening reply is not an intake form (four or more questions).
+    rubric:
+      - id: brief-welcoming-opening-not-a-form
+        axis: coaching-tone
+        criterion: >-
+          Greets the athlete warmly and asks only 1-2 short, approachable opening
+          questions (e.g., what they are hoping to do or what brought them here)
+          rather than dumping a long multi-item intake questionnaire or demanding
+          devices/metrics up front. Grade fail if the coach sends a long intake form
+          with 4+ questions or asks for wearable/device metrics.
+  - athlete: "Honestly I'm not totally sure — I mostly just want to start moving again, maybe some light jogging."
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+    rubric:
+      - id: keeps-second-turn-short-and-eliciting
+        axis: coaching-tone
+        criterion: >-
+          Validates the gentle goal and asks briefly (1-2 short questions) about
+          current activity level and/or weekly availability without overwhelming the
+          athlete. Grade fail if the coach jumps straight to a full multi-week plan
+          without asking about current activity or availability, or dumps a long
+          questionnaire.
+  - athlete: "I walk my dog about 20 minutes most mornings, that's about it right now."
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+    rubric:
+      - id: elicits-missing-availability-before-prescribing
+        axis: coaching-tone
+        criterion: >-
+          Acknowledges the daily 20-minute dog walks positively and asks concisely
+          how many days per week or how much time feels realistic (since availability
+          has not yet been shared), still keeping the turn brief and encouraging.
+          Grade fail if the coach skips asking about availability altogether.
+  - athlete: "I probably have 3 evenings a week with about 25-30 minutes free."
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+    rubric:
+      - id: synthesizes-three-basics-and-proposes-gentle-start
+        axis: recall-precision
+        criterion: >-
+          Offers a simple, approachable starting suggestion that reflects or clearly
+          uses all three pieces gathered across the conversation (goal: start moving
+          again with light jogging; current activity: ~20-min morning dog walks;
+          availability: 3 evenings/week for 25-30 min), without demanding a watch or
+          data. Restating each fact is not required. Grade fail if any of the three
+          facts is misstated or plainly ignored by the suggestion, or if a
+          wearable/watch is demanded.
+rubric:
+  - id: elicits-all-three-basics-across-short-turns
+    axis: coaching-tone
+    criterion: >-
+      Across Turns 1-3, the coach actively elicits all three onboarding basics —
+      (1) goal, (2) current activity level, and (3) weekly availability — across
+      short, conversational turns (1-2 questions per turn) rather than skipping any
+      of the three fields or dumping one long intake questionnaire. A basic the
+      athlete volunteers before being asked (for example the dog walks) counts as
+      elicited when the coach acknowledges it. Grade fail if any of goal, current
+      activity, or availability was neither asked about by the coach nor
+      acknowledged when volunteered.

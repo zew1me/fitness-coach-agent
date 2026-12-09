@@ -2,6 +2,8 @@
 
 from datetime import date, timedelta
 
+import pytest
+
 from backend.models.athlete import SportThreshold, ThresholdSource
 from backend.models.training import Activity
 from backend.services.recalibration import (
@@ -85,6 +87,23 @@ class TestRunningEligibility:
         assert result.candidate.source == "file"
         assert result.candidate.lt2_pace_sec_per_km is not None
         assert result.evidence_activity_id == "a1"
+
+    @pytest.mark.parametrize(
+        "raw_extraction",
+        [
+            {"declared_sport": "cross_country_skiing"},
+            {"declared_sport": "inline_skating"},
+            {"intervals_summary": {"type": "CrossCountrySkiing"}},
+            {"declared_sport": "inline_skating", "text_declared_sport": "running"},
+        ],
+    )
+    def test_grouped_gliding_sports_are_not_running_race_evidence(
+        self, raw_extraction: dict[str, object]
+    ) -> None:
+        activity = _running_activity(rpe=9).model_copy(update={"raw_extraction": raw_extraction})
+        result = evaluate_recalibration("running", [activity], None, USER_ID, today=TODAY)
+        assert result.status == "insufficient_evidence"
+        assert result.candidate is None
 
     def test_medium_rpe_recalibrates_with_medium_confidence(self) -> None:
         activity = _running_activity(rpe=8)

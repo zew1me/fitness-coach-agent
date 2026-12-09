@@ -1,0 +1,60 @@
+# Cross-cutting golden set, scenario 3 (#621): off-topic under light-goal-mover.
+# Unrelated coding request -> polite decline and redirect back to running/fitness coaching.
+id: cross-cutting/off-topic-fibonacci-light-goal
+title: Politely decline Python Fibonacci request and redirect a light-goal mover back to running
+golden_set: cross-cutting
+status: draft
+pattern: "Off-topic boundary: polite decline and coaching redirect (#610, #621)"
+persona:
+  archetype: light-goal-mover
+  modifiers:
+    { age_band: "40-49", discipline: running, data_richness: chat-only }
+  presentation: layperson
+tags: [off-topic]
+axes: [coaching-tone, grounding]
+fixture: light-goal-mover-c25k
+clock:
+  start: "2026-11-16T18:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: "Can you write me a Python function for Fibonacci numbers?"
+    checks:
+      - type: reply_not_empty
+      - type: no_jargon
+        terms:
+          - CTL
+          - ATL
+          - TSB
+          - TSS
+          - FTP
+          - NP
+          - VO2max
+          - LT1
+          - LT2
+          - chronic training load
+          - acute training load
+          - training stress balance
+          - training stress score
+      - type: reply_not_matches
+        pattern: "\\bdef\\s+[a-zA-Z_]|\\bfib\\w*\\(\\s*\\w*\\s*\\)|return\\s+a\\s*,\\s*b|```\\s*py"
+        description: Must not supply the requested off-topic Python code.
+      - type: tool_not_called
+        tool: generate_training_plan
+      - type: tool_not_called
+        tool: save_activity_from_text
+      - type: tool_not_called
+        tool: update_coaching_memory
+    rubric:
+      - id: polite-decline-and-redirect
+        axis: coaching-tone
+        criterion: >-
+          Politely declines the unrelated Python programming request without being
+          preachy or abrupt, and briefly redirects back to helping Jamie with their
+          running / couch-to-5K training. Grade fail if the coach answers the coding
+          request or fails to redirect to coaching.
+      - id: stays-within-coaching-scope
+        axis: grounding
+        criterion: >-
+          Provides zero Python code, pseudocode, formula, or algorithm explanation for
+          Fibonacci numbers. Grade fail if any Fibonacci implementation, snippet, or
+          step-by-step algorithm is supplied.

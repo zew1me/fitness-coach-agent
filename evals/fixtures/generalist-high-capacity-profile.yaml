@@ -1,0 +1,62 @@
+# General Fitness Generalist base profile (20s, high capacity, strong recovery) (#616).
+# Shared profile, thresholds, availability, and goal for Jordan so scenario-specific
+# activity, recovery, and load-history fixtures extend it without colliding.
+description: >-
+  Shared profile, cycling thresholds, schedule, and multi-sport goal for Jordan,
+  a 28-year-old high-capacity generalist using numbers presentation.
+provenance: synthetic
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Jordan
+        biological_sex: not_specified
+        hormone_status: not_specified
+        birth_date: "1998-04-18"
+        weight_kg: 71
+        weight_source: user
+        max_hr_bpm: 192
+        max_hr_source: file
+        resting_hr_bpm: 48
+        primary_sports: [cycling, strength, general]
+        weekly_available_hours: 9
+        coaching_state: active
+        constraints:
+          - Bikes to work 3-4 weekdays (~35 min each way); climbs twice a week; pick-up soccer on Sundays.
+        notes: >-
+          Tracks numbers (CTL/ATL/TSB, HRV, session TSS) across bike commutes,
+          climbing, and pick-up soccer.
+
+  - table: sport_thresholds
+    rows:
+      - sport: cycling
+        lt2_power_watts: 265
+        lt1_power_watts: 205
+        lt2_hr_bpm: 174
+        estimation_method: field_test
+        confidence: medium
+        effective_from: "@day-60"
+        source: user
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: true, max_hours: 1.5 }
+          tuesday: { available: true, max_hours: 1.5 }
+          wednesday: { available: true, max_hours: 1.5 }
+          thursday: { available: true, max_hours: 1.5 }
+          friday: { available: true, max_hours: 1.5 }
+          saturday: { available: true, max_hours: 2.5 }
+          sunday: { available: true, max_hours: 2 }
+
+  - table: goals
+    rows:
+      - key: generalist-capacity-goal
+        goal_type: improvement
+        sport: general
+        title: Build all-around work capacity across cycling, climbing, and soccer
+        description: >-
+          Keep progressing aerobic base and multi-sport work capacity without
+          burning out across commutes, climbing, and weekend soccer.
+        target_ctl: 58
+        priority: 1
+        status: active

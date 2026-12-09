@@ -18,6 +18,7 @@ _REASONING_CAPABLE_MODEL_PREFIXES: frozenset[str] = frozenset(
         "o3",  # o3, o3-mini — and newer o3 variants
         "o4",  # o4-mini — and newer o4 variants
         "gpt-5",  # gpt-5, gpt-5-mini, gpt-5.6-luna — and newer gpt-5 variants
+        "gpt-6",  # GPT-6 Luna supports reasoning, including low effort.
     }
 )
 
@@ -27,16 +28,27 @@ class Settings(BaseSettings):
     app_base_url: str = ""  # leave blank on Vercel preview; set explicitly for production
     app_jwt_secret: str = "replace-me"
     openai_api_key: str | None = None
-    openai_activity_text_model: str = "gpt-5.6-sol"
+    openai_max_retries: int = 4
+    openai_activity_text_model: str = "gpt-6.1-sol"
     openai_activity_text_timeout_seconds: float = 60.0
-    openai_vision_model: str = "gpt-5.6-luna"
+    openai_vision_model: str = "gpt-6-luna"
     openai_vision_timeout_seconds: float = 45.0
-    # gpt-5.x vision is a reasoning model: reasoning draws down the output budget, so keep
+    # Ceiling on one _call_vision, retries included. openai_max_retries applies per
+    # request, so retries alone could hold a serverless request for minutes; a
+    # screenshot is best-effort, so give up and return "no data" instead.
+    openai_vision_total_timeout_seconds: float = 90.0
+    # Vision uses a reasoning model: reasoning draws down the output budget, so keep
     # this generous — a truncated response is invalid even under strict structured outputs.
     openai_vision_max_output_tokens: int = 8000
     # Keep reasoning light: screenshot extraction is a perception task, not a reasoning one.
     # Low effort leaves more of the token budget for output and reduces latency.
     openai_vision_reasoning_effort: Literal["minimal", "low", "medium", "high"] = "low"
+    # Screenshot analysis classifies and extracts in a single vision call. The old
+    # two-call pipeline ran a whole extra model round-trip just to choose the second
+    # call's schema, which measured as roughly 40% of the endpoint's wall clock.
+    # Set this to true to fall back to that pipeline if single-call extraction quality
+    # regresses; remove the flag and the legacy path once a release has confirmed it.
+    screenshot_legacy_two_call_analysis: bool = False
     intervals_client_id: str = ""
     intervals_client_secret: str = ""
     intervals_token_encryption_secret: str = ""
@@ -85,7 +97,11 @@ class Settings(BaseSettings):
             )
         return stripped
 
-    @field_validator("openai_activity_text_timeout_seconds", "openai_vision_timeout_seconds")
+    @field_validator(
+        "openai_activity_text_timeout_seconds",
+        "openai_vision_timeout_seconds",
+        "openai_vision_total_timeout_seconds",
+    )
     @classmethod
     def validate_openai_timeout(cls, v: float) -> float:
         if not math.isfinite(v) or v <= 0:
@@ -99,6 +115,13 @@ class Settings(BaseSettings):
             raise ValueError("openai_vision_max_output_tokens must be a positive integer")
         return v
 
+    @field_validator("openai_max_retries")
+    @classmethod
+    def validate_openai_max_retries(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError("openai_max_retries must be a non-negative integer")
+        return v
+
     @field_validator("openai_vision_reasoning_effort", mode="before")
     @classmethod
     def normalize_vision_reasoning_effort(cls, v: object) -> object:
@@ -106,6 +129,26 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return v.strip().lower()
         return v
+
+    @model_validator(mode="after")
+    def validate_vision_effort_for_model(self) -> Self:
+        model = self.openai_vision_model
+        effort = self.openai_vision_reasoning_effort
+        # These GPT-6 models support low and above, but not minimal. Include dated
+        # snapshots while retaining existing settings for other model families.
+        gpt6_models = ("gpt-6-luna", "gpt-6-sol", "gpt-6-astra", "gpt-6.1-terra", "gpt-6.1-sol")
+        if effort == "minimal" and any(
+            model == name or model.startswith(name + "-") for name in gpt6_models
+        ):
+            # Migrate a legacy effort override when the model follows our default.
+            # Explicit model choices from init, env, or .env must remain fail-closed.
+            if "openai_vision_model" not in self.model_fields_set:
+                self.openai_vision_reasoning_effort = "low"
+            else:
+                raise ValueError(
+                    f"openai_vision_reasoning_effort {effort!r} is not supported by {model}"
+                )
+        return self
 
     r2_account_id: str | None = None
     r2_access_key_id: str | None = None

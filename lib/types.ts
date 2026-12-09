@@ -57,7 +57,15 @@ export type StravaConnectionStatus = {
   authorization_version?: string | null | undefined;
 };
 
+export type StravaSyncCursor = {
+  before: number;
+  days: number;
+  page: number;
+  offset: number;
+};
+
 export type StravaSyncResponse = {
+  next_cursor: StravaSyncCursor | null;
   activities: Record<string, unknown>[];
   skipped_duplicates: number;
   skipped_invalid: number;
@@ -110,8 +118,8 @@ export type MessageAttachment = Record<string, unknown>;
 
 export type ChatMessage = {
   attachments: MessageAttachment[];
-  // `content` is a denormalized text mirror kept during the parts-JSON
-  // migration window; renderers should drive off `parts` instead.
+  // Legacy plain-text body. The API no longer returns it (#303), so it is only
+  // ever the schema default; renderers drive off `parts`.
   content?: string;
   created_at: string;
   id: string;
@@ -120,10 +128,9 @@ export type ChatMessage = {
     pending_profile_field?: string | null;
     plan?: AdaptedPlan;
   } & Record<string, unknown>;
-  // The chat-parts backfill migration guarantees `parts` is non-empty on every persisted
-  // row. Optional here only because legacy in-flight payloads (tests, transient
-  // local mocks) may omit it; the renderer's `deriveParts` shim covers those.
-  parts?: MessagePart[];
+  // Always present: the backend serializes `parts` on every message, and
+  // `chatMessageSchema` defaults it for any payload that omits it.
+  parts: MessagePart[];
   role: "user" | "assistant";
   thread_id: string;
   user_id: string;

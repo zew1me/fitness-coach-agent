@@ -1,0 +1,37 @@
+{
+  "$schema": "https://unpkg.com/knip/schema.json",
+  "ignoreExportsUsedInFile": true,
+  "ignoreDependencies": [
+    // eslint.config.mjs loads both by name through FlatCompat's `extends("next/core-web-vitals")`
+    // string, which static import analysis cannot follow.
+    "@next/eslint-plugin-next",
+    "eslint-config-next",
+    // CodeGraph is invoked through documented bunx commands, which static import analysis cannot see.
+    "@colbymchenry/codegraph",
+    // ast-grep is run as a CLI from package.json scripts and lefthook, never imported, so knip
+    // cannot tie the `ast-grep` binary back to the package that provides it.
+    "@ast-grep/cli"
+  ],
+  // Local tool, agent and build-output directories, not project source.
+  "ignore": [
+    ".worktrees/**",
+    ".codex/**",
+    ".agents/**",
+    ".claude/**",
+    ".serena/**",
+    ".remember/**",
+    ".cache/**",
+    ".dev/**",
+    ".uv-cache/**",
+    ".venv/**",
+    ".vercel/**",
+    ".next/**",
+    // React Doctor's CLI loads doctor.config.ts by name; nothing imports it, so
+    // knip would otherwise report it as an unused file.
+    "doctor.config.ts"
+  ],
+  // Both are run as CLIs from package.json scripts and lefthook, never imported, so
+  // knip cannot tie the binary back to the package that provides it.
+  "ignoreBinaries": ["uv", "ast-grep"],
+  "lefthook": false
+}

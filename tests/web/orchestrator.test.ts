@@ -1,14 +1,25 @@
+import type { AgentInputItem } from "@openai/agents";
 import type { UIMessage } from "ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { planSpecialistDelegation } from "../../lib/agent/delegation-planner";
+import {
+  DEFAULT_AUTO_COMPACT_TOKENS,
+  estimateStoredContext,
+} from "../../lib/agent/durable-compaction-session";
+import { modelCircuitBreaker } from "../../lib/agent/model-circuit-breaker";
 import {
   CHAT_TURN_LEASE_RENEW_INTERVAL_MS,
   streamCoachTurn,
 } from "../../lib/agent/orchestrator";
 import { runSpecialists } from "../../lib/agent/specialists";
 import { buildLeadCoachPrompt } from "../../lib/agent/system-prompt";
+import {
+  FINAL_RESPONSE_INSTRUCTION,
+  ToolRoundBudget,
+} from "../../lib/agent/tool-round-budget";
 
-import { athleteContextFixture } from "./agent-fixtures";
+import { athleteContextFixture, dataChangesFixture } from "./agent-fixtures";
 
 type AgentEvent = {
   data?: Record<string, unknown>;
@@ -23,6 +34,22 @@ type CoachToolForTest = {
   }) => boolean;
   name: string;
 };
+
+const sentryMocks = vi.hoisted(() => ({
+  captureException: vi.fn(),
+  captureMessage: vi.fn(),
+  getActiveSpan: vi.fn(() => ({ setAttribute: vi.fn() })),
+  logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() },
+  startSpan: vi.fn((_options: unknown, callback: () => Promise<unknown>) =>
+    callback(),
+  ),
+}));
+
+const tavilyMocks = vi.hoisted(() => ({
+  close: vi.fn(() => Promise.resolve()),
+  connect: vi.fn(() => Promise.resolve()),
+  listTools: vi.fn(() => Promise.resolve([])),
+}));
 
 const orchestratorMocks = vi.hoisted(() => {
   const agentConfigs: Array<Record<string, unknown>> = [];
@@ -67,11 +94,21 @@ const orchestratorMocks = vi.hoisted(() => {
     run = agentsRun;
   }
 
+  // Mirrors the real export so `instanceof` narrowing in the orchestrator's
+  // max-turns catch behaves the same way here as it does in production.
+  class MaxTurnsExceededError extends Error {}
+
+  const compact = vi.fn(() =>
+    Promise.reject(new Error("compaction unavailable")),
+  );
+
   return {
     Agent,
+    MaxTurnsExceededError,
     Runner,
     agentConfigs,
     agentsRun,
+    compact,
     events,
     runEventSequences,
     streamText,
@@ -80,16 +117,28 @@ const orchestratorMocks = vi.hoisted(() => {
   };
 });
 
-vi.mock("@openai/agents", () => ({
-  Agent: orchestratorMocks.Agent,
-  MCPServerStreamableHttp: class MCPServerStreamableHttp {},
-  Runner: orchestratorMocks.Runner,
-  tool: vi.fn((definition: Record<string, unknown>) => ({
-    ...definition,
-    type: "function",
-  })),
-  withTrace: orchestratorMocks.withTrace,
-}));
+vi.mock("@sentry/nextjs", () => sentryMocks);
+
+vi.mock("@openai/agents", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@openai/agents")>();
+  return {
+    ...actual,
+    Agent: orchestratorMocks.Agent,
+    MaxTurnsExceededError: orchestratorMocks.MaxTurnsExceededError,
+    MCPServerStreamableHttp: class MCPServerStreamableHttp {
+      name = "tavily";
+      close = tavilyMocks.close;
+      connect = tavilyMocks.connect;
+      listTools = tavilyMocks.listTools;
+    },
+    Runner: orchestratorMocks.Runner,
+    tool: vi.fn((definition: Record<string, unknown>) => ({
+      ...definition,
+      type: "function",
+    })),
+    withTrace: orchestratorMocks.withTrace,
+  };
+});
 
 vi.mock("ai", async (importOriginal) => {
   const actual = await importOriginal<typeof import("ai")>();
@@ -102,6 +151,10 @@ vi.mock("ai", async (importOriginal) => {
     streamText: orchestratorMocks.streamText,
   };
 });
+
+vi.mock("../../lib/agent/delegation-planner", () => ({
+  planSpecialistDelegation: vi.fn(() => Promise.resolve({ delegations: [] })),
+}));
 
 vi.mock("../../lib/agent/context-slices", () => ({
   buildContextSlices: vi.fn(() => ({})),
@@ -125,7 +178,42 @@ vi.mock("../../lib/agent/system-prompt", () => ({
   buildLeadCoachPrompt: vi.fn(() => "system prompt"),
 }));
 
+// `DurableCompactionSession` builds a real `OpenAI` on its first compaction, and
+// the constructor throws without credentials. Stubbing the module keeps this
+// suite independent of an ambient OPENAI_API_KEY — which is how the durable
+// tests silently ran against the error path on CI rather than the behaviour
+// under test (issue #408) — guarantees no test reaches live OpenAI compaction,
+// and lets the forced-compaction test reject on demand. `vi.mock` for a given
+// path must appear exactly once here: the calls are hoisted and the last one
+// silently wins, so a second block would make this one dead code.
+vi.mock("openai", () => ({
+  default: class OpenAI {
+    responses = { compact: orchestratorMocks.compact };
+  },
+}));
+
 const originalFetch = globalThis.fetch;
+
+function rateLimitError(
+  retryAfter: string | null = "0",
+): Error & { status: number; headers: Headers } {
+  return Object.assign(new Error("rate limit"), {
+    status: 429,
+    headers:
+      retryAfter === null
+        ? new Headers()
+        : new Headers({ "Retry-After": retryAfter }),
+  });
+}
+
+function responsesStreamRateLimitError(): Error {
+  // The Responses API can emit a provider error inside an otherwise-200 SSE
+  // stream. The SDK surfaces that as a plain Error, with the useful retry
+  // window only in the message and no numeric 429 status.
+  return new Error(
+    "Rate limit reached for gpt-5.6-luna in organization org-test on tokens per min: Limit 200000, Used 177605, Requested 37998. Please try again in 4.68s.",
+  );
+}
 
 function messages(): UIMessage[] {
   return [
@@ -210,15 +298,22 @@ beforeEach(() => {
   globalThis.fetch = vi.fn(() =>
     Promise.resolve(new Response("{}", { status: 200 })),
   ) as unknown as typeof fetch;
-  vi.clearAllMocks();
+  modelCircuitBreaker.reset();
+  // Reset, not clear: `mockClear` leaves queued `mockImplementationOnce`
+  // entries in place, so a test that fails before consuming its queue hands
+  // its leftovers to the next test's lead run and turns one regression into a
+  // cascade of misleading failures. Vitest's `mockReset` restores the
+  // implementation originally passed to `vi.fn(impl)` (unlike Jest's), so the
+  // default runner/Sentry stubs survive while the once-queues drain.
+  vi.resetAllMocks();
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-describe("streamCoachTurn", () => {
-  it("runs the lead coach through the Agents SDK with the existing turn limit", async () => {
+describe("streamCoachTurn setup and attachments", () => {
+  it("runs the lead coach with string-only trace metadata", async () => {
     const response = await streamCoachTurn({
       accessToken: "token-1",
       baseUrl: "http://localhost",
@@ -231,23 +326,39 @@ describe("streamCoachTurn", () => {
       expect.anything(),
       expect.any(Array),
       expect.objectContaining({
-        maxTurns: 4,
+        maxTurns: 3,
         stream: true,
       }),
     );
-    expect(
-      orchestratorMocks.agentConfigs.find(
-        (config) => config["name"] === "Lead coach",
-      ),
-    ).toMatchObject({
-      instructions: "system prompt",
-      model: "gpt-5.6-luna",
+    const leadConfig = orchestratorMocks.agentConfigs.find(
+      (config) => config["name"] === "Lead coach",
+    );
+    expect(leadConfig).toMatchObject({
+      model: "gpt-6-luna",
       name: "Lead coach",
     });
+    // Tavily must never ride in mcpServers: the SDK skips isEnabled for MCP
+    // tools, which is how a turn escaped the tool gate (Sentry 7633993901).
+    expect(leadConfig?.["mcpServers"]).toBeUndefined();
+    const instructions = leadConfig?.["instructions"] as (runContext: {
+      context: { toolRounds: ToolRoundBudget };
+    }) => string;
+    const toolRounds = new ToolRoundBudget(1);
+    expect(instructions({ context: { toolRounds } })).toBe("system prompt");
+    toolRounds.noteToolStart("update_goals");
+    expect(instructions({ context: { toolRounds } })).toBe(
+      `system prompt\n\n${FINAL_RESPONSE_INSTRUCTION}`,
+    );
     expect(orchestratorMocks.withTrace).toHaveBeenCalledWith(
       "fitness-coach-turn",
       expect.any(Function),
-      expect.objectContaining({ groupId: "athlete-1" }),
+      expect.objectContaining({
+        groupId: "athlete-1",
+        metadata: {
+          fallbackModels: "gpt-6-luna,gpt-5.4-mini,gpt-6.1-terra",
+          startingModel: "gpt-6-luna",
+        },
+      }),
     );
   });
 
@@ -273,7 +384,11 @@ describe("streamCoachTurn", () => {
     expect(
       saveActivityFromText?.isEnabled({
         runContext: {
-          context: { hasActivityFileAttachment: true, toolCalled: false },
+          context: {
+            hasActivityFileAttachment: true,
+            toolCalled: false,
+            toolRounds: new ToolRoundBudget(),
+          },
         },
       }),
     ).toBe(false);
@@ -301,7 +416,11 @@ describe("streamCoachTurn", () => {
     expect(
       saveActivityFromText?.isEnabled({
         runContext: {
-          context: { hasActivityFileAttachment: true, toolCalled: false },
+          context: {
+            hasActivityFileAttachment: true,
+            toolCalled: false,
+            toolRounds: new ToolRoundBudget(),
+          },
         },
       }),
     ).toBe(false);
@@ -331,7 +450,11 @@ describe("streamCoachTurn", () => {
     expect(
       saveActivityFromText?.isEnabled({
         runContext: {
-          context: { hasActivityFileAttachment: false, toolCalled: false },
+          context: {
+            hasActivityFileAttachment: false,
+            toolCalled: false,
+            toolRounds: new ToolRoundBudget(),
+          },
         },
       }),
     ).toBe(true);
@@ -361,12 +484,18 @@ describe("streamCoachTurn", () => {
     expect(
       saveActivityFromText?.isEnabled({
         runContext: {
-          context: { hasActivityFileAttachment: false, toolCalled: false },
+          context: {
+            hasActivityFileAttachment: false,
+            toolCalled: false,
+            toolRounds: new ToolRoundBudget(),
+          },
         },
       }),
     ).toBe(true);
   });
+});
 
+describe("streamCoachTurn streaming and persistence", () => {
   it("streams text using the existing UI-message protocol", async () => {
     const response = await streamCoachTurn({
       accessToken: "token-1",
@@ -401,6 +530,61 @@ describe("streamCoachTurn", () => {
         body: expect.stringContaining("Keep tomorrow easy."),
         method: "POST",
       }),
+    );
+  });
+
+  it.each([false, true])(
+    "acknowledges only the turn's snapshot (durable=%s)",
+    async (durable) => {
+      const fetchMock = vi.fn(() => Promise.resolve(Response.json({})));
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+      const context = {
+        ...athleteContextFixture,
+        data_changes: dataChangesFixture,
+      };
+      const response = streamCoachTurn({
+        accessToken: "token-1",
+        baseUrl: "http://localhost",
+        context,
+        messages: messages(),
+        // A failed durable setup must still deliver/acknowledge notices via fresh instructions.
+        useDurableSession: durable,
+      });
+      await response.text();
+      const call = (
+        fetchMock.mock.calls as unknown as [string, RequestInit][]
+      ).find(([url]) => url.endsWith("/api/chat/messages"));
+      const body = JSON.parse(String(call?.[1].body));
+      expect(body.metadata.data_change_event_ids).toEqual(
+        dataChangesFixture.event_ids,
+      );
+      expect(body.metadata.finish_reason).toBe("stop");
+      expect(
+        vi
+          .mocked(buildLeadCoachPrompt)
+          .mock.calls.some(([received]) => received === context),
+      ).toBe(true);
+    },
+  );
+
+  it("does not acknowledge imports on a failed model turn", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json({})));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    orchestratorMocks.agentsRun.mockRejectedValueOnce(
+      new Error("model failure"),
+    );
+    const response = streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: { ...athleteContextFixture, data_changes: dataChangesFixture },
+      messages: messages(),
+    });
+    await response.text();
+    const call = (
+      fetchMock.mock.calls as unknown as [string, RequestInit][]
+    ).find(([url]) => url.endsWith("/api/chat/messages"));
+    expect(JSON.parse(String(call?.[1].body)).metadata).not.toHaveProperty(
+      "data_change_event_ids",
     );
   });
 
@@ -476,7 +660,9 @@ describe("streamCoachTurn", () => {
       ]),
     );
   });
+});
 
+describe("streamCoachTurn silent-turn fallbacks", () => {
   it("runs a tool-free acknowledgement turn when the lead tool turn streams no text", async () => {
     orchestratorMocks.runEventSequences.push(
       [
@@ -734,9 +920,674 @@ describe("streamCoachTurn", () => {
         }),
       ]),
     );
+    expect(sentryMocks.captureMessage).not.toHaveBeenCalled();
+    expect(sentryMocks.captureException).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("streamCoachTurn model ladder and rate limits", () => {
+  it("falls back to tier two when a 429 occurs before streaming", async () => {
+    orchestratorMocks.agentsRun.mockRejectedValueOnce(rateLimitError());
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+    });
+
+    await expect(response.text()).resolves.toContain("Keep tomorrow easy.");
+    const leadModels = orchestratorMocks.agentConfigs
+      .filter((config) => config["name"] === "Lead coach")
+      .map((config) => config["model"]);
+    expect(leadModels).toEqual(["gpt-6-luna", "gpt-5.4-mini"]);
+    expect(orchestratorMocks.withTrace).toHaveBeenCalledWith(
+      "fitness-coach-tier-attempt",
+      expect.any(Function),
+      expect.objectContaining({ metadata: { model: "gpt-5.4-mini" } }),
+    );
+    expect(sentryMocks.captureMessage).toHaveBeenCalledWith(
+      "OpenAI rate limit hit",
+      expect.objectContaining({
+        tags: expect.objectContaining({ outcome: "falling_back" }),
+        extra: expect.objectContaining({ fallbackModel: "gpt-5.4-mini" }),
+      }),
+    );
+    expect(sentryMocks.captureException).not.toHaveBeenCalled();
   });
 
-  it("seeds a partial durable session when the first history page exceeds the lazy budget", async () => {
+  it("does not replay the turn when a 429 occurs after text starts", async () => {
+    orchestratorMocks.agentsRun.mockResolvedValueOnce({
+      completed: Promise.resolve(),
+      finalOutput: null,
+      output: [],
+      state: { usage: undefined },
+      async *[Symbol.asyncIterator]() {
+        await Promise.resolve();
+        yield {
+          type: "raw_model_stream_event",
+          data: { type: "output_text_delta", delta: "Partial response." },
+        };
+        throw rateLimitError();
+      },
+    } as never);
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+    });
+    const text = await response.text();
+
+    expect(text.match(/Partial response\./g)).toHaveLength(1);
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(1);
+    expect(sentryMocks.captureException).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses a deterministic acknowledgement after a wrapped post-tool 429", async () => {
+    orchestratorMocks.agentsRun.mockResolvedValueOnce({
+      completed: Promise.resolve(),
+      finalOutput: null,
+      output: [],
+      state: { usage: undefined },
+      async *[Symbol.asyncIterator]() {
+        await Promise.resolve();
+        yield {
+          type: "run_item_stream_event",
+          name: "tool_called",
+          item: {
+            rawItem: {
+              type: "function_call",
+              callId: "call-1",
+              name: "update_athlete_profile",
+              arguments: "{}",
+            },
+          },
+        };
+        yield {
+          type: "run_item_stream_event",
+          name: "tool_output",
+          item: {
+            rawItem: {
+              type: "function_call_result",
+              callId: "call-1",
+              name: "update_athlete_profile",
+            },
+            output: { updated: true },
+          },
+        };
+        throw new Error("stream failed", { cause: rateLimitError("120") });
+      },
+    } as never);
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+    });
+    const text = await response.text();
+
+    expect(text).toContain("Thanks, I'll keep track of that information.");
+    expect(text).toContain("Please try again in about 2 minutes.");
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(1);
+    expect(sentryMocks.captureException).not.toHaveBeenCalled();
+  });
+
+  it("handles a status-less Responses stream rate limit after a tool", async () => {
+    orchestratorMocks.agentsRun.mockResolvedValueOnce({
+      completed: Promise.resolve(),
+      finalOutput: null,
+      output: [],
+      state: { usage: undefined },
+      async *[Symbol.asyncIterator]() {
+        await Promise.resolve();
+        yield {
+          type: "run_item_stream_event",
+          name: "tool_called",
+          item: {
+            rawItem: {
+              type: "function_call",
+              callId: "call-1",
+              name: "update_goals",
+              arguments: "{}",
+            },
+          },
+        };
+        yield {
+          type: "run_item_stream_event",
+          name: "tool_output",
+          item: {
+            rawItem: {
+              type: "function_call_result",
+              callId: "call-1",
+              name: "update_goals",
+            },
+            output: { updated: true },
+          },
+        };
+        throw responsesStreamRateLimitError();
+      },
+    } as never);
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+    });
+    const text = await response.text();
+
+    expect(text).toContain("I'm tracking that as a goal of yours.");
+    expect(text).toContain("Please try again in about 5 seconds.");
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(1);
+    expect(sentryMocks.captureException).not.toHaveBeenCalled();
+    expect(sentryMocks.captureMessage).toHaveBeenCalledWith(
+      "OpenAI rate limit hit",
+      expect.objectContaining({
+        tags: expect.objectContaining({ outcome: "exhausted" }),
+      }),
+    );
+  });
+
+  it("records an acknowledgement 429 without closing the model circuit", async () => {
+    orchestratorMocks.runEventSequences.push([
+      {
+        type: "run_item_stream_event",
+        name: "tool_called",
+        item: {
+          rawItem: {
+            type: "function_call",
+            callId: "call-1",
+            name: "update_athlete_profile",
+            arguments: "{}",
+          },
+        },
+      },
+      {
+        type: "run_item_stream_event",
+        name: "tool_output",
+        item: {
+          rawItem: {
+            type: "function_call_result",
+            callId: "call-1",
+            name: "update_athlete_profile",
+          },
+          output: { updated: true },
+        },
+      },
+    ]);
+    orchestratorMocks.agentsRun.mockReset();
+    orchestratorMocks.agentsRun
+      .mockResolvedValueOnce({
+        completed: Promise.resolve(),
+        finalOutput: null,
+        output: [{ role: "assistant", content: "tool result" }],
+        state: { usage: undefined },
+        async *[Symbol.asyncIterator]() {
+          await Promise.resolve();
+          for (const event of orchestratorMocks.runEventSequences.shift() ??
+            []) {
+            yield event;
+          }
+        },
+      } as never)
+      .mockRejectedValueOnce(rateLimitError("120"));
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+    });
+    const text = await response.text();
+
+    expect(text).toContain("Thanks, I'll keep track of that information.");
+    expect(text).toContain("Please try again in about 2 minutes.");
+    expect(modelCircuitBreaker.snapshot("gpt-6-luna")).toMatchObject({
+      consecutiveFailures: 1,
+      state: "closed",
+    });
+    expect(sentryMocks.captureException).not.toHaveBeenCalled();
+    expect(sentryMocks.captureMessage).toHaveBeenCalledWith(
+      "OpenAI rate limit hit",
+      expect.objectContaining({
+        tags: expect.objectContaining({ outcome: "exhausted" }),
+      }),
+    );
+  });
+
+  it("counts parallel auxiliary 429s once for the model turn", async () => {
+    vi.mocked(runSpecialists).mockImplementationOnce((options) => {
+      options.onRateLimit?.(options.tier, rateLimitError());
+      options.onRateLimit?.(options.tier, rateLimitError());
+      return Promise.resolve([]);
+    });
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+    });
+    await response.text();
+
+    expect(modelCircuitBreaker.snapshot("gpt-6-luna")).toMatchObject({
+      consecutiveFailures: 1,
+      state: "closed",
+    });
+  });
+
+  it("starts on tier two while the tier-one circuit is open", async () => {
+    for (let turn = 0; turn < 3; turn += 1) {
+      modelCircuitBreaker.recordFailure({
+        tier: {
+          model: "gpt-6-luna",
+          effort: "medium",
+          verbosity: "low",
+        },
+      });
+    }
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+    });
+    await response.text();
+
+    const lead = orchestratorMocks.agentConfigs.find(
+      (config) => config["name"] === "Lead coach",
+    );
+    expect(lead?.["model"]).toBe("gpt-5.4-mini");
+    expect(sentryMocks.startSpan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attributes: expect.objectContaining({
+          "gen_ai.request.model": "gpt-5.4-mini",
+          "coach.model_tier": 2,
+        }),
+      }),
+      expect.any(Function),
+    );
+  });
+
+  it("captures one exception only after every model tier is exhausted", async () => {
+    orchestratorMocks.agentsRun.mockRejectedValueOnce(rateLimitError());
+    orchestratorMocks.agentsRun.mockRejectedValueOnce(rateLimitError());
+    orchestratorMocks.agentsRun.mockRejectedValueOnce(rateLimitError());
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+    });
+    await response.text();
+
+    expect(sentryMocks.captureException).toHaveBeenCalledTimes(1);
+    expect(sentryMocks.captureMessage).toHaveBeenCalledTimes(3);
+    expect(sentryMocks.captureMessage).toHaveBeenLastCalledWith(
+      "OpenAI rate limit hit",
+      expect.objectContaining({
+        tags: expect.objectContaining({ outcome: "exhausted" }),
+      }),
+    );
+  });
+
+  it("preserves the longest retry wait across fallback tiers", async () => {
+    orchestratorMocks.agentsRun.mockRejectedValueOnce(rateLimitError("300"));
+    orchestratorMocks.agentsRun.mockRejectedValueOnce(rateLimitError("30"));
+    orchestratorMocks.agentsRun.mockRejectedValueOnce(rateLimitError(null));
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+    });
+
+    await expect(response.text()).resolves.toContain(
+      "Please try again in about 5 minutes.",
+    );
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("streamCoachTurn durable rollback, max turns and cold seeding", () => {
+  it("rolls back a failed durable attempt before persisting the fallback input", async () => {
+    let state = {
+      thread_id: "thread-1",
+      version: 1,
+      items: [] as unknown[],
+      coaching_memory: [],
+      compaction_metadata: {},
+    };
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "http://localhost/api/chat/model-state/lease") {
+        if (init?.method === "POST") {
+          return Promise.resolve(
+            new Response(JSON.stringify(state), { status: 200 }),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      }
+      if (url === "http://localhost/api/chat/model-state") {
+        if (init?.method === "PUT") {
+          const body = JSON.parse(String(init.body)) as { items: unknown[] };
+          state = { ...state, items: body.items, version: state.version + 1 };
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(state), { status: 200 }),
+        );
+      }
+      if (url === "http://localhost/api/chat/messages?limit=100") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ messages: [], next_cursor: null }), {
+            status: 200,
+          }),
+        );
+      }
+      if (url === "http://localhost/api/chat/messages") {
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch to ${url}`));
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    type RunOptions = {
+      session?: { addItems: (items: unknown[]) => Promise<void> };
+    };
+    orchestratorMocks.agentsRun
+      .mockImplementationOnce((async (
+        _agent: unknown,
+        input: unknown[],
+        options: RunOptions,
+      ) => {
+        await options.session?.addItems([input[0]]);
+        throw rateLimitError();
+      }) as never)
+      .mockImplementationOnce((async (
+        _agent: unknown,
+        input: unknown[],
+        options: RunOptions,
+      ) => {
+        await options.session?.addItems([input[0]]);
+        return {
+          completed: Promise.resolve(),
+          finalOutput: "Keep tomorrow easy.",
+          output: [],
+          state: { usage: undefined },
+          async *[Symbol.asyncIterator](): AsyncGenerator<
+            AgentEvent,
+            void,
+            unknown
+          > {
+            await Promise.resolve();
+            yield {
+              type: "raw_model_stream_event",
+              data: {
+                type: "output_text_delta",
+                delta: "Keep tomorrow easy.",
+              },
+            };
+          },
+        };
+      }) as never);
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+      useDurableSession: true,
+    });
+    await response.text();
+
+    // The durable session must actually have been built for this assertion to
+    // mean anything; without it the run is stateless and every count below is
+    // trivially zero.
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(2);
+    expect(state.items).toHaveLength(1);
+    const putBodies = fetchMock.mock.calls
+      .filter(
+        ([url, init]) =>
+          String(url) === "http://localhost/api/chat/model-state" &&
+          init?.method === "PUT",
+      )
+      .map(
+        ([, init]) => JSON.parse(String(init?.body)) as { items: unknown[] },
+      );
+    expect(putBodies.map((body) => body.items.length)).toEqual([1, 0, 1]);
+  });
+
+  it("reports completed tool work instead of the error message when max turns is exceeded", async () => {
+    // Sentry 7633993901: 12 process_uploaded_file calls ran and 11 succeeded,
+    // then the runner threw MaxTurnsExceededError. The throw skipped both the
+    // acknowledgement follow-up and the deterministic fallback, so the athlete
+    // saw "Coach is unavailable" and every processed file was discarded.
+    const maxTurns = new orchestratorMocks.MaxTurnsExceededError(
+      "Max turns (4) exceeded",
+    );
+    // Mirrors StreamedRunResult._raiseError (@openai/agents-core result.js:252):
+    // it errors the readable controller *and* rejects `completed`, then attaches
+    // its own catch so the rejection is already observed. Reproducing all three
+    // matters — the orchestrator swallows the iterator throw and never awaits
+    // `completed`, so an unguarded rejection here would be unhandled. It isn't,
+    // because the SDK guards it at the source.
+    const completed = Promise.reject(maxTurns);
+    completed.catch(() => {});
+    const leadOutput = [{ role: "assistant", content: "processed 11 files" }];
+    orchestratorMocks.agentsRun.mockImplementationOnce(() =>
+      Promise.resolve({
+        completed,
+        finalOutput: "",
+        output: leadOutput,
+        state: { usage: undefined },
+        *[Symbol.asyncIterator](): Generator<AgentEvent, void, unknown> {
+          // A tool ran to completion before the runner hit the turn limit —
+          // this is what makes `ranTool` true and routes the salvage through
+          // the acknowledgement follow-up rather than the generic fallback.
+          yield {
+            type: "run_item_stream_event",
+            name: "tool_called",
+            item: {
+              rawItem: {
+                callId: "call-1",
+                name: "process_uploaded_file",
+                arguments: "{}",
+              },
+            },
+          } as unknown as AgentEvent;
+          throw maxTurns;
+        },
+      }),
+    );
+    // The acknowledgement follow-up is the second `run` call; it summarises the
+    // lead's completed tool work.
+    orchestratorMocks.runEventSequences.push([
+      {
+        type: "raw_model_stream_event",
+        data: {
+          type: "output_text_delta",
+          delta: "I processed 11 files from your upload.",
+        },
+      } as unknown as AgentEvent,
+    ]);
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(new Response("{}", { status: 200 })),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+      streamErrorMessage: "Coach is unavailable right now. Please try again.",
+    });
+
+    await response.text();
+
+    const persistCall = (
+      fetchMock.mock.calls as unknown as Array<
+        [RequestInfo | URL, RequestInit?]
+      >
+    ).find(([url]) => String(url).endsWith("/api/chat/messages"));
+    const body = JSON.parse(String(persistCall?.[1]?.body)) as {
+      parts: Array<Record<string, unknown>>;
+    };
+    const text = body.parts
+      .filter((part) => part["type"] === "text")
+      .map((part) => String(part["text"]))
+      .join(" ");
+
+    expect(text).not.toContain("Coach is unavailable");
+    expect(text).toContain("I processed 11 files from your upload.");
+    // The follow-up must be handed the lead's completed output so the salvaged
+    // tool work is what gets summarised.
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(2);
+    const followupCall = (
+      orchestratorMocks.agentsRun.mock.calls as unknown as unknown[][]
+    )[1];
+    expect(followupCall?.[1]).toEqual(leadOutput);
+    // The tool-round budget should make this unreachable, so reaching it is an
+    // error — reported under its own fingerprint, apart from pre-budget events.
+    expect(sentryMocks.captureException).toHaveBeenCalledWith(
+      maxTurns,
+      expect.objectContaining({
+        fingerprint: ["coach-max-turns-salvaged"],
+        level: "error",
+        tags: { subsystem: "coach-max-turns" },
+      }),
+    );
+  });
+
+  it("still propagates non-max-turns errors from the lead run", async () => {
+    // The error has to surface from the streamed result, not from `run` itself:
+    // only that path reaches the try/catch that swallows MaxTurnsExceededError,
+    // so this is what proves every other error is still rethrown.
+    const generic = new Error("rate limit");
+    const completed = Promise.reject(generic);
+    completed.catch(() => {});
+    orchestratorMocks.agentsRun.mockImplementationOnce(() =>
+      Promise.resolve({
+        completed,
+        finalOutput: "",
+        output: [],
+        state: { usage: undefined },
+        // This test intentionally throws before the iterator can yield any values.
+        // eslint-disable-next-line require-yield
+        *[Symbol.asyncIterator](): Generator<AgentEvent, void, unknown> {
+          throw generic;
+        },
+      }),
+    );
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(new Response("{}", { status: 200 })),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+      streamErrorMessage: "Coach is unavailable right now. Please try again.",
+    });
+
+    await response.text();
+
+    const persistCall = (
+      fetchMock.mock.calls as unknown as Array<
+        [RequestInfo | URL, RequestInit?]
+      >
+    ).find(([url]) => String(url).endsWith("/api/chat/messages"));
+    expect(String(persistCall?.[1]?.body)).toContain("Coach is unavailable");
+  });
+
+  it("degrades to a run without Tavily when its setup fails", async () => {
+    const outage = new Error("tavily unreachable");
+    tavilyMocks.connect.mockRejectedValueOnce(outage);
+    tavilyMocks.close.mockRejectedValueOnce(new Error("never connected"));
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(new Response("{}", { status: 200 })),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+      streamErrorMessage: "Coach is unavailable right now. Please try again.",
+      tavilyMcpUrl: "https://tavily.example/mcp",
+    });
+
+    await response.text();
+
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalled();
+    expect(sentryMocks.captureException).toHaveBeenCalledWith(
+      outage,
+      expect.objectContaining({
+        tags: { subsystem: "tavily-setup", degrading: "true" },
+      }),
+    );
+    // A failing close in the finally block must not undo the degraded success.
+    const persistCall = (
+      fetchMock.mock.calls as unknown as Array<
+        [RequestInfo | URL, RequestInit?]
+      >
+    ).find(([url]) => String(url).endsWith("/api/chat/messages"));
+    expect(persistCall).toBeDefined();
+    expect(String(persistCall?.[1]?.body)).not.toContain(
+      "Coach is unavailable",
+    );
+  });
+
+  it("routes turn logs through an injected logger instead of Sentry", async () => {
+    tavilyMocks.connect.mockRejectedValueOnce(new Error("tavily unreachable"));
+    tavilyMocks.close.mockRejectedValueOnce(new Error("never connected"));
+    const logger = {
+      debug: vi.fn(),
+      error: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+    };
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      logger,
+      messages: messages(),
+      tavilyMcpUrl: "https://tavily.example/mcp",
+    });
+    await response.text();
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      "coach: Tavily setup failed; continuing without it",
+      { error: "tavily unreachable" },
+    );
+    expect(logger.warn).toHaveBeenCalledWith("coach: Tavily close failed", {
+      error: "never connected",
+    });
+    expect(logger.info).toHaveBeenCalledWith("coach turn complete", {
+      textStarted: true,
+      user_id: "athlete-1",
+    });
+    // Modules outside #267's scope (e.g. agent-stream) still log to Sentry
+    // directly, so only the orchestrator's own lines are asserted absent.
+    expect(sentryMocks.logger.warn).not.toHaveBeenCalled();
+    expect(sentryMocks.logger.info).not.toHaveBeenCalledWith(
+      "coach turn complete",
+      expect.anything(),
+    );
+  });
+
+  it("bounds a partial cold seed to the compaction token threshold", async () => {
     const historyMessages = Array.from({ length: 60 }, (_, index) => ({
       id: `history-${index}`,
       parts: [{ type: "text", text: "x".repeat(20_000) }],
@@ -828,8 +1679,21 @@ describe("streamCoachTurn", () => {
     };
     expect(body.items.length).toBeGreaterThan(0);
     expect(body.items.length).toBeLessThan(historyMessages.length);
+    // The seed is stored history only. The lead-coach system prompt plus tool
+    // definitions measure ~10.4k tokens and land on top of it before the athlete's
+    // message, while planCompaction's size trigger fires at >= DEFAULT_AUTO_COMPACT_TOKENS.
+    // So "at or under the threshold" is not enough — the seed has to leave at least
+    // that overhead as headroom, or a fresh session compacts on its very first turn.
+    const PER_TURN_OVERHEAD_TOKENS = 10_400;
+    expect(
+      estimateStoredContext(body.items as AgentInputItem[]).estimatedTokens,
+    ).toBeLessThanOrEqual(
+      DEFAULT_AUTO_COMPACT_TOKENS - PER_TURN_OVERHEAD_TOKENS,
+    );
   });
+});
 
+describe("streamCoachTurn durable-session leases", () => {
   it("releases a durable-session lease when the acquired lease response has malformed JSON", async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -894,6 +1758,305 @@ describe("streamCoachTurn", () => {
       "http://localhost/api/chat/model-state/lease",
       expect.objectContaining({ method: "DELETE" }),
     );
+  });
+});
+
+describe("streamCoachTurn durable-session setup degradation", () => {
+  // Issue #408: durable-session setup is an optimisation. Lease acquisition
+  // already degraded to a stateless turn on failure, but every step after it
+  // killed the turn, so a transient 5xx reached the athlete as
+  // "Coach is unavailable". Each case below asserts the turn still reaches the
+  // model rather than the stream error path.
+  type DegradingDurableOptions = {
+    modelStateStatus?: number;
+    modelStateWriteStatus?: number;
+    transcriptStatus?: number;
+    storedItems?: unknown[];
+    historyMessages?: UIMessage[];
+    onModelStateRead?: () => void;
+  };
+
+  function modelStateResponse(
+    options: DegradingDurableOptions,
+    init?: RequestInit,
+  ): Response {
+    if (init?.method === "PUT" && options.modelStateWriteStatus !== undefined) {
+      return new Response("write rejected", {
+        status: options.modelStateWriteStatus,
+      });
+    }
+    options.onModelStateRead?.();
+    if (options.modelStateStatus !== undefined) {
+      return new Response("upstream failure", {
+        status: options.modelStateStatus,
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        thread_id: "thread-1",
+        version: 1,
+        items: options.storedItems ?? [],
+        coaching_memory: [],
+        compaction_metadata: {},
+      }),
+      { status: 200 },
+    );
+  }
+
+  function transcriptResponse(options: DegradingDurableOptions): Response {
+    if (options.transcriptStatus !== undefined) {
+      return new Response("upstream failure", {
+        status: options.transcriptStatus,
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        messages: options.historyMessages ?? [],
+        next_cursor: null,
+      }),
+      { status: 200 },
+    );
+  }
+
+  function degradingDurableFetch(
+    options: DegradingDurableOptions,
+  ): ReturnType<typeof vi.fn<(...args: never[]) => Promise<Response>>> {
+    return vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "http://localhost/api/chat/model-state/lease") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ thread_id: "thread-1" }), {
+            status: 200,
+          }),
+        );
+      }
+      if (url === "http://localhost/api/chat/model-state") {
+        return Promise.resolve(modelStateResponse(options, init));
+      }
+      if (url === "http://localhost/api/chat/messages?limit=100") {
+        return Promise.resolve(transcriptResponse(options));
+      }
+      if (url === "http://localhost/api/chat/messages") {
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch to ${url}`));
+    });
+  }
+
+  async function runDurableTurn(
+    fetchMock: ReturnType<typeof degradingDurableFetch>,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+      ...(signal ? { signal } : {}),
+      useDurableSession: true,
+    });
+    return response.text();
+  }
+
+  it("degrades to stateless when required pre-run auto-compaction fails", async () => {
+    const storedItems = Array.from({ length: 41 }, (_, index) => ({
+      role: "assistant",
+      content: [{ type: "output_text", text: `Historical reply ${index}` }],
+    }));
+    const body = await runDurableTurn(degradingDurableFetch({ storedItems }));
+
+    expect(orchestratorMocks.compact).toHaveBeenCalledTimes(1);
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      expect.not.objectContaining({ session: expect.anything() }),
+    );
+    expect(body).not.toContain("Coach is unavailable");
+    expect(sentryMocks.captureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: expect.objectContaining({ step: "compact" }),
+      }),
+    );
+  });
+
+  it("degrades to a stateless turn when the model state is unreadable", async () => {
+    const body = await runDurableTurn(
+      degradingDurableFetch({ modelStateStatus: 503 }),
+    );
+
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalled();
+    expect(body).not.toContain("Coach is unavailable");
+  });
+
+  it("degrades to a stateless turn when the transcript cannot be fetched", async () => {
+    const body = await runDurableTurn(
+      degradingDurableFetch({ transcriptStatus: 503 }),
+    );
+
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalled();
+    expect(body).not.toContain("Coach is unavailable");
+  });
+
+  it("degrades to a stateless turn when oversized pre-run compaction fails", async () => {
+    // estimateStoredContext is ceil(bytes / 4), so ~1.1 MB of foldable text is
+    // far above the pre-run threshold and must force a compaction attempt.
+    const body = await runDurableTurn(
+      degradingDurableFetch({
+        storedItems: [
+          {
+            role: "assistant",
+            content: [{ type: "output_text", text: "x".repeat(1_100_000) }],
+          },
+        ],
+      }),
+    );
+
+    expect(orchestratorMocks.compact).toHaveBeenCalled();
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalled();
+    expect(body).not.toContain("Coach is unavailable");
+  });
+
+  it("skips pre-run compaction that cannot shrink an oversized window", async () => {
+    // responses.compact keeps every user message verbatim, so a window of only
+    // user messages and a compaction item cannot get smaller. Before the
+    // progress guard, every turn re-sent it to compaction as a no-op.
+    const body = await runDurableTurn(
+      degradingDurableFetch({
+        storedItems: [
+          {
+            role: "user",
+            content: [{ type: "input_text", text: "x".repeat(1_100_000) }],
+          },
+          { type: "compaction", encrypted_content: "opaque" },
+        ],
+      }),
+    );
+
+    expect(orchestratorMocks.compact).not.toHaveBeenCalled();
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      expect.objectContaining({ session: expect.anything() }),
+    );
+    expect(sentryMocks.captureException).not.toHaveBeenCalled();
+    expect(body).not.toContain("Coach is unavailable");
+  });
+
+  function contextOverflowError(): Error {
+    return Object.assign(
+      new Error("Your input exceeds the context window of this model."),
+      { status: 400, code: "context_length_exceeded" },
+    );
+  }
+
+  const oversizedUserWindow = [
+    {
+      role: "user",
+      content: [{ type: "input_text", text: "x".repeat(1_100_000) }],
+    },
+    { type: "compaction", encrypted_content: "opaque" },
+  ];
+
+  it("retries the lead once without stored history when it exceeds the context window", async () => {
+    // A skipped or successful no-op compaction cannot guarantee the window
+    // fits. Before the progress guard, only a failing compact request reached
+    // the stateless fallback; the lead now recovers on its own.
+    orchestratorMocks.agentsRun.mockRejectedValueOnce(contextOverflowError());
+
+    const body = await runDurableTurn(
+      degradingDurableFetch({ storedItems: oversizedUserWindow }),
+    );
+
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(2);
+    expect(orchestratorMocks.agentsRun).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      expect.any(Array),
+      expect.objectContaining({ session: expect.anything() }),
+    );
+    expect(orchestratorMocks.agentsRun).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      expect.any(Array),
+      expect.not.objectContaining({ session: expect.anything() }),
+    );
+    const leadModels = orchestratorMocks.agentConfigs
+      .filter((config) => config["name"] === "Lead coach")
+      .map((config) => config["model"]);
+    expect(leadModels).toEqual(["gpt-6-luna", "gpt-6-luna"]);
+    expect(sentryMocks.captureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: expect.objectContaining({ subsystem: "lead-context-overflow" }),
+      }),
+    );
+    expect(body).toContain("Keep tomorrow easy.");
+  });
+
+  it("does not retry a context-window failure more than once", async () => {
+    orchestratorMocks.agentsRun
+      .mockRejectedValueOnce(contextOverflowError())
+      .mockRejectedValueOnce(contextOverflowError());
+
+    await runDurableTurn(
+      degradingDurableFetch({ storedItems: oversizedUserWindow }),
+    );
+
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not degrade to stateless execution when the turn is aborted during setup", async () => {
+    const controller = new AbortController();
+    await runDurableTurn(
+      degradingDurableFetch({
+        modelStateStatus: 503,
+        onModelStateRead: () => controller.abort(),
+      }),
+      controller.signal,
+    );
+
+    expect(orchestratorMocks.agentsRun).not.toHaveBeenCalled();
+  });
+
+  // One older message so seeding actually writes (`addItems` → PUT model-state);
+  // it must not be in the current turn or `initializeSessionFromTranscript`
+  // filters it out and seeds nothing.
+  function priorHistoryMessages(): UIMessage[] {
+    return [
+      {
+        id: "0f1e2d3c-4b5a-4968-8776-655443332211",
+        parts: [{ text: "Yesterday's ride felt easy.", type: "text" }],
+        role: "user",
+      },
+    ];
+  }
+
+  it("does not degrade to stateless execution when a durable setup write hits a lease conflict", async () => {
+    // A 409 survives the CAS retries only when the lease check itself rejects
+    // the write — another turn owns this chat's durable state, so this turn
+    // must end rather than carry on statelessly.
+    await runDurableTurn(
+      degradingDurableFetch({
+        historyMessages: priorHistoryMessages(),
+        modelStateWriteStatus: 409,
+      }),
+    );
+
+    expect(orchestratorMocks.agentsRun).not.toHaveBeenCalled();
+  });
+
+  it("degrades to a stateless turn when a durable setup write fails for a non-conflict reason", async () => {
+    const body = await runDurableTurn(
+      degradingDurableFetch({
+        historyMessages: priorHistoryMessages(),
+        modelStateWriteStatus: 503,
+      }),
+    );
+
+    expect(orchestratorMocks.agentsRun).toHaveBeenCalled();
+    expect(body).not.toContain("Coach is unavailable");
   });
 
   it("passes an abort signal to durable pre-run fetches", async () => {
@@ -965,7 +2128,9 @@ describe("streamCoachTurn", () => {
     expect(leaseSignal?.aborted).toBe(true);
     expect(historySignal?.aborted).toBe(true);
   });
+});
 
+describe("streamCoachTurn specialist delegation and lease renewal", () => {
   it("degrades to lead-only when runSpecialists rejects", async () => {
     // runSpecialists() itself handles per-specialist failures internally
     // (see lib/agent/specialists.ts) and should never reject in practice,
@@ -1119,5 +2284,171 @@ describe("streamCoachTurn", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("streamCoachTurn aborts during delegation and specialists", () => {
+  function capturedSubsystems(): unknown[] {
+    return sentryMocks.captureException.mock.calls.map(
+      (call) =>
+        (call as unknown[] as [unknown, { tags?: { subsystem?: string } }])[1]
+          .tags?.subsystem,
+    );
+  }
+
+  function warnMessages(): unknown[] {
+    return sentryMocks.logger.warn.mock.calls.map(
+      (call) => (call as unknown[])[0],
+    );
+  }
+
+  async function runAbortableTurn(signal: AbortSignal): Promise<string> {
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+      signal,
+    });
+    return response.text();
+  }
+
+  it("hands the turn's signal to the delegation planner and specialists", async () => {
+    const controller = new AbortController();
+
+    await runAbortableTurn(controller.signal);
+
+    const plannerSignal = vi.mocked(planSpecialistDelegation).mock.calls[0]?.[0]
+      .signal;
+    const specialistSignal =
+      vi.mocked(runSpecialists).mock.calls[0]?.[0].signal;
+    // The turn combines the request signal with its lease abort, so the
+    // callee sees a derived signal that follows the request's.
+    expect(plannerSignal).toBeInstanceOf(AbortSignal);
+    expect(specialistSignal).toBe(plannerSignal);
+    expect(plannerSignal?.aborted).toBe(false);
+    controller.abort();
+    expect(plannerSignal?.aborted).toBe(true);
+  });
+
+  it("ends the turn when it aborts during delegation planning", async () => {
+    const controller = new AbortController();
+    vi.mocked(planSpecialistDelegation).mockImplementationOnce(() => {
+      controller.abort();
+      return Promise.reject(new Error("The operation was aborted."));
+    });
+
+    await runAbortableTurn(controller.signal);
+
+    expect(runSpecialists).not.toHaveBeenCalled();
+    expect(orchestratorMocks.agentsRun).not.toHaveBeenCalled();
+    expect(capturedSubsystems()).not.toContain("delegation-planner");
+    expect(warnMessages()).not.toContain(
+      "coach: delegation failed; continuing lead-only",
+    );
+  });
+
+  it("ends the turn when it aborts during the specialist runs", async () => {
+    const controller = new AbortController();
+    vi.mocked(runSpecialists).mockImplementationOnce(() => {
+      controller.abort();
+      return Promise.reject(new Error("The operation was aborted."));
+    });
+
+    await runAbortableTurn(controller.signal);
+
+    expect(orchestratorMocks.agentsRun).not.toHaveBeenCalled();
+    expect(capturedSubsystems()).not.toContain("specialists");
+    expect(warnMessages()).not.toContain(
+      "coach: specialist run failed; continuing lead-only",
+    );
+  });
+
+  it("still flushes a specialist 429 to the breaker when the turn aborts", async () => {
+    const controller = new AbortController();
+    vi.mocked(runSpecialists).mockImplementationOnce((options) => {
+      options.onRateLimit?.(options.tier, rateLimitError());
+      controller.abort();
+      return Promise.reject(new Error("The operation was aborted."));
+    });
+
+    await runAbortableTurn(controller.signal);
+
+    expect(modelCircuitBreaker.snapshot("gpt-6-luna")).toMatchObject({
+      consecutiveFailures: 1,
+    });
+  });
+
+  it("strips stored input_image payloads before delegation planning", async () => {
+    let state = {
+      thread_id: "thread-1",
+      version: 1,
+      items: [
+        {
+          type: "message",
+          role: "user",
+          content: [
+            { type: "input_text", text: "Check screenshot" },
+            {
+              type: "input_image",
+              image: "http://127.0.0.1:9000/users/u1/chart.png",
+            },
+          ],
+        },
+      ] as unknown[],
+      coaching_memory: [],
+      compaction_metadata: {},
+    };
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "http://localhost/api/chat/model-state/lease") {
+        if (init?.method === "POST") {
+          return Promise.resolve(
+            new Response(JSON.stringify(state), { status: 200 }),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      }
+      if (url === "http://localhost/api/chat/model-state") {
+        if (init?.method === "PUT") {
+          const body = JSON.parse(String(init.body)) as { items: unknown[] };
+          state = { ...state, items: body.items, version: state.version + 1 };
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(state), { status: 200 }),
+        );
+      }
+      if (url === "http://localhost/api/chat/messages?limit=100") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ messages: [], next_cursor: null }), {
+            status: 200,
+          }),
+        );
+      }
+      if (url === "http://localhost/api/chat/messages") {
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch to ${url}`));
+    }) as unknown as typeof fetch;
+
+    const response = streamCoachTurn({
+      accessToken: "token-1",
+      acquiredLease: { thread_id: "thread-1" },
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      leaseId: "lease-1",
+      messages: messages(),
+      useDurableSession: true,
+    });
+    await response.text();
+
+    const plannerArgs = vi.mocked(planSpecialistDelegation).mock.calls[0]?.[0];
+    expect(plannerArgs?.durableContext).toBeDefined();
+    const serialized = JSON.stringify(plannerArgs?.durableContext);
+    expect(serialized).toContain("Check screenshot");
+    expect(serialized).not.toContain("input_image");
+    expect(serialized).not.toContain(
+      "http://127.0.0.1:9000/users/u1/chart.png",
+    );
   });
 });

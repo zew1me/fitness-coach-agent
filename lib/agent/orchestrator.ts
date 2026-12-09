@@ -1,10 +1,9 @@
 import {
-  Agent,
   MCPServerStreamableHttp,
-  Runner,
   withTrace,
   type AgentInputItem,
   type MCPServer,
+  type Tool,
 } from "@openai/agents";
 import * as Sentry from "@sentry/nextjs";
 import {
@@ -14,22 +13,33 @@ import {
   type UIMessage,
 } from "ai";
 
+import { createLogger, type Logger } from "../logger";
+
 import { toAgentInputItems } from "./agent-input";
-import { finishAgentText, writeAgentStreamEvent } from "./agent-stream";
+import { finishAgentText } from "./agent-stream";
 import {
-  createAgentCoachTools,
   isActivityFile,
   isZipUpload,
   type CoachAgentRunContext,
 } from "./coach-tools";
-import { oldestDueFollowUp } from "./coaching-memory";
+import type { CoachingMemoryRecord } from "./coaching-memory";
 import { buildContextSlices } from "./context-slices";
 import { planSpecialistDelegation } from "./delegation-planner";
 import {
+  DEFAULT_AUTO_COMPACT_TOKENS,
   DurableCompactionSession,
   estimateStoredContext,
 } from "./durable-compaction-session";
 import { fetchSignalWithTimeout } from "./fetch-signal";
+import {
+  createTurnRateLimitLedger,
+  rateLimitStreamErrorMessage,
+  runLeadModelLadder,
+  tierSpanAttributes,
+  writeDeterministicText,
+  type LeadTurnState,
+  type StreamTextState,
+} from "./lead-model-ladder";
 import {
   CHAT_TURN_LEASE_TTL_SECONDS,
   LeaseAcquisitionError,
@@ -41,25 +51,43 @@ import {
 } from "./lease-client";
 import { nonImageFilePart, selectMessagesForModel } from "./message-context";
 import {
+  modelCircuitBreaker,
+  type ModelAdmission,
+} from "./model-circuit-breaker";
+import {
+  captureRateLimit,
+  isRateLimitError,
+  MODEL_TIERS,
+  resolveSpecialistTier,
+  type ModelTier,
+} from "./model-tiers";
+import {
   type DelegationPlan,
   type SpecialistReport,
 } from "./orchestration-types";
 import { runSpecialists } from "./specialists";
-import { SupabaseAgentSession } from "./supabase-agent-session";
-import { buildLeadCoachPrompt } from "./system-prompt";
+import {
+  ModelStateError,
+  SupabaseAgentSession,
+} from "./supabase-agent-session";
+import { listBudgetedMcpTools, ToolRoundBudget } from "./tool-round-budget";
 import type { AthleteContextBundle } from "./types";
-import { recordStageUsage } from "./usage-metrics";
 
 type StreamCoachTurnBaseOptions = {
   accessToken: string;
   baseUrl: string;
   context: AthleteContextBundle;
   extraHeaders?: Record<string, string>;
+  // Defaults to the Sentry + console fan-out; tests inject a spy or no-op.
+  logger?: Logger;
   messages: UIMessage[];
   messagesAreModelSelected?: boolean;
   signal?: AbortSignal;
   streamErrorMessage?: string;
   tavilyMcpUrl?: string;
+  // Undefined is permitted explicitly because requests without this optional
+  // browser header still need the deterministic UTC prompt fallback.
+  timeZone?: string | undefined;
   useDurableSession?: boolean;
 };
 
@@ -73,14 +101,19 @@ export type StreamCoachTurnOptions = StreamCoachTurnBaseOptions &
     | { acquiredLease?: undefined; leaseId?: string }
   );
 
-const MAX_COACH_STEPS = 4;
-const MODEL = "gpt-5.6-luna";
-const LAZY_SEED_TOKEN_BUDGET = 200_000;
+// Seeding all the way to DEFAULT_AUTO_COMPACT_TOKENS makes a fresh session compact
+// on its very first turn: trimBootstrapToBudget accepts a suffix at exactly the
+// budget, and planCompaction's size trigger fires at >= that same number. The seed is only
+// the stored history — the lead-coach system prompt plus tool definitions add ~10.4k
+// tokens on top of it before the athlete's message and any specialist reports, so a
+// 60k seed lands the first request around 70k and trips the threshold immediately.
+// Keep three quarters of the threshold so a cold seed has room for a turn.
+const COLD_SEED_BUDGET_FRACTION = 0.75;
+const COLD_SEED_TOKEN_BUDGET = Math.floor(
+  DEFAULT_AUTO_COMPACT_TOKENS * COLD_SEED_BUDGET_FRACTION,
+);
 const PRE_RUN_FETCH_TIMEOUT_MS = 10_000;
 export const CHAT_TURN_LEASE_RENEW_INTERVAL_MS = 20_000;
-const ACKNOWLEDGEMENT_PROMPT =
-  "You just completed an action for the athlete. Use the prior tool result in the conversation to write a brief 1-2 sentence acknowledgement of what changed, then end with one short question or prompt to continue. Do not call tools. Be warm and concise.";
-const EMPTY_MODEL_RESPONSE = "Hey, can you remind me of where we are at?";
 
 type PrepareDurableSessionOptions = {
   accessToken: string;
@@ -89,6 +122,7 @@ type PrepareDurableSessionOptions = {
   extraHeaders?: Record<string, string>;
   leaseId: string;
   leaseState?: ChatTurnLeaseState;
+  logger: Logger;
   markLeaseAcquired: () => void;
   selectedMessages: UIMessage[];
   signal?: AbortSignal;
@@ -100,49 +134,8 @@ type PreparedDurableSession = {
   underlyingSession: SupabaseAgentSession;
 };
 
-type StreamTextState = {
-  lastToolName?: string;
-  textId: string;
-  textStarted: boolean;
-};
-
 function generateUuid(): string {
   return crypto.randomUUID();
-}
-
-function buildToolAcknowledgement(toolName: string | undefined): string {
-  const acknowledgements: Record<string, string> = {
-    adjust_plan:
-      "I've adjusted your plan. Want to review the changes or tune anything else?",
-    calculate_zones: "Ok I've made some tweaks to your targets.",
-    estimate_thresholds:
-      "Thanks, I've factored the data you've shared into my notes.",
-    generate_training_plan: "I've got a fresh training for you.",
-    process_uploaded_file: "I've processed that file.",
-    recalibrate_thresholds:
-      "I checked your thresholds against recent efforts and noted the result.",
-    save_activity_from_text: "I took note of that activity.",
-    update_athlete_profile:
-      "Thanks, I'll keep track of that information. Anything else you'd like to share with me at this time?",
-    update_goals: "Ok, I'm tracking that as a goal of yours.",
-    update_schedule:
-      "Ok, made some notes based on your availability. We can use this to adjust your upcoming workouts.",
-  };
-  return (
-    acknowledgements[toolName ?? ""] ?? "Done. What would you like to do next?"
-  );
-}
-
-function writeDeterministicText(
-  writer: UIMessageStreamWriter,
-  state: StreamTextState,
-  text: string,
-): void {
-  if (!state.textStarted) {
-    writer.write({ type: "text-start", id: state.textId });
-    state.textStarted = true;
-  }
-  writer.write({ type: "text-delta", id: state.textId, delta: text });
 }
 
 function prepareBootstrapItems(
@@ -157,19 +150,20 @@ function prepareBootstrapItems(
 function trimBootstrapToBudget(
   session: SupabaseAgentSession,
   messages: UIMessage[],
+  logger: Logger,
 ): UIMessage[] {
   for (let start = 0; start < messages.length; start += 1) {
     const candidate = messages.slice(start);
     if (
       estimateStoredContext(prepareBootstrapItems(session, candidate))
-        .estimatedTokens <= LAZY_SEED_TOKEN_BUDGET
+        .estimatedTokens <= COLD_SEED_TOKEN_BUDGET
     ) {
       return candidate;
     }
   }
   // Every suffix exceeds the budget — seed the session cold rather than
   // exceeding the token limit.  Log so this case is visible in production.
-  Sentry.logger.warn(
+  logger.warn(
     "coach: trimBootstrapToBudget: all messages exceed budget; session seeded cold",
     { messageCount: messages.length },
   );
@@ -182,6 +176,7 @@ async function initializeSessionFromTranscript(options: {
   baseUrl: string;
   extraHeaders?: Record<string, string>;
   currentMessageIds: Set<string>;
+  logger: Logger;
   signal?: AbortSignal;
 }): Promise<void> {
   if ((await options.session.getItems()).length > 0) return;
@@ -211,9 +206,13 @@ async function initializeSessionFromTranscript(options: {
     const candidateItems = prepareBootstrapItems(options.session, candidate);
     if (
       estimateStoredContext(candidateItems).estimatedTokens >
-      LAZY_SEED_TOKEN_BUDGET
+      COLD_SEED_TOKEN_BUDGET
     ) {
-      selected = trimBootstrapToBudget(options.session, candidate);
+      selected = trimBootstrapToBudget(
+        options.session,
+        candidate,
+        options.logger,
+      );
       break;
     }
     selected = candidate;
@@ -244,8 +243,8 @@ function hasRenderableContent(parts: UIMessage["parts"]): boolean {
 async function persistAssistantMessage(
   options: Pick<
     StreamCoachTurnOptions,
-    "accessToken" | "baseUrl" | "extraHeaders"
-  >,
+    "accessToken" | "baseUrl" | "extraHeaders" | "context"
+  > & { logger: Logger },
   responseMessage: UIMessage,
   finishReason: string | undefined,
 ): Promise<void> {
@@ -266,21 +265,27 @@ async function persistAssistantMessage(
           message_kind: "assistant_reply",
           finish_reason: finishReason,
           client_message_id: responseMessage.id,
+          // Persist the exact pre-turn snapshot only on success. Events committed while
+          // streaming are absent here and remain pending for the next turn.
+          ...(finishReason === "stop" &&
+          options.context.data_changes?.event_ids.length
+            ? { data_change_event_ids: options.context.data_changes.event_ids }
+            : {}),
         },
       }),
     });
     if (!response.ok) {
-      Sentry.logger.error("coach: persist assistant reply failed", {
+      options.logger.error("coach: persist assistant reply failed", {
         status: response.status,
       });
-      console.error("[chat] persist assistant reply failed:", response.status);
     }
   } catch (error) {
     Sentry.captureException(error, {
       tags: { subsystem: "persist-assistant" },
     });
-    const message = error instanceof Error ? error.message : String(error);
-    console.error("[chat] persist assistant reply error:", message);
+    options.logger.error("coach: persist assistant reply error", {
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }
 
@@ -307,7 +312,7 @@ async function acquireDurableLeaseState(
     Sentry.captureException(leaseError, {
       tags: { subsystem: "lease-acquire", degrading: "true" },
     });
-    Sentry.logger.warn(
+    options.logger.warn(
       "coach: lease fetch failed; degrading to stateless mode",
       {
         error:
@@ -334,34 +339,27 @@ async function compactIfNeeded(
   durableSession: DurableCompactionSession,
   estimate: ReturnType<typeof estimateStoredContext>,
 ): Promise<void> {
-  if (estimate.estimatedTokens < 220_000) return;
-  try {
-    await durableSession.runCompaction({
-      force: true,
-      compactionMode: "input",
-    });
-  } catch (error) {
-    if (estimate.estimatedTokens >= 260_000) throw error;
-    Sentry.captureException(error, {
-      tags: { subsystem: "forced-compaction" },
-      extra: { estimated_tokens: estimate.estimatedTokens },
-    });
-    Sentry.logger.warn("coach: forced compaction failed below hard limit", {
-      estimated_tokens: estimate.estimatedTokens,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
+  // Check the session's triggers before every turn. Post-turn compaction never
+  // runs when a model turn fails, so relying on it alone can strand an
+  // overgrown session in a permanent fail/retry loop. The session skips
+  // compaction that cannot shrink stored history, such as a window that is
+  // already only user messages and a compaction item.
+  await durableSession.runPreTurnCompaction(estimate);
 }
 
-async function prepareDurableSession(
-  options: PrepareDurableSessionOptions,
-): Promise<PreparedDurableSession | null> {
-  const leaseState =
-    options.leaseState ?? (await acquireDurableLeaseState(options));
-  if (leaseState === null) return null;
+// Which setup step was in flight when a failure degraded the turn. Recorded on
+// the Sentry event so "model state unreachable" and "compaction blew up" stay
+// distinguishable instead of collapsing into one undifferentiated alert.
+type DurableSetupStep = "seed" | "project" | "compact";
 
+async function buildDurableSession(
+  options: PrepareDurableSessionOptions,
+  leaseState: ChatTurnLeaseState,
+  progress: { step: DurableSetupStep },
+): Promise<PreparedDurableSession> {
   const traceGroupId = leaseState.thread_id ?? options.context.profile.user_id;
   const underlyingSession = createUnderlyingSession(options);
+  progress.step = "seed";
   await initializeSessionFromTranscript({
     session: underlyingSession,
     accessToken: options.accessToken,
@@ -370,16 +368,75 @@ async function prepareDurableSession(
     currentMessageIds: new Set(
       options.selectedMessages.map((message) => message.id),
     ),
+    logger: options.logger,
     ...(options.signal ? { signal: options.signal } : {}),
   });
+  progress.step = "project";
   const projected = [
     ...(await underlyingSession.getItems()),
     ...toAgentInputItems(options.selectedMessages),
   ];
   const estimate = estimateStoredContext(projected);
-  const durableSession = new DurableCompactionSession({ underlyingSession });
+  progress.step = "compact";
+  const durableSession = new DurableCompactionSession({
+    underlyingSession,
+    logger: options.logger,
+  });
   await compactIfNeeded(durableSession, estimate);
   return { durableSession, traceGroupId, underlyingSession };
+}
+
+/**
+ * A durable session is an optimisation, not a prerequisite for answering the
+ * athlete, so every setup step gets the same policy lease acquisition already
+ * has: log, tag, and run the turn statelessly (issue #408).  Before this, only
+ * the lease step degraded and everything after it — model-state/transcript
+ * fetches, the compaction client, forced compaction — killed the turn outright,
+ * so a transient 5xx surfaced as "Coach is unavailable".
+ *
+ * Degrading leaves any acquired lease held; the caller's `finally` releases it,
+ * and a renewal loop started by `markLeaseAcquired` simply runs against a
+ * stateless turn.  The turn's items never reach `chat_model_states`, which is
+ * the same trade lease degradation already makes — and it stays recoverable,
+ * because stored state is left untouched for the next turn to seed or compact.
+ */
+async function prepareDurableSession(
+  options: PrepareDurableSessionOptions,
+): Promise<PreparedDurableSession | null> {
+  const leaseState =
+    options.leaseState ?? (await acquireDurableLeaseState(options));
+  if (leaseState === null) return null;
+
+  const progress: { step: DurableSetupStep } = { step: "seed" };
+  try {
+    return await buildDurableSession(options, leaseState, progress);
+  } catch (error) {
+    // An abort means the turn is being torn down — either the caller cancelled
+    // or renewal lost the lease to another turn. Continuing statelessly would
+    // keep working on a turn that no longer owns its session.
+    if (options.signal?.aborted) throw error;
+    // A 409 escaping a setup write (`addItems` while seeding, `replaceAll`
+    // during forced compaction) means the CAS/lease check rejected it after
+    // exhausting retries — another turn owns this chat's durable state. That is
+    // the same condition acquireDurableLeaseState and the renewal loop already
+    // treat as fatal, so it must not be degraded away here either.
+    if (error instanceof ModelStateError && error.status === 409) throw error;
+    Sentry.captureException(error, {
+      tags: {
+        subsystem: "durable-session-setup",
+        degrading: "true",
+        step: progress.step,
+      },
+    });
+    options.logger.warn(
+      "coach: durable session setup failed; degrading to stateless mode",
+      {
+        error: error instanceof Error ? error.message : String(error),
+        step: progress.step,
+      },
+    );
+    return null;
+  }
 }
 
 function hasActivityFileAttachment(messages: UIMessage[]): boolean {
@@ -407,11 +464,47 @@ function latestUserTurnMessages(messages: UIMessage[]): UIMessage[] {
 
 function createTavilyServer(url: string | undefined): MCPServer | null {
   if (url === undefined) return null;
-  return new MCPServerStreamableHttp({
-    cacheToolsList: true,
-    name: "tavily",
-    url,
-  });
+  // No cacheToolsList: the tools are listed once per turn by listBudgetedMcpTools,
+  // and the SDK's module-wide list cache is exactly what must not decide them.
+  return new MCPServerStreamableHttp({ name: "tavily", url });
+}
+
+// Web search enriches a reply but is never the reply: a Tavily outage degrades the
+// turn to one without its tools instead of failing it. Listing now happens every
+// turn (no module-wide cache), so this guard covers more than connect alone.
+async function connectTavilyTools(
+  server: MCPServer,
+  signal: AbortSignal,
+  logger: Logger,
+): Promise<Tool<CoachAgentRunContext>[]> {
+  try {
+    await server.connect();
+    return await listBudgetedMcpTools<CoachAgentRunContext>(server);
+  } catch (error) {
+    if (signal.aborted) throw error;
+    Sentry.captureException(error, {
+      tags: { subsystem: "tavily-setup", degrading: "true" },
+    });
+    logger.warn("coach: Tavily setup failed; continuing without it", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return [];
+  }
+}
+
+// Runs in the turn's finally block, where a throw would replace the turn's own
+// outcome — including after a degraded setup that never connected.
+async function closeTavilyServer(
+  server: MCPServer,
+  logger: Logger,
+): Promise<void> {
+  try {
+    await server.close();
+  } catch (error) {
+    logger.warn("coach: Tavily close failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 function startLeaseRenewal({
@@ -462,6 +555,430 @@ function startLeaseRenewal({
   };
 }
 
+// streamCoachTurn's options after defaults and model-message selection, carried
+// through every step of the turn.
+type CoachTurnRequest = {
+  accessToken: string;
+  acquiredLease: ChatTurnLeaseState | undefined;
+  baseUrl: string;
+  context: AthleteContextBundle;
+  extraHeaders: Record<string, string> | undefined;
+  logger: Logger;
+  providedLeaseId: string | undefined;
+  runContext: CoachAgentRunContext;
+  selectedMessages: UIMessage[];
+  signal: AbortSignal | undefined;
+  streamErrorMessage: string;
+  tavilyMcpUrl: string | undefined;
+  timeZone: string | undefined;
+  useDurableSession: boolean;
+};
+
+// Mutable per-turn state, shared by reference between the turn steps and the
+// stream's error and cleanup paths. `stopLeaseRenewal` is assigned late by
+// `markLeaseAcquired`, so cleanup must read it off this object, not a copy.
+type TurnLifecycle = LeadTurnState & {
+  leaseId: string;
+  leaseStatus: { acquired: boolean; lost: boolean };
+  onLeaseLost: (error: unknown) => void;
+  stopLeaseRenewal: (() => Promise<void>) | undefined;
+};
+
+type TurnSession = {
+  durableSession: DurableCompactionSession | undefined;
+  traceGroupId: string;
+  underlyingSession: SupabaseAgentSession | undefined;
+};
+
+type CoachTurn = {
+  lifecycle: TurnLifecycle;
+  request: CoachTurnRequest;
+  session: TurnSession;
+  writer: UIMessageStreamWriter;
+};
+
+function leaseRequest(
+  request: CoachTurnRequest,
+  leaseId: string,
+): Pick<
+  PrepareDurableSessionOptions,
+  "accessToken" | "baseUrl" | "extraHeaders" | "leaseId"
+> {
+  return {
+    accessToken: request.accessToken,
+    baseUrl: request.baseUrl,
+    ...(request.extraHeaders ? { extraHeaders: request.extraHeaders } : {}),
+    leaseId,
+  };
+}
+
+function startTurnLeaseRenewal(
+  request: CoachTurnRequest,
+  lifecycle: TurnLifecycle,
+): () => Promise<void> {
+  return startLeaseRenewal({
+    ...leaseRequest(request, lifecycle.leaseId),
+    onLeaseLost: lifecycle.onLeaseLost,
+  });
+}
+
+function createTurnLifecycle(request: CoachTurnRequest): TurnLifecycle {
+  const leaseId = request.providedLeaseId ?? crypto.randomUUID();
+  // Lease renewal runs concurrently with the turn; if the lease is lost
+  // (another request took it over), abort this turn via the same signal
+  // already threaded through runner.run() rather than letting it keep
+  // writing to a durable session it no longer owns.
+  const leaseAbortController = new AbortController();
+  const effectiveSignal = request.signal
+    ? AbortSignal.any([request.signal, leaseAbortController.signal])
+    : leaseAbortController.signal;
+  const lifecycle: TurnLifecycle = {
+    admittedProbes: new Set<ModelAdmission>(),
+    effectiveSignal,
+    // Indirection through a function, rather than reading
+    // effectiveSignal.aborted directly at each call site, keeps
+    // typescript-eslint from narrowing it to a stale literal across
+    // `await`s — the signal can flip to aborted at any time.
+    isTurnAborted: () => effectiveSignal.aborted,
+    leaseId,
+    leaseStatus: { acquired: request.acquiredLease !== undefined, lost: false },
+    onLeaseLost: (error) => {
+      lifecycle.leaseStatus.lost = true;
+      leaseAbortController.abort(
+        error instanceof Error ? error : new Error("chat turn lease lost"),
+      );
+    },
+    rateLimits: createTurnRateLimitLedger(),
+    stopLeaseRenewal: undefined,
+    textState: { textId: "coach-response", textStarted: false },
+  };
+  if (request.acquiredLease !== undefined) {
+    lifecycle.stopLeaseRenewal = startTurnLeaseRenewal(request, lifecycle);
+  }
+  return lifecycle;
+}
+
+function markLeaseAcquired(
+  request: CoachTurnRequest,
+  lifecycle: TurnLifecycle,
+): void {
+  lifecycle.leaseStatus.acquired = true;
+  // Acquisition fires at most once per turn, but guard anyway: a second call
+  // must not overwrite a live renewal's stop closure, which would orphan the
+  // first interval so the turn-end stopLeaseRenewal?.() could never clear it.
+  if (lifecycle.stopLeaseRenewal) return;
+  lifecycle.stopLeaseRenewal = startTurnLeaseRenewal(request, lifecycle);
+}
+
+async function prepareTurnSession(
+  request: CoachTurnRequest,
+  lifecycle: TurnLifecycle,
+): Promise<TurnSession> {
+  const stateless: TurnSession = {
+    durableSession: undefined,
+    traceGroupId: request.context.profile.user_id,
+    underlyingSession: undefined,
+  };
+  if (!request.useDurableSession) return stateless;
+  const prepared = await prepareDurableSession({
+    accessToken: request.accessToken,
+    baseUrl: request.baseUrl,
+    context: request.context,
+    ...(request.extraHeaders ? { extraHeaders: request.extraHeaders } : {}),
+    leaseId: lifecycle.leaseId,
+    ...(request.acquiredLease ? { leaseState: request.acquiredLease } : {}),
+    logger: request.logger,
+    markLeaseAcquired: () => markLeaseAcquired(request, lifecycle),
+    selectedMessages: request.selectedMessages,
+    signal: lifecycle.effectiveSignal,
+  });
+  return prepared ?? stateless;
+}
+
+function admitStartingTier(lifecycle: TurnLifecycle): ModelAdmission {
+  const admission = modelCircuitBreaker.pickTier(MODEL_TIERS);
+  if (admission.probeGeneration !== undefined) {
+    lifecycle.admittedProbes.add(admission);
+  }
+  return admission;
+}
+
+async function planDelegation(
+  turn: CoachTurn,
+  specialistTier: ModelTier,
+  coachingMemory: CoachingMemoryRecord[],
+): Promise<DelegationPlan> {
+  const { underlyingSession } = turn.session;
+  try {
+    return await planSpecialistDelegation({
+      durableContext: underlyingSession
+        ? (await underlyingSession.getItems()).map((item) =>
+            underlyingSession.prepareHistoryItemForModelInput(item),
+          )
+        : [],
+      latestUserTurn: toAgentInputItems(turn.request.selectedMessages),
+      coachingMemory,
+      athleteContext: turn.request.context,
+      tier: specialistTier,
+      logger: turn.request.logger,
+      signal: turn.lifecycle.effectiveSignal,
+    });
+  } catch (error) {
+    // An abort tears the turn down (client disconnect, lost lease, caller
+    // deadline); it is not a planner failure to degrade around.
+    if (turn.lifecycle.isTurnAborted()) throw error;
+    if (isRateLimitError(error)) {
+      turn.lifecycle.rateLimits.note(specialistTier, error);
+      captureRateLimit({ tier: specialistTier, outcome: "exhausted", error });
+    } else {
+      Sentry.captureException(error, {
+        tags: { subsystem: "delegation-planner" },
+      });
+    }
+    turn.request.logger.warn("coach: delegation failed; continuing lead-only");
+    return { delegations: [] };
+  }
+}
+
+async function consultSpecialists(
+  turn: CoachTurn,
+  specialistTier: ModelTier,
+  coachingMemory: CoachingMemoryRecord[],
+  delegationPlan: DelegationPlan,
+): Promise<SpecialistReport[]> {
+  // runSpecialists() handles per-specialist failures (bad report, bad
+  // proposedUpdate, execution error) internally so one malformed specialist
+  // doesn't discard the others and always returns already-valid reports; this
+  // catch is a last-resort net for anything unexpected outside that.
+  try {
+    return await runSpecialists({
+      messages: turn.request.selectedMessages,
+      messagesAreModelSelected: true,
+      tier: specialistTier,
+      roles: delegationPlan.delegations.map((item) => item.role),
+      delegations: delegationPlan.delegations,
+      coachingMemory,
+      onRateLimit: turn.lifecycle.rateLimits.note,
+      slices: buildContextSlices(turn.request.context),
+      timeZone: turn.request.timeZone,
+      logger: turn.request.logger,
+      signal: turn.lifecycle.effectiveSignal,
+    });
+  } catch (error) {
+    // runSpecialists rejects on abort by design; propagate it rather than
+    // starting the lead on a turn that is being torn down.
+    if (turn.lifecycle.isTurnAborted()) throw error;
+    Sentry.captureException(error, {
+      tags: { subsystem: "specialists" },
+    });
+    turn.request.logger.warn(
+      "coach: specialist run failed; continuing lead-only",
+    );
+    return [];
+  }
+}
+
+/**
+ * The `fitness-coach-turn` trace body: delegation planning, specialists, then
+ * the lead coach down the model ladder. Turn-wide rate limits are flushed to
+ * the circuit breaker and the Tavily MCP server closed however the ladder ends.
+ */
+async function runCoachTurn(
+  turn: CoachTurn,
+  startingAdmission: ModelAdmission,
+): Promise<void> {
+  const { lifecycle, request, session } = turn;
+  const { underlyingSession } = session;
+  const specialistTier = resolveSpecialistTier(startingAdmission.tier);
+  // Declared before the try so the finally flushes every 429 the planner or
+  // specialists noted, even when an abort rethrows out of them.
+  const tavilyServer = createTavilyServer(request.tavilyMcpUrl);
+
+  try {
+    const coachingMemory = underlyingSession
+      ? await underlyingSession.getCoachingMemory()
+      : [];
+    const delegationPlan = await planDelegation(
+      turn,
+      specialistTier,
+      coachingMemory,
+    );
+    const reports = await consultSpecialists(
+      turn,
+      specialistTier,
+      coachingMemory,
+      delegationPlan,
+    );
+    const durableFallbackBaseline = underlyingSession
+      ? await underlyingSession.getItems()
+      : undefined;
+    const tavilyTools =
+      tavilyServer === null
+        ? []
+        : await connectTavilyTools(
+            tavilyServer,
+            lifecycle.effectiveSignal,
+            request.logger,
+          );
+    await runLeadModelLadder(
+      {
+        accessToken: request.accessToken,
+        baseUrl: request.baseUrl,
+        coachingMemory,
+        context: request.context,
+        durableFallbackBaseline,
+        durableSession: session.durableSession,
+        extraHeaders: request.extraHeaders,
+        lifecycle,
+        logger: request.logger,
+        reports,
+        runContext: request.runContext,
+        selectedMessages: request.selectedMessages,
+        tavilyTools,
+        timeZone: request.timeZone,
+        traceGroupId: session.traceGroupId,
+        underlyingSession,
+        writer: turn.writer,
+      },
+      startingAdmission,
+    );
+  } finally {
+    lifecycle.rateLimits.flushToBreaker(startingAdmission);
+    if (tavilyServer !== null) {
+      await closeTavilyServer(tavilyServer, request.logger);
+    }
+  }
+}
+
+async function traceCoachTurn(
+  turn: CoachTurn,
+  startingAdmission: ModelAdmission,
+): Promise<void> {
+  const startingTier = startingAdmission.tier;
+  const traceMetadata = {
+    fallbackModels: MODEL_TIERS.map((tier) => tier.model).join(","),
+    startingModel: startingTier.model,
+  } satisfies Record<string, string>;
+  await Sentry.startSpan(
+    {
+      name: "fitness-coach-turn",
+      // OpenTelemetry GenAI semantic conventions so Sentry/OTel backends
+      // recognise this as an agent-invocation span.
+      op: "gen_ai.invoke_agent",
+      attributes: {
+        "gen_ai.system": "openai",
+        ...tierSpanAttributes(startingTier),
+        "user.id": turn.request.context.profile.user_id,
+      },
+    },
+    () =>
+      withTrace(
+        "fitness-coach-turn",
+        () => runCoachTurn(turn, startingAdmission),
+        {
+          groupId: turn.session.traceGroupId,
+          metadata: traceMetadata,
+        },
+      ),
+  );
+}
+
+function finishTurnStream(
+  request: CoachTurnRequest,
+  writer: UIMessageStreamWriter,
+  textState: StreamTextState,
+): void {
+  finishAgentText(writer, textState);
+  request.logger.info("coach turn complete", {
+    textStarted: textState.textStarted,
+    user_id: request.context.profile.user_id,
+  });
+  writer.write({ type: "finish-step" });
+  writer.write({ type: "finish", finishReason: "stop" });
+}
+
+function failTurnStream(
+  request: CoachTurnRequest,
+  writer: UIMessageStreamWriter,
+  lifecycle: TurnLifecycle,
+  error: unknown,
+): void {
+  if (request.signal?.aborted) {
+    writer.write({ type: "abort", reason: "request aborted" });
+    return;
+  }
+  const { textState } = lifecycle;
+  const userErrorMessage = rateLimitStreamErrorMessage(
+    error,
+    request.streamErrorMessage,
+    lifecycle.rateLimits.longestLeadRetryAfterMs(),
+  );
+  if (!textState.textStarted) {
+    writeDeterministicText(writer, textState, userErrorMessage);
+  }
+  finishAgentText(writer, textState);
+  writer.write({ type: "error", errorText: userErrorMessage });
+  writer.write({ type: "finish-step" });
+  writer.write({ type: "finish", finishReason: "error" });
+  // The lease-lost case already reported to Sentry from onLeaseLost;
+  // this `error` here is just the resulting abort, not new information.
+  if (!lifecycle.leaseStatus.lost) {
+    Sentry.captureException(error, {
+      tags: { subsystem: "coach-stream" },
+      extra: { textStarted: textState.textStarted },
+    });
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  request.logger.error("coach: stream error", {
+    error: message.replace(/key=[^&\s]+/g, "key=***"),
+  });
+}
+
+async function cleanUpTurn(
+  request: CoachTurnRequest,
+  lifecycle: TurnLifecycle,
+): Promise<void> {
+  for (const admission of lifecycle.admittedProbes) {
+    modelCircuitBreaker.releaseProbe(admission);
+  }
+  await lifecycle.stopLeaseRenewal?.();
+  // If we lost the lease, we no longer own it — attempting to release
+  // it would just fail with another 409 that only adds Sentry noise.
+  if (!lifecycle.leaseStatus.acquired || lifecycle.leaseStatus.lost) return;
+  try {
+    await releaseChatTurnLease(leaseRequest(request, lifecycle.leaseId));
+  } catch (error) {
+    Sentry.captureException(error, {
+      tags: { subsystem: "lease-release" },
+      extra: { leaseId: lifecycle.leaseId },
+    });
+  }
+}
+
+// Lease, compaction, delegation, streaming, and cleanup form one turn
+// transaction; each step below owns one phase of it.
+async function executeCoachTurn(
+  request: CoachTurnRequest,
+  writer: UIMessageStreamWriter,
+): Promise<void> {
+  writer.write({ type: "start" });
+  writer.write({ type: "start-step" });
+  const lifecycle = createTurnLifecycle(request);
+  try {
+    const session = await prepareTurnSession(request, lifecycle);
+    const startingAdmission = admitStartingTier(lifecycle);
+    await traceCoachTurn(
+      { lifecycle, request, session, writer },
+      startingAdmission,
+    );
+    finishTurnStream(request, writer, lifecycle.textState);
+  } catch (error) {
+    failTurnStream(request, writer, lifecycle, error);
+  } finally {
+    await cleanUpTurn(request, lifecycle);
+  }
+}
+
 export function streamCoachTurn({
   accessToken,
   acquiredLease,
@@ -469,20 +986,38 @@ export function streamCoachTurn({
   context,
   extraHeaders,
   leaseId: providedLeaseId,
+  logger = createLogger(),
   messages,
   messagesAreModelSelected = false,
   signal,
   streamErrorMessage = "Coach is unavailable right now. Please try again.",
   tavilyMcpUrl,
+  timeZone,
   useDurableSession = false,
 }: StreamCoachTurnOptions): Response {
   const selectedMessages = messagesAreModelSelected
     ? messages
     : selectMessagesForModel(messages);
   const latestUserTurn = latestUserTurnMessages(selectedMessages);
-  const runContext: CoachAgentRunContext = {
-    hasActivityFileAttachment: hasActivityFileAttachment(latestUserTurn),
-    toolCalled: false,
+  const request: CoachTurnRequest = {
+    accessToken,
+    acquiredLease,
+    baseUrl,
+    context,
+    extraHeaders,
+    logger,
+    providedLeaseId,
+    runContext: {
+      hasActivityFileAttachment: hasActivityFileAttachment(latestUserTurn),
+      toolCalled: false,
+      toolRounds: new ToolRoundBudget(),
+    },
+    selectedMessages,
+    signal,
+    streamErrorMessage,
+    tavilyMcpUrl,
+    timeZone,
+    useDurableSession,
   };
 
   const stream = createUIMessageStream<UIMessage>({
@@ -496,315 +1031,14 @@ export function streamCoachTurn({
           accessToken,
           baseUrl,
           ...(extraHeaders ? { extraHeaders } : {}),
+          context,
+          logger,
         },
         responseMessage,
         finishReason,
       );
     },
-    // Lease, compaction, delegation, streaming, and cleanup form one turn transaction.
-    // eslint-disable-next-line complexity
-    execute: async ({ writer }) => {
-      writer.write({ type: "start" });
-      writer.write({ type: "start-step" });
-      const textState: StreamTextState = {
-        textId: "coach-response",
-        textStarted: false,
-      };
-
-      const leaseId = providedLeaseId ?? crypto.randomUUID();
-      const leaseStatus = {
-        acquired: acquiredLease !== undefined,
-        lost: false,
-      };
-      // Lease renewal runs concurrently with the turn; if the lease is lost
-      // (another request took it over), abort this turn via the same signal
-      // already threaded through runner.run() rather than letting it keep
-      // writing to a durable session it no longer owns.
-      const leaseAbortController = new AbortController();
-      const effectiveSignal = signal
-        ? AbortSignal.any([signal, leaseAbortController.signal])
-        : leaseAbortController.signal;
-      // Indirection through a function, rather than reading
-      // effectiveSignal.aborted directly at each call site, keeps
-      // typescript-eslint from narrowing it to a stale literal across the
-      // `await`s below — the signal can flip to aborted at any time.
-      const isTurnAborted = (): boolean => effectiveSignal.aborted;
-      const onLeaseLost = (error: unknown): void => {
-        leaseStatus.lost = true;
-        leaseAbortController.abort(
-          error instanceof Error ? error : new Error("chat turn lease lost"),
-        );
-      };
-      let stopLeaseRenewal: (() => Promise<void>) | undefined =
-        acquiredLease === undefined
-          ? undefined
-          : startLeaseRenewal({
-              accessToken,
-              baseUrl,
-              ...(extraHeaders ? { extraHeaders } : {}),
-              leaseId,
-              onLeaseLost,
-            });
-      try {
-        let durableSession: DurableCompactionSession | undefined;
-        let underlyingSession: SupabaseAgentSession | undefined;
-        let traceGroupId = context.profile.user_id;
-        if (useDurableSession) {
-          const prepared = await prepareDurableSession({
-            accessToken,
-            baseUrl,
-            context,
-            ...(extraHeaders ? { extraHeaders } : {}),
-            leaseId,
-            ...(acquiredLease ? { leaseState: acquiredLease } : {}),
-            markLeaseAcquired: () => {
-              leaseStatus.acquired = true;
-              // Acquisition fires at most once per turn, but guard anyway: a
-              // second call must not overwrite a live renewal's stop closure,
-              // which would orphan the first interval so the turn-end
-              // stopLeaseRenewal?.() could never clear it.
-              if (stopLeaseRenewal) return;
-              stopLeaseRenewal = startLeaseRenewal({
-                accessToken,
-                baseUrl,
-                ...(extraHeaders ? { extraHeaders } : {}),
-                leaseId,
-                onLeaseLost,
-              });
-            },
-            selectedMessages,
-            signal: effectiveSignal,
-          });
-          if (prepared !== null) {
-            durableSession = prepared.durableSession;
-            underlyingSession = prepared.underlyingSession;
-            traceGroupId = prepared.traceGroupId;
-          }
-        }
-        await Sentry.startSpan(
-          {
-            name: "fitness-coach-turn",
-            // OpenTelemetry GenAI semantic conventions so Sentry/OTel backends
-            // recognise this as an agent-invocation span.
-            op: "gen_ai.invoke_agent",
-            attributes: {
-              "gen_ai.system": "openai",
-              "gen_ai.request.model": MODEL,
-              "user.id": context.profile.user_id,
-            },
-          },
-          () =>
-            withTrace(
-              "fitness-coach-turn",
-              // The trace callback owns the complete model orchestration lifecycle.
-              // eslint-disable-next-line complexity
-              async () => {
-                let delegationPlan: DelegationPlan = { delegations: [] };
-                const coachingMemory = underlyingSession
-                  ? await underlyingSession.getCoachingMemory()
-                  : [];
-                try {
-                  delegationPlan = await planSpecialistDelegation({
-                    durableContext: underlyingSession
-                      ? await underlyingSession.getItems()
-                      : [],
-                    latestUserTurn: toAgentInputItems(selectedMessages),
-                    coachingMemory,
-                    athleteContext: context,
-                    model: MODEL,
-                  });
-                } catch (error) {
-                  Sentry.captureException(error, {
-                    tags: { subsystem: "delegation-planner" },
-                  });
-                  Sentry.logger.warn(
-                    "coach: delegation failed; continuing lead-only",
-                  );
-                }
-                // runSpecialists() handles per-specialist failures (bad
-                // report, bad proposedUpdate, execution error) internally so
-                // one malformed specialist doesn't discard the others and
-                // always returns already-valid reports; this catch is a
-                // last-resort net for anything unexpected outside that.
-                let reports: SpecialistReport[] = [];
-                try {
-                  reports = await runSpecialists({
-                    messages: selectedMessages,
-                    messagesAreModelSelected: true,
-                    model: MODEL,
-                    roles: delegationPlan.delegations.map((item) => item.role),
-                    delegations: delegationPlan.delegations,
-                    coachingMemory,
-                    slices: buildContextSlices(context),
-                  });
-                } catch (error) {
-                  Sentry.captureException(error, {
-                    tags: { subsystem: "specialists" },
-                  });
-                  Sentry.logger.warn(
-                    "coach: specialist run failed; continuing lead-only",
-                  );
-                }
-                const tavilyServer = createTavilyServer(tavilyMcpUrl);
-                if (tavilyServer !== null) await tavilyServer.connect();
-
-                try {
-                  const lead = new Agent<CoachAgentRunContext>({
-                    name: "Lead coach",
-                    instructions: buildLeadCoachPrompt(
-                      context,
-                      reports,
-                      oldestDueFollowUp(coachingMemory)?.statement,
-                    ),
-                    model: MODEL,
-                    mcpServers: tavilyServer === null ? [] : [tavilyServer],
-                    tools: createAgentCoachTools({
-                      accessToken,
-                      baseUrl,
-                      ...(extraHeaders ? { extraHeaders } : {}),
-                      ...(underlyingSession
-                        ? { modelSession: underlyingSession }
-                        : {}),
-                    }),
-                  });
-                  lead.on("agent_tool_start", (activeContext) => {
-                    activeContext.context.toolCalled = true;
-                  });
-
-                  const runner = new Runner({
-                    traceIncludeSensitiveData: true,
-                    tracingDisabled: false,
-                    workflowName: "fitness-coach-turn",
-                  });
-                  const result = await runner.run(
-                    lead,
-                    toAgentInputItems(selectedMessages),
-                    {
-                      context: runContext,
-                      maxTurns: MAX_COACH_STEPS,
-                      signal: effectiveSignal,
-                      ...(durableSession ? { session: durableSession } : {}),
-                      stream: true,
-                    },
-                  );
-
-                  for await (const event of result) {
-                    writeAgentStreamEvent(event, writer, textState);
-                  }
-                  await result.completed;
-                  recordStageUsage("lead", result.state.usage);
-
-                  const ranTool =
-                    runContext.toolCalled ||
-                    textState.lastToolName !== undefined;
-                  if (ranTool && !textState.textStarted && !isTurnAborted()) {
-                    try {
-                      const acknowledgement = new Agent<CoachAgentRunContext>({
-                        name: "Coach acknowledgement",
-                        instructions: ACKNOWLEDGEMENT_PROMPT,
-                        model: MODEL,
-                        mcpServers: [],
-                        tools: [],
-                      });
-                      const followup = await runner.run(
-                        acknowledgement,
-                        result.output,
-                        {
-                          context: runContext,
-                          maxTurns: 2,
-                          signal: effectiveSignal,
-                          stream: true,
-                        },
-                      );
-                      for await (const event of followup) {
-                        writeAgentStreamEvent(event, writer, textState);
-                      }
-                      await followup.completed;
-                      recordStageUsage("lead-followup", followup.state.usage);
-                    } catch (error) {
-                      if (!isTurnAborted()) {
-                        Sentry.captureException(error, {
-                          tags: { subsystem: "coach-followup" },
-                        });
-                        Sentry.logger.warn(
-                          "coach: acknowledgement follow-up failed; using deterministic fallback",
-                        );
-                      }
-                    }
-                  }
-
-                  if (!textState.textStarted && !isTurnAborted()) {
-                    writeDeterministicText(
-                      writer,
-                      textState,
-                      ranTool
-                        ? buildToolAcknowledgement(textState.lastToolName)
-                        : EMPTY_MODEL_RESPONSE,
-                    );
-                  }
-                } finally {
-                  if (tavilyServer !== null) await tavilyServer.close();
-                }
-              },
-              {
-                groupId: traceGroupId,
-                metadata: { model: MODEL },
-              },
-            ),
-        );
-        finishAgentText(writer, textState);
-        Sentry.logger.info("coach turn complete", {
-          textStarted: textState.textStarted,
-          user_id: context.profile.user_id,
-        });
-        writer.write({ type: "finish-step" });
-        writer.write({ type: "finish", finishReason: "stop" });
-      } catch (error) {
-        if (signal?.aborted) {
-          writer.write({ type: "abort", reason: "request aborted" });
-          return;
-        }
-        if (!textState.textStarted) {
-          writeDeterministicText(writer, textState, streamErrorMessage);
-        }
-        finishAgentText(writer, textState);
-        writer.write({ type: "error", errorText: streamErrorMessage });
-        writer.write({ type: "finish-step" });
-        writer.write({ type: "finish", finishReason: "error" });
-        // The lease-lost case already reported to Sentry from onLeaseLost;
-        // this `error` here is just the resulting abort, not new information.
-        if (!leaseStatus.lost) {
-          Sentry.captureException(error, {
-            tags: { subsystem: "coach-stream" },
-            extra: { textStarted: textState.textStarted },
-          });
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        console.error(
-          "[chat] stream error:",
-          message.replace(/key=[^&\s]+/g, "key=***"),
-        );
-      } finally {
-        await stopLeaseRenewal?.();
-        // If we lost the lease, we no longer own it — attempting to release
-        // it would just fail with another 409 that only adds Sentry noise.
-        if (leaseStatus.acquired && !leaseStatus.lost) {
-          try {
-            await releaseChatTurnLease({
-              accessToken,
-              baseUrl,
-              ...(extraHeaders ? { extraHeaders } : {}),
-              leaseId,
-            });
-          } catch (error) {
-            Sentry.captureException(error, {
-              tags: { subsystem: "lease-release" },
-              extra: { leaseId },
-            });
-          }
-        }
-      }
-    },
+    execute: ({ writer }) => executeCoachTurn(request, writer),
   });
 
   return createUIMessageStreamResponse({ stream });

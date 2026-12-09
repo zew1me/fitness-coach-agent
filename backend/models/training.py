@@ -1,7 +1,16 @@
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
+
+
+class ActivityLoadInput(BaseModel):
+    """Compact, validated input for daily load aggregation."""
+
+    id: UUID
+    activity_date: date
+    tss: float | None = Field(default=None, allow_inf_nan=False)
 
 
 class Activity(BaseModel):
@@ -38,6 +47,70 @@ class Activity(BaseModel):
 
     planned_workout_id: str | None = None
 
+    # Projection metadata owned by the materialization RPCs (see the activity materialization
+    # design doc). Read-only here: `_activity_payload` never writes them, so a plain update
+    # cannot clobber them.
+    source_count: int = 1
+    field_provenance: dict[str, Any] = Field(default_factory=dict)
+    presentation_state: Literal["active", "superseded"] = "active"
+    superseded_by_activity_id: str | None = None
+    materialized_at: datetime | None = None
+
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+    @property
+    def declared_sport(self) -> str | None:
+        """The source discipline, before it was folded into a training bucket."""
+        raw = self.raw_extraction or {}
+        intervals = raw.get("intervals_summary")
+        session = self.activity_summary.get("session")
+        for value in (
+            raw.get("declared_sport"),
+            intervals.get("type") if isinstance(intervals, dict) else None,
+            session.get("declared_sport") if isinstance(session, dict) else None,
+        ):
+            if isinstance(value, str) and value.strip():
+                return value
+        return None
+
+
+ActivitySourceProvider = Literal[
+    "garmin", "intervals", "strava", "wahoo", "coros", "polar", "suunto", "athlete", "unknown"
+]
+ActivityIngestFormat = Literal[
+    "athlete_override",
+    "fit",
+    "tcx",
+    "gpx",
+    "intervals_api",
+    "strava_api",
+    "text",
+    "screenshot",
+    "manual",
+]
+
+
+class ActivitySource(BaseModel):
+    """One ingested input behind an activity (`activity_sources` row).
+
+    Evidence fields are immutable in the database; only `activity_id` and `retired_at` move.
+    """
+
+    id: str
+    user_id: str
+    activity_id: str
+    origin_activity_id: str
+    provider: ActivitySourceProvider
+    ingest_format: ActivityIngestFormat
+    external_id: str | None = None
+    object_key: str | None = None
+    content_hash: str | None = None
+    payload_fingerprint: str | None = None
+    fields: dict[str, Any] = Field(default_factory=dict)
+    raw_extraction: dict[str, Any] | None = None
+    recorded_at: datetime | None = None
+    retired_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -186,17 +259,3 @@ class PlanWorkout(BaseModel):
 
     created_at: datetime | None = None
     updated_at: datetime | None = None
-
-
-class AdaptedPlan(BaseModel):
-    """Legacy-compatible plan summary returned from plan generation."""
-
-    user_id: str
-    plan_id: str | None = None
-    title: str
-    summary: str
-    start_date: date
-    end_date: date
-    phases: list[dict[str, Any]] = Field(default_factory=list)
-    weekly_tss_target: float | None = None
-    generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

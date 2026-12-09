@@ -33,10 +33,25 @@ import type {
   PresignUploadResponse,
   StravaConnectionStatus,
   StravaDisconnectResponse,
+  StravaSyncCursor,
   StravaSyncResponse,
 } from "./types";
 
 type FetchLike = typeof fetch;
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export function isAuthenticationError(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 401;
+}
 
 // Backoff schedule for transient fetch drops. iOS WebKit aborts an in-flight
 // fetch (tab suspended, cell↔Wi-Fi handoff, low-memory kill) with a TypeError
@@ -44,7 +59,7 @@ type FetchLike = typeof fetch;
 // before the user ever sees the Coach Unavailable card.
 const TRANSIENT_FETCH_RETRY_DELAYS_MS = [300, 900];
 
-function isTransientFetchError(error: unknown): boolean {
+function isTransientFetchError(error: unknown): error is TypeError {
   // Heuristic: WebKit emits `TypeError: Load failed` and other engines emit
   // `TypeError: Failed to fetch` for a network-level abort, so we retry on the
   // TypeError *type* rather than brittle message matching. The tradeoff is that
@@ -86,11 +101,19 @@ async function withRetry<T>(
       return await operation();
     } catch (error) {
       const backoffMs = TRANSIENT_FETCH_RETRY_DELAYS_MS[attempt];
-      if (
-        backoffMs === undefined ||
-        signal?.aborted ||
-        !isTransientFetchError(error)
-      ) {
+      if (signal?.aborted || !isTransientFetchError(error)) {
+        throw error;
+      }
+      if (backoffMs === undefined) {
+        // Every retry dropped at the network layer, so the request never
+        // reached the server and leaves no server-side trace: this is the
+        // only signal that a real user hit the Coach Unavailable card (#196).
+        // HTTP failures are already reported by readJson, and an abort is the
+        // caller giving up, not a failure, so neither is logged here.
+        Sentry.logger.warn("api request network failure", {
+          attempts: attempt + 1,
+          error_message: error.message,
+        });
         throw error;
       }
       // Recovery is silent for the user, so leave a breadcrumb — otherwise a
@@ -159,17 +182,22 @@ async function readJson<T>(response: Response): Promise<T> {
       status: response.status,
       url: response.url,
     });
-    throw new Error(detail || `Request failed with status ${response.status}`);
+    throw new ApiError(
+      response.status,
+      detail || `Request failed with status ${response.status}`,
+    );
   }
   return (await response.json()) as T;
 }
 
 export async function fetchBrowserToken(
   fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<BrowserTokenResponse> {
   const response = await fetchImpl("/api/oauth/browser-token", {
     method: "POST",
     credentials: "include",
+    signal: signal ?? null,
   });
   const token = await readJson<BrowserTokenResponse>(response);
   Sentry.logger.debug("browser token fetched", { user_id: token.user_id });
@@ -181,7 +209,7 @@ async function authorizedFetch<T>(
   init: RequestInit,
   fetchImpl: FetchLike = fetch,
 ): Promise<T> {
-  const token = await fetchBrowserToken(fetchImpl);
+  const token = await fetchBrowserToken(fetchImpl, init.signal ?? undefined);
   const headers = new Headers(init.headers ?? {});
   headers.set("Authorization", `Bearer ${token.access_token}`);
   if (
@@ -327,8 +355,9 @@ export async function disconnectStrava(
 export async function syncStrava(
   days = 14,
   fetchImpl: FetchLike = fetch,
+  cursor?: StravaSyncCursor,
 ): Promise<StravaSyncResponse> {
-  const payload = stravaSyncRequestSchema.parse({ days });
+  const payload = stravaSyncRequestSchema.parse({ days, cursor });
   const raw = await authorizedFetch<unknown>(
     "/api/strava/sync",
     { method: "POST", body: JSON.stringify(payload) },

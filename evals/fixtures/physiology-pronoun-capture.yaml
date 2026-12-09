@@ -1,0 +1,107 @@
+# Neutral fixture for fresh name/pronoun capture into coaching_memory (#620).
+# Deliberately contains NO name and NO pronouns in athlete_profiles or coaching_memory
+# so Turn 1 must genuinely save Jordan + they/them into chat_model_states.coaching_memory
+# and Turn 2 (+7 days) must recall and use them in a brief third-person PT summary.
+description: Neutral generalist athlete with no preseeded name, pronouns, or coaching memory.
+provenance: synthetic
+
+tables:
+  - table: athlete_profiles
+    rows:
+      - display_name: Athlete
+        biological_sex: not_specified
+        hormone_status: not_specified
+        birth_date: "1994-07-11"
+        weight_kg: 69
+        weight_source: user
+        max_hr_bpm: 188
+        max_hr_source: file
+        resting_hr_bpm: 54
+        primary_sports: [running, strength]
+        weekly_available_hours: 5
+        coaching_state: active
+        constraints:
+          - Prefers morning workouts on Tue, Thu, Sat, Sun.
+        notes: >-
+          Tracks running and strength workouts; prefers concise, practical coaching.
+
+  - table: sport_thresholds
+    rows:
+      - sport: running
+        lt1_pace_sec_per_km: 345
+        lt1_hr_bpm: 150
+        lt2_pace_sec_per_km: 300
+        lt2_hr_bpm: 170
+        estimation_method: field_test
+        confidence: medium
+        effective_from: "@day-30"
+        source: file
+
+  - table: schedule_availability
+    rows:
+      - weekly_pattern:
+          monday: { available: false }
+          tuesday: { available: true, max_hours: 1 }
+          wednesday: { available: false }
+          thursday: { available: true, max_hours: 1 }
+          friday: { available: false }
+          saturday: { available: true, max_hours: 1.5 }
+          sunday: { available: true, max_hours: 1.5 }
+
+  - table: goals
+    rows:
+      - key: spring-half
+        goal_type: event
+        sport: running
+        title: Spring Half Marathon
+        target_date: "2027-04-25"
+        course_distance_meters: 21097
+        priority: 1
+        status: active
+
+  # 3 h 00 min (10800s) logged across 2 runs (2:15) + 1 strength session (0:45) vs 5 h/week available.
+  - table: activities
+    rows:
+      - sport: running
+        activity_date: "@day-5"
+        started_at: "@day-5T07:00"
+        duration_seconds: 3000
+        distance_meters: 8500
+        avg_pace_sec_per_km: 353
+        avg_hr_bpm: 146
+        tss: 54
+        rpe: 5
+        source: fit_upload
+        athlete_notes: Easy aerobic run; felt smooth until mild right-calf tightness in the last kilometer.
+      - sport: strength
+        activity_date: "@day-3"
+        started_at: "@day-3T07:15"
+        duration_seconds: 2700
+        tss: 32
+        rpe: 7
+        source: manual
+        athlete_notes: "Lower-body and core strength: goblet squats, Romanian deadlifts, bent-knee calf raises, planks."
+      - sport: running
+        activity_date: "@day-1"
+        started_at: "@day-1T08:00"
+        duration_seconds: 5100
+        distance_meters: 14200
+        avg_pace_sec_per_km: 359
+        avg_hr_bpm: 149
+        tss: 88
+        rpe: 6
+        source: fit_upload
+        athlete_notes: Steady aerobic long run; mild tightness in right calf afterward.
+
+  - table: recovery_logs
+    rows:
+      - log_date: "@day-2"
+        sleep_duration_hours: 7.5
+        resting_hr_bpm: 54
+        subjective_energy: 4
+        source: apple_health
+      - log_date: "@day-1"
+        sleep_duration_hours: 7.3
+        resting_hr_bpm: 55
+        subjective_energy: 4
+        source: apple_health

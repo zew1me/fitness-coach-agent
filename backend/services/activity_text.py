@@ -6,13 +6,15 @@ import copy
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import date
-from typing import Any
+from datetime import date, datetime, timedelta
+from typing import Any, Literal, TypedDict
 
 import httpx
+from httpx_retries import Retry, aretry_request
 from pydantic import BaseModel, Field
 
 from backend.config import settings
+from backend.engine.sport import normalize_sport
 from backend.engine.tss import compute_tss
 from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.training import Activity
@@ -22,6 +24,55 @@ logger = logging.getLogger(__name__)
 SUMMARY_SCHEMA_VERSION = 1
 SUMMARY_SCHEMA_NAME = "activity_summary_v1"
 RESPONSES_API_URL = "https://api.openai.com/v1/responses"
+_ACTIVITY_TEXT_MAX_RETRIES = 2
+_MAX_RETRY_DELAY_SECONDS = 8.0
+_RATE_LIMIT_STATUS = 429
+_SERVER_ERROR_STATUS = 500
+DATE_UPDATE_MIN_CONFIDENCE = 0.9
+
+# Transport failures worth another attempt: they fail fast, so retrying costs little
+# and matches how a 503 response is already treated. httpx.TimeoutException is
+# deliberately excluded — it only surfaces after the full request timeout, so retrying
+# it would multiply worst-case latency inside a single serverless request.
+_RETRYABLE_TRANSPORT_ERRORS = (
+    httpx.ConnectError,
+    httpx.ReadError,
+    httpx.RemoteProtocolError,
+    httpx.WriteError,
+)
+
+
+class _ObservedRetry(Retry):
+    async def asleep(self, response: httpx.Response | Exception) -> None:
+        # Sentry's logging integration records these as logs, not noisy error issues.
+        if isinstance(response, httpx.Response):
+            logger.warning(
+                "OpenAI activity text extraction transient failure; status=%s attempt=%s",
+                response.status_code,
+                self.attempts_made,
+            )
+        else:
+            logger.warning(
+                "OpenAI activity text extraction transport failure; error=%s attempt=%s",
+                type(response).__name__,
+                self.attempts_made,
+            )
+        await super().asleep(response)
+
+
+_ACTIVITY_TEXT_RETRY = _ObservedRetry(
+    total=_ACTIVITY_TEXT_MAX_RETRIES,
+    allowed_methods={"POST"},
+    status_forcelist={_RATE_LIMIT_STATUS, *range(_SERVER_ERROR_STATUS, 600)},
+    retry_on_exceptions=_RETRYABLE_TRANSPORT_ERRORS,
+    # httpx-retries increments before sleeping and calculates factor * 2**attempts,
+    # so 0.25 preserves the existing 0.5s, 1s backoff sequence.
+    backoff_factor=0.25,
+    backoff_jitter=0,
+    max_backoff_wait=_MAX_RETRY_DELAY_SECONDS,
+    # Two provider-directed sleeps of up to eight seconds preserve the existing bound.
+    total_timeout=_ACTIVITY_TEXT_MAX_RETRIES * _MAX_RETRY_DELAY_SECONDS,
+)
 
 Extractor = Callable[[str], Awaitable["ActivityTextExtraction"]]
 
@@ -59,7 +110,13 @@ class NutritionEstimate(BaseModel):
 
 
 class ActivityTextExtraction(BaseModel):
-    sport: str | None = None
+    sport: str | None = Field(
+        default=None,
+        description=(
+            "The actual discipline described, such as running, inline skating, "
+            "cross-country skiing or strength training. Do not fold it into a training bucket."
+        ),
+    )
     sport_confidence: float | None = Field(default=None, ge=0, le=1)
     sub_sport: str | None = None
     sub_sport_confidence: float | None = Field(default=None, ge=0, le=1)
@@ -93,12 +150,93 @@ class ActivityTextExtraction(BaseModel):
     nutrition_estimates: list[NutritionEstimate] = Field(default_factory=list)
     additional_important_data: list[AdditionalImportantData] = Field(default_factory=list)
 
+    @property
+    def sport_bucket(self) -> str | None:
+        # Keep the model's discipline as evidence; only the activity uses the bucket.
+        return normalize_sport(self.sport)
+
 
 @dataclass
 class ActivityTextBuildResult:
     activity: Activity | None
     missing: list[str]
     raw_extraction: dict[str, Any]
+
+
+RefusedDateEditReason = Literal["refused_authoritative", "refused_implausible", "refused_invalid"]
+DateEditVerdict = Literal["applied"] | RefusedDateEditReason
+
+
+class RejectedActivityUpdate(TypedDict):
+    field: str
+    value: str
+    reason: RefusedDateEditReason
+
+
+@dataclass
+class ActivityTextUpdateResult:
+    activity: Activity
+    rejected_updates: list[RejectedActivityUpdate]
+
+
+def _extraction_request_body(text: str, schema: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "model": settings.openai_activity_text_model,
+        "input": [
+            {
+                "role": "system",
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": _activity_text_extraction_instructions(),
+                    }
+                ],
+            },
+            {
+                "role": "user",
+                "content": [{"type": "input_text", "text": text}],
+            },
+        ],
+        "tools": [{"type": "web_search"}],
+        "text": {
+            "format": {
+                "type": "json_schema",
+                "name": "activity_text_extraction",
+                "strict": False,
+                "schema": schema,
+            }
+        },
+    }
+
+
+async def _post_with_retries(
+    client: httpx.AsyncClient, text: str, schema: dict[str, Any]
+) -> dict[str, Any]:
+    """POST the extraction request, retrying transient failures a bounded number of times."""
+    response = await aretry_request(
+        client,
+        "POST",
+        RESPONSES_API_URL,
+        retry=_ACTIVITY_TEXT_RETRY,
+        headers={
+            "Authorization": f"Bearer {settings.openai_api_key}",
+            "Content-Type": "application/json",
+        },
+        json=_extraction_request_body(text, schema),
+    )
+    retry_state = response.extensions.get("retry")
+    retries = retry_state.attempts_made if isinstance(retry_state, Retry) else 0
+    if retries:
+        # Sentry's default HTTPX integration spans every attempt. This warning also makes
+        # recovered retries visible in Sentry logs without creating a noisy error issue.
+        logger.warning(
+            "OpenAI activity text extraction request used retries; status=%s retries=%s",
+            response.status_code,
+            retries,
+        )
+    response.raise_for_status()
+    payload: dict[str, Any] = response.json()
+    return payload
 
 
 async def extract_activity_text(text: str) -> ActivityTextExtraction:
@@ -111,42 +249,7 @@ async def extract_activity_text(text: str) -> ActivityTextExtraction:
         async with httpx.AsyncClient(
             timeout=settings.openai_activity_text_timeout_seconds
         ) as client:
-            response = await client.post(
-                RESPONSES_API_URL,
-                headers={
-                    "Authorization": f"Bearer {settings.openai_api_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": settings.openai_activity_text_model,
-                    "input": [
-                        {
-                            "role": "system",
-                            "content": [
-                                {
-                                    "type": "input_text",
-                                    "text": _activity_text_extraction_instructions(),
-                                }
-                            ],
-                        },
-                        {
-                            "role": "user",
-                            "content": [{"type": "input_text", "text": text}],
-                        },
-                    ],
-                    "tools": [{"type": "web_search"}],
-                    "text": {
-                        "format": {
-                            "type": "json_schema",
-                            "name": "activity_text_extraction",
-                            "strict": False,
-                            "schema": schema,
-                        }
-                    },
-                },
-            )
-            response.raise_for_status()
-            payload = response.json()
+            payload = await _post_with_retries(client, text, schema)
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("OpenAI activity text extraction failed", exc_info=True)
         raise ActivityTextExtractionUnavailable(
@@ -259,9 +362,9 @@ def _empty_summary(source: str) -> dict[str, Any]:
 def _add_session_summary(summary: dict[str, Any], extraction: ActivityTextExtraction) -> None:
     session = summary["session"]
     estimates = summary["estimates"]
-    if extraction.sport is not None:
-        session["sport"] = extraction.sport
-        estimates["estimated_sport"] = extraction.sport
+    if (sport := extraction.sport_bucket) is not None:
+        session["sport"] = sport
+        estimates["estimated_sport"] = sport
         estimates["estimated_sport_confidence"] = extraction.sport_confidence
     if extraction.sub_sport is not None:
         session["sub_sport"] = extraction.sub_sport
@@ -535,10 +638,11 @@ async def build_activity_from_text(
         or extraction.rpe
     )
     activity_date = _try_parse_iso_date(extraction.activity_date)
+    sport = extraction.sport_bucket
     missing = [
         name
         for name, value in (
-            ("sport", extraction.sport),
+            ("sport", sport),
             ("activity_date", activity_date),
             ("duration or metric", useful_activity_signal),
         )
@@ -548,6 +652,8 @@ async def build_activity_from_text(
         "input_text": text,
         "openai_extraction": extraction.model_dump(mode="json", exclude_none=True),
     }
+    if sport is not None:
+        raw_extraction["declared_sport"] = extraction.sport
     if missing:
         return ActivityTextBuildResult(
             activity=None,
@@ -556,7 +662,7 @@ async def build_activity_from_text(
         )
     assert activity_date is not None
 
-    threshold = _threshold_for_sport(thresholds, extraction.sport)
+    threshold = _threshold_for_sport(thresholds, sport)
     summary = _build_summary(
         extraction,
         source="text_extract",
@@ -566,7 +672,7 @@ async def build_activity_from_text(
     duration_seconds = extraction.moving_duration_seconds or extraction.elapsed_duration_seconds
     activity = Activity(
         user_id=user_id,
-        sport=extraction.sport or "general",
+        sport=sport or "general",
         activity_date=activity_date,
         duration_seconds=duration_seconds,
         avg_hr_bpm=extraction.avg_hr_bpm,
@@ -585,13 +691,24 @@ async def build_activity_from_text(
     return ActivityTextBuildResult(activity=activity, missing=[], raw_extraction=raw_extraction)
 
 
-def _parse_iso_date(value: str | None) -> date:
-    if value is None:
-        raise ValueError("Activity date is required.")
-    parsed = _try_parse_iso_date(value)
-    if parsed is None:
-        raise ValueError("Activity date must be an ISO date.")
-    return parsed
+def _plausible_local_dates(started_at: datetime | None) -> set[date] | None:
+    if started_at is None:
+        return None
+    earliest = (started_at - timedelta(hours=12)).date()
+    latest = (started_at + timedelta(hours=14)).date()
+    return {
+        earliest + timedelta(days=day_offset) for day_offset in range((latest - earliest).days + 1)
+    }
+
+
+def _date_edit_verdict(existing: Activity, new_date: date) -> DateEditVerdict:
+    raw_extraction = existing.raw_extraction or {}
+    if raw_extraction.get("activity_date_source") == "fit_local_timestamp":
+        return "refused_authoritative"
+    plausible_dates = _plausible_local_dates(existing.started_at)
+    if plausible_dates is not None and new_date not in plausible_dates:
+        return "refused_implausible"
+    return "applied"
 
 
 def _activity_summary_for_update(existing: Activity) -> dict[str, Any]:
@@ -678,9 +795,78 @@ def _apply_text_update_stream_fields(
         summary["data_quality"]["has_power"] = True
 
 
+def _apply_activity_date_update(
+    updated: Activity,
+    summary: dict[str, Any],
+    extraction: ActivityTextExtraction,
+) -> RejectedActivityUpdate | None:
+    if (
+        extraction.activity_date is None
+        or extraction.activity_date_confidence is None
+        or extraction.activity_date_confidence < DATE_UPDATE_MIN_CONFIDENCE
+    ):
+        return None
+    new_date = _try_parse_iso_date(extraction.activity_date)
+    if new_date is None:
+        logger.info(
+            "activity date update refused activity_id=%s old_date=%s new_date=%s reason=%s",
+            updated.id,
+            updated.activity_date,
+            extraction.activity_date,
+            "refused_invalid",
+        )
+        return {
+            "field": "activity_date",
+            "value": extraction.activity_date,
+            "reason": "refused_invalid",
+        }
+    if new_date == updated.activity_date:
+        return None
+
+    verdict = _date_edit_verdict(updated, new_date)
+    if verdict != "applied":
+        logger.info(
+            "activity date update refused activity_id=%s old_date=%s new_date=%s reason=%s",
+            updated.id,
+            updated.activity_date,
+            new_date,
+            verdict,
+        )
+        return {
+            "field": "activity_date",
+            "value": new_date.isoformat(),
+            "reason": verdict,
+        }
+
+    prior_date = updated.activity_date
+    updated.activity_date = new_date
+    summary["session"]["date_start"] = new_date.isoformat()
+    summary["estimates"]["estimated_activity_date_confidence"] = extraction.activity_date_confidence
+    raw_extraction = updated.raw_extraction or {}
+    raw_extraction["activity_date_source"] = "athlete_correction"
+    raw_extraction["prior_activity_date"] = prior_date.isoformat()
+    updated.raw_extraction = raw_extraction
+    logger.info(
+        "activity date update applied activity_id=%s old_date=%s new_date=%s",
+        updated.id,
+        prior_date,
+        new_date,
+    )
+    return None
+
+
 def _apply_text_update_fields(
     updated: Activity, summary: dict[str, Any], extraction: ActivityTextExtraction
-) -> None:
+) -> list[RejectedActivityUpdate]:
+    rejected_updates: list[RejectedActivityUpdate] = []
+    rejected_date = _apply_activity_date_update(updated, summary, extraction)
+    if rejected_date is not None:
+        rejected_updates.append(rejected_date)
+    if (sport := extraction.sport_bucket) is not None:
+        updated.sport = sport
+        summary["session"]["sport"] = sport
+        summary["estimates"]["estimated_sport"] = sport
+        summary["estimates"]["estimated_sport_confidence"] = extraction.sport_confidence
     _apply_text_update_session_fields(updated, summary, extraction)
     _apply_text_update_stream_fields(updated, summary, extraction)
     if extraction.rpe is not None:
@@ -693,20 +879,37 @@ def _apply_text_update_fields(
     if extraction.athlete_notes is not None:
         updated.athlete_notes = extraction.athlete_notes
     _merge_context_summary(summary, extraction)
+    return rejected_updates
+
+
+def _clear_derived_load_metrics(activity: Activity, summary: dict[str, Any]) -> None:
+    activity.tss = None
+    activity.intensity_factor = None
+    for key in ("primary_load", "session_rpe_load", "tss_hr", "tss_power", "work_kj"):
+        summary["load"].pop(key, None)
+    for key in ("intensity_factor", "work_kj"):
+        summary["power"].pop(key, None)
+    summary["estimates"].pop("estimated_tss_power", None)
+    summary["estimates"].pop("estimated_tss_power_confidence", None)
 
 
 async def merge_activity_text_update(
     existing: Activity,
     text: str,
     *,
+    profile: AthleteProfile,
+    thresholds: list[SportThreshold],
     extractor: Extractor | None = None,
-) -> Activity:
+) -> ActivityTextUpdateResult:
     extraction = await (extractor or extract_activity_text)(text)
     updated = existing.model_copy(deep=True)
     summary = _activity_summary_for_update(existing)
-    _apply_text_update_fields(updated, summary, extraction)
+    rejected_updates = _apply_text_update_fields(updated, summary, extraction)
 
     raw_extraction = copy.deepcopy(updated.raw_extraction) if updated.raw_extraction else {}
+    if extraction.sport_bucket is not None:
+        # Keep the most recent text classification separate from any device declaration.
+        raw_extraction["text_declared_sport"] = extraction.sport
     text_updates = raw_extraction.setdefault("text_updates", [])
     if isinstance(text_updates, list):
         text_updates.append(
@@ -719,7 +922,12 @@ async def merge_activity_text_update(
     updated.raw_extraction = raw_extraction
     updated.summary_schema_version = SUMMARY_SCHEMA_VERSION
     updated.activity_summary = summary
-    return updated
+
+    _clear_derived_load_metrics(updated, summary)
+    threshold = _threshold_for_sport(thresholds, updated.sport)
+    summary["thresholds_used"] = _thresholds_used(profile, threshold)
+    _add_load_metrics(updated, summary, profile)
+    return ActivityTextUpdateResult(activity=updated, rejected_updates=rejected_updates)
 
 
 def _fueling_notes(extraction: ActivityTextExtraction) -> str | None:

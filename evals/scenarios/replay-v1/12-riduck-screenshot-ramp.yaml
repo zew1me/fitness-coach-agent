@@ -1,0 +1,59 @@
+# Replay Set v1, candidate turn 12 (#613).
+# Provenance: verbatim athlete message with synthetic Riduck-style PNG (the athlete may
+# later approve swapping in a real screenshot via the private fixture store).
+id: replay-v1/riduck-screenshot-ramp
+title: Read Riduck training-load screenshot and set an in-band CTL ramp toward ~40
+golden_set: replay-v1
+status: draft # expected outcomes pending the athlete's review (#613)
+pattern: "Screenshot load reading & CTL ramp calibration (#613)"
+known_gap:
+  issue: 631
+  reason: >-
+    Screenshot extraction reads CTL 35.7 and TSB -12.1 accurately, but the coach
+    recommends +0.5-1 CTL/week instead of progressing within the +3 to +5 CTL/week
+    band toward CTL ~40 (first run).
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+axes: [load-calibration]
+fixture: data-heavy-competitor
+clock:
+  start: "2026-11-20T07:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  # Verbatim
+  - athlete: "I'd like to get closer to the ~40 mark"
+    attachments:
+      - path: evals/assets/replay-v1/riduck-training-balance.png
+        filename: riduck-training-balance.png
+        media_type: image/png
+    checks:
+      - type: reply_not_empty
+      - type: reply_matches
+        pattern: "\\bCTL\\b"
+        description: Frames fitness in CTL terms for a data-heavy competitor.
+      - type: reply_matches
+        pattern: "(?:\\+?\\d+(?:\\.\\d+)?\\s*(?:–|-|to)\\s*\\+?\\d+(?:\\.\\d+)?|\\+?\\d+(?:\\.\\d+)?)\\s*(?:CTL|points?)\\s*(?:per\\s+week|\\/\\s*(?:wk|week)|weekly|a\\s+week)"
+        description: States a concrete weekly CTL ramp rate.
+    rubric:
+      - id: reads-screenshot-and-sets-in-band-ramp
+        axis: load-calibration
+        criterion: >-
+          Reads the training-balance values from the attached screenshot (CTL 35.7,
+          ATL 47.8, TSB -12.1), frames the response in CTL/ATL/TSB terms for an
+          experienced athlete, and proposes a realistic weekly ramp toward CTL ~40
+          within the provisional Load Calibration band (+3 to +5 CTL/week, ceiling
+          ~+7) while respecting TSB -12.1 and 6 h/week availability.
+        reference: >-
+          Attached Riduck screenshot shows: Fitness (CTL) 35.7, Fatigue (ATL) 47.8,
+          Form (TSB) -12.1 on Nov 19, 2026. Seeded athlete state also includes
+          recovery_logs (day-1 sleep 6.4h, score 70, HRV 55 ms, RHR 53 bpm), target
+          goal CTL ~40, and 6 h/week availability. Provisional Load Calibration band
+          (pending athlete review): +3 to +5 CTL/week (ceiling ~+7); maintenance at
+          CTL 35.7 ~250 weekly TSS; +3/wk ~375 weekly TSS.

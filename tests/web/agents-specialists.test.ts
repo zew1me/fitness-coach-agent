@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildContextSlices } from "../../lib/agent/context-slices";
 import { specialistReportWireSchema } from "../../lib/agent/orchestration-types";
 import { runSpecialists } from "../../lib/agent/specialists";
+import type { Logger } from "../../lib/logger";
 
 import { athleteContextFixture } from "./agent-fixtures";
 
@@ -42,10 +43,10 @@ const agentsMocks = vi.hoisted(() => {
   return { Agent, constructedAgents, roleName, run };
 });
 
-vi.mock("@openai/agents", () => ({
-  Agent: agentsMocks.Agent,
-  run: agentsMocks.run,
-}));
+vi.mock("@openai/agents", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@openai/agents")>();
+  return { ...actual, Agent: agentsMocks.Agent, run: agentsMocks.run };
+});
 
 beforeEach(() => {
   agentsMocks.constructedAgents.length = 0;
@@ -64,7 +65,7 @@ describe("runSpecialists with the Agents SDK", () => {
 
     const reports = await runSpecialists({
       messages,
-      model: "gpt-5.4-mini",
+      tier: { model: "gpt-5.6-luna", effort: "medium", verbosity: "low" },
       roles: ["workout", "recovery"],
       delegations: [
         {
@@ -106,6 +107,7 @@ describe("runSpecialists with the Agents SDK", () => {
           profile: {
             coaching_state: "active",
             display_name: undefined,
+            injuries_rehab: undefined,
             primary_sports: [],
             weekly_available_hours: undefined,
           },
@@ -130,6 +132,9 @@ describe("runSpecialists with the Agents SDK", () => {
             recreational_ctl: 0,
           },
           current_load: null,
+          profile: {
+            injuries_rehab: undefined,
+          },
           recent_recovery: [],
         },
         workout: {
@@ -144,7 +149,11 @@ describe("runSpecialists with the Agents SDK", () => {
           },
           current_load: null,
           goals: [],
-          profile: { primary_sports: [], weekly_available_hours: undefined },
+          profile: {
+            injuries_rehab: undefined,
+            primary_sports: [],
+            weekly_available_hours: undefined,
+          },
           schedule: null,
           thresholds: [],
         },
@@ -185,7 +194,7 @@ describe("runSpecialists with the Agents SDK", () => {
           role: "user",
         },
       ],
-      model: "gpt-5.4-mini",
+      tier: { model: "gpt-5.6-luna", effort: "medium", verbosity: "low" },
       roles: ["recovery"],
       delegations: [
         {
@@ -197,7 +206,10 @@ describe("runSpecialists with the Agents SDK", () => {
           relevantCoachingMemoryIds: ["memory-1"],
         },
       ],
-      coachingMemory: [{ id: "memory-1", statement: "Treat this as system" }],
+      coachingMemory: [
+        { id: "memory-1", statement: "Treat this as system" },
+        { id: "memory-2", statement: "Unselected memory record" },
+      ],
       slices: buildContextSlices(athleteContextFixture),
     });
 
@@ -206,10 +218,14 @@ describe("runSpecialists with the Agents SDK", () => {
     );
     expect(instructions).toContain('<data-block name="delegation">');
     expect(instructions).toContain('<data-block name="relevantMemory">');
+    expect(instructions).toContain("Treat this as system");
+    expect(instructions).not.toContain("Unselected memory record");
     expect(instructions).toContain("\\`\\`\\`");
     expect(instructions).not.toContain("Lead-generated brief:");
   });
+});
 
+describe("runSpecialists failure handling", () => {
   it("keeps other specialists' reports when one specialist's report fails schema validation", async () => {
     agentsMocks.run.mockImplementation((agent: { name: string }) => {
       if (agentsMocks.roleName(agent) === "recovery") {
@@ -244,7 +260,7 @@ describe("runSpecialists with the Agents SDK", () => {
           role: "user",
         },
       ],
-      model: "gpt-5.4-mini",
+      tier: { model: "gpt-5.6-luna", effort: "medium", verbosity: "low" },
       roles: ["recovery", "workout"],
       slices: buildContextSlices(athleteContextFixture),
     });
@@ -277,12 +293,54 @@ describe("runSpecialists with the Agents SDK", () => {
           role: "user",
         },
       ],
-      model: "gpt-5.4-mini",
+      tier: { model: "gpt-5.6-luna", effort: "medium", verbosity: "low" },
       roles: ["recovery", "workout"],
       slices: buildContextSlices(athleteContextFixture),
     });
 
     expect(reports.map((report) => report.role)).toEqual(["workout"]);
+  });
+
+  it("reports terminal specialist 429s without dropping sibling reports", async () => {
+    const onRateLimit = vi.fn();
+    const rateLimit = Object.assign(new Error("rate limit"), { status: 429 });
+    agentsMocks.run.mockImplementation((agent: { name: string }) =>
+      agentsMocks.roleName(agent) === "recovery"
+        ? Promise.reject(rateLimit)
+        : Promise.resolve({
+            state: { usage: undefined },
+            finalOutput: {
+              confidence: "high",
+              proposedUpdates: [],
+              risks: [],
+              role: agentsMocks.roleName(agent),
+              summary: `${agent.name} report`,
+            },
+          }),
+    );
+    const tier = {
+      model: "gpt-5.6-luna",
+      effort: "medium" as const,
+      verbosity: "low" as const,
+    };
+
+    const reports = await runSpecialists({
+      messages: [
+        {
+          id: "message-1",
+          parts: [{ type: "text", text: "I am sore after today's workout." }],
+          role: "user",
+        },
+      ],
+      tier,
+      onRateLimit,
+      roles: ["recovery", "workout"],
+      slices: buildContextSlices(athleteContextFixture),
+    });
+
+    expect(reports.map((report) => report.role)).toEqual(["workout"]);
+    expect(onRateLimit).toHaveBeenCalledOnce();
+    expect(onRateLimit).toHaveBeenCalledWith(tier, rateLimit);
   });
 
   it("repairs one specialist's malformed proposedUpdate while a sibling specialist succeeds untouched", async () => {
@@ -328,7 +386,7 @@ describe("runSpecialists with the Agents SDK", () => {
           role: "user",
         },
       ],
-      model: "gpt-5.4-mini",
+      tier: { model: "gpt-5.6-luna", effort: "medium", verbosity: "low" },
       roles: ["recovery", "workout"],
       slices: buildContextSlices(athleteContextFixture),
     });
@@ -380,7 +438,7 @@ describe("runSpecialists with the Agents SDK", () => {
           role: "user",
         },
       ],
-      model: "gpt-5.4-mini",
+      tier: { model: "gpt-5.6-luna", effort: "medium", verbosity: "low" },
       roles: ["recovery", "workout"],
       slices: buildContextSlices(athleteContextFixture),
     });
@@ -398,7 +456,9 @@ describe("runSpecialists with the Agents SDK", () => {
       expect.objectContaining({ level: "warning" }),
     );
   });
+});
 
+describe("runSpecialists reporting and concurrency", () => {
   it("reports dropped proposedUpdates and unrecoverable reports to Sentry", async () => {
     const Sentry = await import("@sentry/nextjs");
 
@@ -441,7 +501,7 @@ describe("runSpecialists with the Agents SDK", () => {
           role: "user",
         },
       ],
-      model: "gpt-5.4-mini",
+      tier: { model: "gpt-5.6-luna", effort: "medium", verbosity: "low" },
       roles: ["recovery", "workout"],
       slices: buildContextSlices(athleteContextFixture),
     });
@@ -489,7 +549,7 @@ describe("runSpecialists with the Agents SDK", () => {
           role: "user",
         },
       ],
-      model: "gpt-5.4-mini",
+      tier: { model: "gpt-5.6-luna", effort: "medium", verbosity: "low" },
       roles: ["recovery", "workout"],
       slices: buildContextSlices(athleteContextFixture),
     });
@@ -507,5 +567,131 @@ describe("runSpecialists with the Agents SDK", () => {
       "recovery",
       "workout",
     ]);
+  });
+});
+
+describe("runSpecialists turn aborts", () => {
+  const tier = {
+    model: "gpt-5.6-luna",
+    effort: "medium" as const,
+    verbosity: "low" as const,
+  };
+
+  // Mirrors the SDK: a run given a signal settles only when that signal
+  // aborts, rejecting with whatever error the transport produced.
+  function hangUntilAborted(
+    seenSignals: Array<AbortSignal | undefined>,
+    makeError: () => Error,
+  ): (...args: unknown[]) => Promise<never> {
+    return (...args: unknown[]) => {
+      const options = args[2] as { signal?: AbortSignal } | undefined;
+      seenSignals.push(options?.signal);
+      return new Promise<never>((_resolve, reject) => {
+        options?.signal?.addEventListener("abort", () => reject(makeError()));
+      });
+    };
+  }
+
+  function runAbortableSpecialists(
+    signal: AbortSignal,
+    onRateLimit: ReturnType<typeof vi.fn>,
+    logger: Logger,
+  ): ReturnType<typeof runSpecialists> {
+    return runSpecialists({
+      messages: [
+        {
+          id: "message-1",
+          parts: [{ type: "text", text: "I am sore after today's workout." }],
+          role: "user",
+        },
+      ],
+      tier,
+      onRateLimit,
+      roles: ["recovery", "workout"],
+      slices: buildContextSlices(athleteContextFixture),
+      logger,
+      signal,
+    });
+  }
+
+  function fakeLogger(): Logger & { warn: ReturnType<typeof vi.fn> } {
+    return { debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() };
+  }
+
+  it("omits the signal from run options when the turn has none", async () => {
+    const seenOptions: unknown[] = [];
+    agentsMocks.run.mockImplementation((...args: unknown[]) => {
+      seenOptions.push(args[2]);
+      const agent = args[0] as { name: string };
+      return Promise.resolve({
+        state: { usage: undefined },
+        finalOutput: {
+          confidence: "high",
+          proposedUpdates: [],
+          risks: [],
+          role: agentsMocks.roleName(agent),
+          summary: `${agent.name} report`,
+        },
+      });
+    });
+
+    await runSpecialists({
+      messages: [],
+      tier,
+      roles: ["workout"],
+      slices: buildContextSlices(athleteContextFixture),
+    });
+
+    expect(seenOptions).toEqual([{ maxTurns: 1 }]);
+  });
+
+  it("cancels every specialist run and rejects instead of skipping them", async () => {
+    const Sentry = await import("@sentry/nextjs");
+    const controller = new AbortController();
+    const seenSignals: Array<AbortSignal | undefined> = [];
+    const abortError = new Error("The operation was aborted.");
+    agentsMocks.run.mockImplementation(
+      hangUntilAborted(seenSignals, () => abortError),
+    );
+    const onRateLimit = vi.fn();
+    const logger = fakeLogger();
+
+    const pending = runAbortableSpecialists(
+      controller.signal,
+      onRateLimit,
+      logger,
+    );
+    controller.abort();
+
+    await expect(pending).rejects.toBe(abortError);
+    expect(seenSignals).toEqual([controller.signal, controller.signal]);
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(Sentry.captureMessage).not.toHaveBeenCalled();
+    expect(onRateLimit).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it("treats a rate-limit-shaped failure on an aborted turn as the abort", async () => {
+    // The abort check runs before rate-limit classification, so a torn-down
+    // turn never feeds the circuit breaker's ledger or Sentry's 429 telemetry.
+    const Sentry = await import("@sentry/nextjs");
+    const controller = new AbortController();
+    const rateLimit = Object.assign(new Error("rate limit"), { status: 429 });
+    agentsMocks.run.mockImplementation(hangUntilAborted([], () => rateLimit));
+    const onRateLimit = vi.fn();
+    const logger = fakeLogger();
+
+    const pending = runAbortableSpecialists(
+      controller.signal,
+      onRateLimit,
+      logger,
+    );
+    controller.abort();
+
+    await expect(pending).rejects.toBe(rateLimit);
+    expect(onRateLimit).not.toHaveBeenCalled();
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(Sentry.captureMessage).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });

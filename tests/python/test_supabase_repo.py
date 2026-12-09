@@ -1,5 +1,10 @@
+import asyncio
 import re
+from collections.abc import Awaitable
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any, cast
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -7,13 +12,15 @@ from postgrest.exceptions import APIError as PostgRESTAPIError
 
 from backend.models.athlete import (
     AthleteProfile,
+    RecoveryLog,
     SportThreshold,
     ThresholdRecalibrationCandidate,
 )
-from backend.models.chat import ChatModelStateReplaceRequest
-from backend.models.training import Activity, Goal, PlanWorkout, TrainingPlan
+from backend.models.chat import ChatModelStateReplaceRequest, ChatThread
+from backend.models.training import Activity, ActivitySource, Goal, PlanWorkout, TrainingPlan
 from backend.repos import supabase_repo
 from backend.repos.supabase_repo import (
+    DuplicateActivityUploadError,
     RecordNotFoundError,
     RepositoryNotConfiguredError,
     SupabaseRepository,
@@ -122,7 +129,9 @@ class FakeTableQuery:
         self._update_payload = payload
         return self
 
-    def execute(self) -> FakeResponse:  # noqa: C901, PLR0912
+    # This fake emulates the PostgREST query builder's filter, insert, update and
+    # ordering semantics in one place; splitting it would obscure the emulation.
+    async def execute(self) -> FakeResponse:  # noqa: C901, PLR0912
         if self._inserted_payload is not None:
             self._rows.append(self._inserted_payload)
             return FakeResponse([self._inserted_payload])
@@ -224,13 +233,14 @@ class FakeSupabaseClient:
         athlete_rows: list[dict[str, object]] | None = None,
         threshold_rows: list[dict[str, object]] | None = None,
         activity_rows: list[dict[str, object]] | None = None,
+        activity_source_rows: list[dict[str, object]] | None = None,
         chat_thread_rows: list[dict[str, object]] | None = None,
         chat_message_rows: list[dict[str, object]] | None = None,
-        chat_attachment_rows: list[dict[str, object]] | None = None,
         chat_model_state_rows: list[dict[str, object]] | None = None,
         daily_load_snapshot_rows: list[dict[str, object]] | None = None,
         goal_rows: list[dict[str, object]] | None = None,
         plan_workout_rows: list[dict[str, object]] | None = None,
+        recovery_rows: list[dict[str, object]] | None = None,
         training_plan_rows: list[dict[str, object]] | None = None,
         schedule_override_rows: list[dict[str, object]] | None = None,
         threshold_recalibration_candidate_rows: list[dict[str, object]] | None = None,
@@ -239,13 +249,14 @@ class FakeSupabaseClient:
             "athlete_profiles": FakeTableQuery(athlete_rows or []),
             "sport_thresholds": FakeTableQuery(threshold_rows or []),
             "activities": FakeTableQuery(activity_rows or []),
+            "activity_sources": FakeTableQuery(activity_source_rows or []),
             "daily_load_snapshots": FakeTableQuery(daily_load_snapshot_rows or []),
             "chat_threads": FakeTableQuery(chat_thread_rows or []),
             "chat_messages": FakeTableQuery(chat_message_rows or []),
-            "chat_attachments": FakeTableQuery(chat_attachment_rows or []),
             "chat_model_states": FakeTableQuery(chat_model_state_rows or []),
             "goals": FakeTableQuery(goal_rows or []),
             "plan_workouts": FakeTableQuery(plan_workout_rows or []),
+            "recovery_logs": FakeTableQuery(recovery_rows or []),
             "training_plans": FakeTableQuery(training_plan_rows or []),
             "schedule_overrides": FakeTableQuery(schedule_override_rows or []),
             "schedule_availability": FakeTableQuery([]),
@@ -270,7 +281,26 @@ class FakeSupabaseClient:
             return FakeRpcQuery(self._create_recalibration_candidate_atomic(params))
         if function_name == "decide_recalibration_candidate_atomic":
             return FakeRpcQuery(self._decide_recalibration_candidate_atomic(params))
+        if function_name in {"create_activity_with_source", "create_strava_activity_with_source"}:
+            return FakeRpcQuery(self._create_activity_with_source(params))
         raise AssertionError(f"Unexpected RPC call: {function_name}")
+
+    def _create_activity_with_source(self, params: dict[str, object]) -> dict[str, object] | None:
+        # Mirrors the SQL contract: `returns public.activities` is one composite row, and an
+        # Intervals duplicate on (user_id, intervals_source_file_key) returns NULL.
+        payload = params["p_activity"]
+        assert isinstance(payload, dict)
+        row = dict(payload)
+        rows = self._tables["activities"]._rows
+        if row.get("source") == "intervals_sync" and any(
+            existing.get("user_id") == row["user_id"]
+            and existing.get("source") == "intervals_sync"
+            and existing.get("source_file_key") == row.get("source_file_key")
+            for existing in rows
+        ):
+            return None
+        rows.append(row)
+        return row
 
     def _create_training_plan_atomic(self, params: dict[str, object]) -> dict[str, object]:
         payload = params["p_plan"]
@@ -354,7 +384,9 @@ class FakeRpcQuery:
     def __init__(self, data: object) -> None:
         self._data = data
 
-    def execute(self) -> FakeResponse:
+    async def execute(self) -> FakeResponse:
+        # RPC fakes return a single row object or None as well as row lists, which is wider than
+        # FakeResponse's row-list annotation.
         return FakeResponse(self._data)  # type: ignore[arg-type]
 
 
@@ -366,6 +398,33 @@ class FakeRpcClient:
     def rpc(self, function_name: str, params: dict[str, object]) -> FakeRpcQuery:
         self.calls.append((function_name, params))
         return FakeRpcQuery(self.data)
+
+
+@pytest.mark.parametrize("thread_id", [None, "00000000-0000-0000-0000-000000000041"])
+async def test_coach_data_changes_reader_uses_authenticated_owner_and_current_thread(
+    monkeypatch,
+    thread_id: str | None,
+) -> None:
+    snapshot = {"event_ids": [], "summaries": [], "has_more": False}
+    client = FakeRpcClient(snapshot)
+    repo = SupabaseRepository()
+    monkeypatch.setattr(repo, "_require_client", lambda: client)
+    lookup = AsyncMock(
+        return_value=(
+            ChatThread(id=thread_id, user_id="athlete-1", created_at=datetime.now(UTC))
+            if thread_id
+            else None
+        )
+    )
+    monkeypatch.setattr(repo, "get_chat_thread", lookup)
+    assert await repo.get_coach_data_changes("athlete-1") == snapshot
+    lookup.assert_awaited_once_with("athlete-1")
+    assert client.calls == [
+        (
+            "get_coach_data_changes",
+            {"p_user_id": "athlete-1", "p_thread_id": thread_id},
+        )
+    ]
 
 
 def _plan_workout_row(**overrides: object) -> dict[str, object]:
@@ -385,6 +444,74 @@ def _plan_workout_row(**overrides: object) -> dict[str, object]:
     }
     row.update(overrides)
     return row
+
+
+def _recovery_log_row(**overrides: object) -> dict[str, object]:
+    row: dict[str, object] = {
+        "id": "recovery-log-1",
+        "user_id": "athlete-1",
+        "log_date": "2026-07-03",
+        "sleep_duration_hours": 7.5,
+        "sleep_score": 82,
+        "sleep_consistency_pct": 91.0,
+        "hrv_ms": 47.0,
+        "resting_hr_bpm": 52,
+        "body_battery": 61,
+        "stress_score": 22,
+        "subjective_energy": 4,
+        "notes": "seeded from watch",
+        "source": "garmin_api",
+    }
+    row.update(overrides)
+    return row
+
+
+def _daily_load_snapshot_row(**overrides: object) -> dict[str, object]:
+    row: dict[str, object] = {
+        "id": "load-1",
+        "user_id": "athlete-1",
+        "snapshot_date": "2026-07-03",
+        "sport": None,
+        "daily_tss": 50.0,
+        "ctl": 20.0,
+        "atl": 25.0,
+        "tsb": -5.0,
+    }
+    row.update(overrides)
+    return row
+
+
+@pytest.mark.asyncio
+async def test_unlink_plan_workout_from_activity_uses_atomic_rpc() -> None:
+    activity_row: dict[str, object] = {
+        "id": "00000000-0000-0000-0000-000000000012",
+        "user_id": "athlete-1",
+        "sport": "cycling",
+        "activity_date": "2026-07-03",
+        "source": "fit_upload",
+        "planned_workout_id": None,
+    }
+    client = FakeRpcClient(activity_row)
+    repo = SupabaseRepository(client=client)
+
+    updated = await repo.unlink_plan_workout_from_activity(
+        user_id="athlete-1",
+        workout_id="00000000-0000-0000-0000-000000000011",
+        activity_id="00000000-0000-0000-0000-000000000012",
+    )
+
+    assert isinstance(updated, Activity)
+    assert updated.planned_workout_id is None
+    assert client.calls == [
+        (
+            "unlink_plan_workout_from_activity",
+            {
+                "p_user_id": "athlete-1",
+                "p_plan_workout_id": "00000000-0000-0000-0000-000000000011",
+                "p_activity_id": "00000000-0000-0000-0000-000000000012",
+            },
+        )
+    ]
 
 
 @pytest.mark.asyncio
@@ -451,13 +578,14 @@ async def test_resolve_plan_workout_uses_atomic_rpc() -> None:
     ]
 
 
-def test_fake_table_upsert_replaces_existing_conflict_row() -> None:
+@pytest.mark.asyncio
+async def test_fake_table_upsert_replaces_existing_conflict_row() -> None:
     rows: list[dict[str, object]] = [
         {"external_id": "activity-1", "name": "Old"},
         {"external_id": "activity-2", "name": "Keep"},
     ]
 
-    response = (
+    response = await (
         FakeTableQuery(rows)
         .upsert(
             {"external_id": "activity-1", "name": "New"},
@@ -473,13 +601,14 @@ def test_fake_table_upsert_replaces_existing_conflict_row() -> None:
     ]
 
 
-def test_fake_table_upsert_matches_composite_conflict_key() -> None:
+@pytest.mark.asyncio
+async def test_fake_table_upsert_matches_composite_conflict_key() -> None:
     rows: list[dict[str, object]] = [
         {"user_id": "athlete-1", "snapshot_date": "2026-06-28", "sport": "run", "ctl": 10},
         {"user_id": "athlete-1", "snapshot_date": "2026-06-28", "sport": "bike", "ctl": 20},
     ]
 
-    response = (
+    response = await (
         FakeTableQuery(rows)
         .upsert(
             {
@@ -502,12 +631,13 @@ def test_fake_table_upsert_matches_composite_conflict_key() -> None:
     ]
 
 
-def test_fake_table_upsert_handles_batch_payloads() -> None:
+@pytest.mark.asyncio
+async def test_fake_table_upsert_handles_batch_payloads() -> None:
     rows: list[dict[str, object]] = [
         {"user_id": "athlete-1", "snapshot_date": "2026-06-28", "sport": "run", "ctl": 10},
     ]
 
-    response = (
+    response = await (
         FakeTableQuery(rows)
         .upsert(
             [
@@ -555,6 +685,129 @@ async def test_upsert_load_snapshots_handles_batch_payloads() -> None:
     assert [row["snapshot_date"] for row in rows] == ["2026-06-28", "2026-06-29"]
     assert all(row["user_id"] == "athlete-1" for row in rows)
     assert all(row["sport"] == "cycling" for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_get_load_snapshot_on_or_before_returns_exact_date() -> None:
+    repo = SupabaseRepository(
+        client=FakeSupabaseClient(
+            daily_load_snapshot_rows=[
+                _daily_load_snapshot_row(snapshot_date="2026-07-02", ctl=19.0),
+                _daily_load_snapshot_row(id="load-2", snapshot_date="2026-07-03", ctl=20.0),
+            ]
+        )
+    )
+
+    snapshot = await repo.get_load_snapshot_on_or_before("athlete-1", date(2026, 7, 3))
+
+    assert snapshot is not None
+    assert snapshot.snapshot_date == date(2026, 7, 3)
+    assert snapshot.ctl == 20.0
+
+
+@pytest.mark.asyncio
+async def test_get_load_snapshot_on_or_before_returns_nearest_earlier_date() -> None:
+    repo = SupabaseRepository(
+        client=FakeSupabaseClient(
+            daily_load_snapshot_rows=[
+                _daily_load_snapshot_row(snapshot_date="2026-07-01", ctl=18.0),
+                _daily_load_snapshot_row(id="load-2", snapshot_date="2026-07-03", ctl=20.0),
+            ]
+        )
+    )
+
+    snapshot = await repo.get_load_snapshot_on_or_before("athlete-1", date(2026, 7, 2))
+
+    assert snapshot is not None
+    assert snapshot.snapshot_date == date(2026, 7, 1)
+    assert snapshot.ctl == 18.0
+
+
+@pytest.mark.asyncio
+async def test_get_load_snapshot_on_or_before_returns_none_when_all_rows_are_later() -> None:
+    repo = SupabaseRepository(
+        client=FakeSupabaseClient(
+            daily_load_snapshot_rows=[_daily_load_snapshot_row(snapshot_date="2026-07-03")]
+        )
+    )
+
+    snapshot = await repo.get_load_snapshot_on_or_before("athlete-1", date(2026, 7, 2))
+
+    assert snapshot is None
+
+
+@pytest.mark.asyncio
+async def test_get_load_snapshot_on_or_before_aggregate_excludes_sport_rows() -> None:
+    repo = SupabaseRepository(
+        client=FakeSupabaseClient(
+            daily_load_snapshot_rows=[
+                _daily_load_snapshot_row(snapshot_date="2026-07-02", ctl=19.0),
+                _daily_load_snapshot_row(
+                    id="cycling-load",
+                    snapshot_date="2026-07-03",
+                    sport="cycling",
+                    ctl=40.0,
+                ),
+            ]
+        )
+    )
+
+    snapshot = await repo.get_load_snapshot_on_or_before("athlete-1", date(2026, 7, 3))
+
+    assert snapshot is not None
+    assert snapshot.sport is None
+    assert snapshot.snapshot_date == date(2026, 7, 2)
+    assert snapshot.ctl == 19.0
+
+
+@pytest.mark.asyncio
+async def test_upsert_recovery_log_preserves_existing_fields_on_second_partial_write() -> None:
+    client = FakeSupabaseClient()
+    repo = SupabaseRepository(client=client)
+
+    first = await repo.upsert_recovery_log(
+        RecoveryLog(user_id="athlete-1", log_date=date(2026, 7, 3), hrv_ms=48.0)
+    )
+    second = await repo.upsert_recovery_log(
+        RecoveryLog(user_id="athlete-1", log_date=date(2026, 7, 3), notes="slept badly")
+    )
+
+    assert first.hrv_ms == 48.0
+    assert second.hrv_ms == 48.0
+    assert second.notes == "slept badly"
+
+
+@pytest.mark.asyncio
+async def test_upsert_recovery_log_preserves_seeded_source_and_metrics() -> None:
+    client = FakeSupabaseClient(recovery_rows=[_recovery_log_row()])
+    repo = SupabaseRepository(client=client)
+
+    updated = await repo.upsert_recovery_log(
+        RecoveryLog(user_id="athlete-1", log_date=date(2026, 7, 3), notes="sleep got worse")
+    )
+
+    assert updated.source == "garmin_api"
+    assert updated.hrv_ms == 47.0
+    assert updated.sleep_duration_hours == 7.5
+    assert updated.notes == "sleep got worse"
+
+
+@pytest.mark.asyncio
+async def test_upsert_recovery_log_persists_an_explicit_source_update() -> None:
+    client = FakeSupabaseClient(recovery_rows=[_recovery_log_row(source="manual")])
+    repo = SupabaseRepository(client=client)
+
+    updated = await repo.upsert_recovery_log(
+        RecoveryLog(
+            user_id="athlete-1",
+            log_date=date(2026, 7, 3),
+            source="apple_health",
+            notes="imported from Apple Health",
+        )
+    )
+
+    assert updated.source == "apple_health"
+    assert updated.notes == "imported from Apple Health"
 
 
 @pytest.mark.asyncio
@@ -901,22 +1154,272 @@ async def test_create_intervals_activity_ignores_a_duplicate_source_key() -> Non
     assert duplicate is None
 
 
+def _rpc_activity_row(**overrides: object) -> dict[str, object]:
+    row: dict[str, object] = {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "user_id": "athlete-1",
+        "sport": "running",
+        "activity_date": "2026-04-01",
+        "source": "manual",
+        "source_file_key": None,
+    }
+    row.update(overrides)
+    return row
+
+
 @pytest.mark.asyncio
-async def test_create_strava_activity_ignores_a_duplicate_source_key() -> None:
+@pytest.mark.parametrize(
+    ("activity", "expected_source"),
+    [
+        pytest.param(
+            Activity(
+                id="00000000-0000-0000-0000-0000000000a1",
+                user_id="athlete-1",
+                sport="running",
+                activity_date=date(2026, 4, 1),
+                source="manual",
+            ),
+            {"object_key": None, "external_id": None},
+            id="manual",
+        ),
+        pytest.param(
+            Activity(
+                id="00000000-0000-0000-0000-0000000000a1",
+                user_id="athlete-1",
+                sport="cycling",
+                activity_date=date(2026, 4, 1),
+                source="fit_upload",
+                source_file_key="uploads/athlete-1/ride.fit",
+            ),
+            {"object_key": "uploads/athlete-1/ride.fit", "external_id": None},
+            id="file",
+        ),
+        pytest.param(
+            Activity(
+                id="00000000-0000-0000-0000-0000000000a1",
+                user_id="athlete-1",
+                sport="cycling",
+                activity_date=date(2026, 4, 1),
+                source="intervals_sync",
+                source_file_key="intervals:i100",
+            ),
+            {"object_key": "intervals:i100", "external_id": "i100"},
+            id="intervals",
+        ),
+    ],
+)
+async def test_create_activity_uses_shadow_writer_rpc(
+    activity: Activity, expected_source: dict[str, object]
+) -> None:
+    client = FakeRpcClient(_rpc_activity_row(source=activity.source))
+    repo = SupabaseRepository(client=client)
+
+    created = await repo.create_activity(activity)
+
+    assert created.id == "00000000-0000-0000-0000-0000000000a1"
+    assert [name for name, _ in client.calls] == ["create_activity_with_source"]
+    params = client.calls[0][1]
+    assert set(params) == {"p_user_id", "p_activity", "p_source"}
+    assert params["p_user_id"] == "athlete-1"
+    assert params["p_source"] == expected_source
+    payload = cast(dict[str, Any], params["p_activity"])
+    assert payload["id"] == "00000000-0000-0000-0000-0000000000a1"
+    assert payload["user_id"] == "athlete-1"
+    assert payload["source"] == activity.source
+    assert payload["source_file_key"] == activity.source_file_key
+    assert payload["summary_schema_version"] == 1
+    assert payload["activity_summary"]["schema"] == "activity_summary_v1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("constraint", ["activity_sources_content_hash_idx", "activities_pkey"])
+async def test_create_activity_recovers_only_from_upload_hash_race(
+    monkeypatch, constraint: str
+) -> None:
+    digest = "a" * 64
+    rows: list[dict[str, object]] = []
+    client = FakeSupabaseClient()
+    monkeypatch.setattr(client, "table", lambda name: FakeTableQuery(rows))
+    repo = SupabaseRepository(client=client)
+    error = PostgRESTAPIError(
+        {
+            "code": "23505",
+            "message": f'duplicate key value violates unique constraint "{constraint}"',
+        }
+    )
+
+    def lose_race(name: str, params: dict[str, Any]) -> None:
+        assert name == "create_activity_with_source"
+        assert params["p_source"]["content_hash"] == digest
+        rows.append(
+            {
+                "user_id": "athlete-1",
+                "activity_id": "winner",
+                "content_hash": digest,
+                "retired_at": None,
+            }
+        )
+        raise error
+
+    monkeypatch.setattr(client, "rpc", lose_race)
+    activity = Activity(
+        user_id="athlete-1", sport="running", activity_date=date(2026, 4, 1), source="fit_upload"
+    )
+    if constraint == "activity_sources_content_hash_idx":
+        with pytest.raises(DuplicateActivityUploadError) as duplicate:
+            await repo.create_activity(activity, content_hash=digest)
+        assert duplicate.value.activity_id == "winner"
+    else:
+        with pytest.raises(PostgRESTAPIError) as unchanged:
+            await repo.create_activity(activity, content_hash=digest)
+        assert unchanged.value is error
+
+
+@pytest.mark.asyncio
+async def test_create_intervals_activity_uses_shadow_writer_rpc_and_maps_null_to_none() -> None:
+    activity = Activity(
+        id="00000000-0000-0000-0000-0000000000a1",
+        user_id="athlete-1",
+        sport="running",
+        activity_date=date(2026, 4, 1),
+        source="intervals_sync",
+        source_file_key="intervals:i100",
+    )
+    repo = SupabaseRepository(client=FakeRpcClient(None))
+    assert await repo.create_intervals_activity(activity) is None
+
+    # PostgREST renders a NULL `returns public.activities` as an all-null object.
+    client = FakeRpcClient({"id": None, "user_id": None, "sport": None, "source_count": None})
+    repo = SupabaseRepository(client=client)
+
+    assert await repo.create_intervals_activity(activity) is None
+    assert client.calls[0][0] == "create_activity_with_source"
+    assert client.calls[0][1]["p_source"] == {
+        "object_key": "intervals:i100",
+        "external_id": "i100",
+    }
+
+
+@pytest.mark.asyncio
+async def test_create_activity_generates_an_id_when_missing() -> None:
+    client = FakeRpcClient(_rpc_activity_row())
+    repo = SupabaseRepository(client=client)
+
+    await repo.create_activity(
+        Activity(user_id="athlete-1", sport="running", activity_date=date(2026, 4, 1))
+    )
+
+    payload = cast(dict[str, Any], client.calls[0][1]["p_activity"])
+    assert payload["id"]
+
+
+@pytest.mark.asyncio
+async def test_create_activity_is_idempotent_for_an_already_synced_intervals_activity() -> None:
+    """Overlapping or repeated syncs offer one Intervals activity twice; that is no error."""
     repo = SupabaseRepository(client=FakeSupabaseClient())
+
+    def intervals_activity(user_id: str) -> Activity:
+        return Activity(
+            user_id=user_id,
+            sport="running",
+            activity_date=date(2026, 4, 1),
+            source="intervals_sync",
+            source_file_key="intervals:i100",
+        )
+
+    first = await repo.create_activity(intervals_activity("athlete-1"))
+    second = await repo.create_activity(intervals_activity("athlete-1"))
+    other_athlete = await repo.create_activity(intervals_activity("athlete-2"))
+
+    assert second.id == first.id
+    assert other_athlete.id != first.id
+
+
+@pytest.mark.asyncio
+async def test_create_activity_raises_when_the_rpc_returns_nothing() -> None:
+    repo = SupabaseRepository(client=FakeRpcClient(None))
+
+    with pytest.raises(RuntimeError, match="did not return"):
+        await repo.create_activity(
+            Activity(user_id="athlete-1", sport="running", activity_date=date(2026, 4, 1))
+        )
+
+
+def test_activity_payload_never_writes_projection_metadata() -> None:
+    """A plain update must not reset RPC-owned columns to the model defaults."""
+    payload = supabase_repo._activity_payload(
+        Activity(
+            user_id="athlete-1",
+            sport="running",
+            activity_date=date(2026, 4, 1),
+            presentation_state="superseded",
+            source_count=3,
+        )
+    )
+
+    for column in (
+        "source_count",
+        "field_provenance",
+        "presentation_state",
+        "superseded_by_activity_id",
+        "materialized_at",
+    ):
+        assert column not in payload
+
+
+@pytest.mark.asyncio
+async def test_list_live_activity_sources_returns_only_live_sources_for_the_owner() -> None:
+    def source_row(source_id: str, **overrides: object) -> dict[str, object]:
+        row: dict[str, object] = {
+            "id": source_id,
+            "user_id": "athlete-1",
+            "activity_id": "activity-1",
+            "origin_activity_id": "activity-1",
+            "provider": "unknown",
+            "ingest_format": "fit",
+            "retired_at": None,
+            "created_at": "2026-04-01T00:00:00+00:00",
+        }
+        row.update(overrides)
+        return row
+
+    repo = SupabaseRepository(
+        client=FakeSupabaseClient(
+            activity_source_rows=[
+                source_row("live"),
+                source_row("retired", retired_at="2026-04-02T00:00:00+00:00"),
+                source_row("other-activity", activity_id="activity-2"),
+                source_row("other-user", user_id="athlete-2"),
+            ]
+        )
+    )
+
+    sources = await repo.list_live_activity_sources("athlete-1", "activity-1")
+
+    assert [source.id for source in sources] == ["live"]
+    assert isinstance(sources[0], ActivitySource)
+    assert sources[0].ingest_format == "fit"
+
+
+@pytest.mark.asyncio
+async def test_create_strava_activity_uses_source_rpc(monkeypatch) -> None:
+    client = FakeSupabaseClient()
+    rpc = Mock(wraps=client.rpc)
+    monkeypatch.setattr(client, "rpc", rpc)
+    repo = SupabaseRepository(client=client)
     activity = Activity(
         user_id="athlete-1",
         sport="cycling",
         activity_date=date(2026, 4, 1),
         source="strava_sync",
-        source_file_key="strava:100",
+        source_file_key="strava:123:456",
     )
-
-    created = await repo.create_strava_activity(activity)
-    duplicate = await repo.create_strava_activity(activity)
-
+    created = await repo.create_strava_activity(activity, connection_id="connection-1")
     assert created is not None
-    assert duplicate is None
+    name, payload = rpc.call_args.args
+    assert name == "create_strava_activity_with_source"
+    assert payload["p_connection_id"] == "connection-1"
+    assert payload["p_source"] == {"object_key": "strava:123:456", "external_id": "123:456"}
 
 
 @pytest.mark.asyncio
@@ -1057,40 +1560,6 @@ async def test_list_synced_intervals_keys_is_user_and_source_scoped() -> None:
     keys = await repo.list_synced_intervals_keys("athlete-1")
 
     assert keys == {"intervals:i100"}
-
-
-@pytest.mark.asyncio
-async def test_list_synced_strava_keys_is_user_and_source_scoped() -> None:
-    repo = SupabaseRepository(
-        client=FakeSupabaseClient(
-            activity_rows=[
-                {
-                    "user_id": "athlete-1",
-                    "source": "strava_sync",
-                    "source_file_key": "strava:100",
-                },
-                {
-                    "user_id": "athlete-1",
-                    "source": "intervals_sync",
-                    "source_file_key": "strava:200",
-                },
-                {
-                    "user_id": "athlete-2",
-                    "source": "strava_sync",
-                    "source_file_key": "strava:300",
-                },
-                {
-                    "user_id": "athlete-1",
-                    "source": "strava_sync",
-                    "source_file_key": None,
-                },
-            ]
-        )
-    )
-
-    keys = await repo.list_synced_strava_keys("athlete-1")
-
-    assert keys == {"strava:100"}
 
 
 @pytest.mark.asyncio
@@ -1450,7 +1919,6 @@ async def test_create_chat_message_is_idempotent_for_caller_message_id() -> None
         "thread_id": "thread-1",
         "user_id": "athlete-1",
         "role": "user",
-        "content": "Existing",
         "parts": [{"type": "text", "text": "Existing"}],
         "attachments": [],
         "metadata": {},
@@ -1467,8 +1935,62 @@ async def test_create_chat_message_is_idempotent_for_caller_message_id() -> None
         message_id=message_id,
     )
 
-    assert message.content == "Existing"
+    assert message.parts == [{"type": "text", "text": "Existing"}]
     assert len(client._tables["chat_messages"]._rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_create_chat_message_does_not_write_legacy_content_column() -> None:
+    # #303: `chat_messages.content` was a denormalized text mirror of `parts` and is
+    # dropped by migration 20261106120000. Writing it after that migration makes
+    # PostgREST reject every insert, so the repository must never send it.
+    client = FakeSupabaseClient()
+    repo = SupabaseRepository(client=client)
+
+    message = await repo.create_chat_message(
+        thread_id="thread-1",
+        user_id="athlete-1",
+        role="user",
+        parts=[{"type": "text", "text": "Hello"}],
+    )
+
+    [payload] = client._tables["chat_messages"]._rows
+    assert "content" not in payload
+    assert payload["parts"] == [{"type": "text", "text": "Hello"}]
+    assert "content" not in message.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_chat_messages_ignore_legacy_content_in_old_schema_rows() -> None:
+    # Between the app deploy and the drop migration the database still returns
+    # `content`; the API must not echo it back from either read path (#303).
+    message_id = "63ff9606-9158-43d7-a82b-d31ef9788b7d"
+    legacy_row: dict[str, object] = {
+        "id": message_id,
+        "thread_id": "thread-1",
+        "user_id": "athlete-1",
+        "role": "user",
+        "content": "Legacy mirror",
+        "parts": [{"type": "text", "text": "Legacy mirror"}],
+        "attachments": [],
+        "metadata": {},
+        "created_at": "2026-06-20T12:00:00+00:00",
+    }
+    repo = SupabaseRepository(client=FakeSupabaseClient(chat_message_rows=[legacy_row]))
+
+    created = await repo.create_chat_message(
+        thread_id="thread-1",
+        user_id="athlete-1",
+        role="user",
+        parts=[{"type": "text", "text": "Retry"}],
+        message_id=message_id,
+    )
+    listed = await repo.list_chat_messages("thread-1")
+
+    assert [message.id for message in listed] == [message_id]
+    for message in (created, *listed):
+        assert "content" not in message.model_dump()
+        assert message.parts == [{"type": "text", "text": "Legacy mirror"}]
 
 
 @pytest.mark.asyncio
@@ -1485,7 +2007,6 @@ async def test_chat_message_pagination_is_stable_for_equal_timestamps() -> None:
             "thread_id": "thread-1",
             "user_id": "athlete-1",
             "role": "user",
-            "content": message_id,
             "parts": [{"type": "text", "text": message_id}],
             "attachments": [],
             "metadata": {},
@@ -1712,7 +2233,7 @@ async def test_chat_model_state_initialization_recovers_from_concurrent_insert()
             self.operation = "upsert"
             return self
 
-        def execute(self) -> FakeResponse:
+        async def execute(self) -> FakeResponse:
             if self.operation == "upsert":
                 self.client.inserted = True
                 return FakeResponse([])
@@ -1883,12 +2404,14 @@ class _FailOnceClient:
         original_execute = query.execute
         owner = self
 
-        def execute() -> FakeResponse:
+        async def execute() -> FakeResponse:
             owner.calls += 1
             if owner.calls == 1:
                 raise owner._error
-            return original_execute()
+            return await original_execute()
 
+        # Deliberately monkeypatches this query instance's execute to inject a
+        # transient failure; the checker forbids assigning to a method.
         query.execute = execute  # type: ignore[method-assign]
         return query
 
@@ -2169,3 +2692,204 @@ async def test_upsert_athlete_profile_allows_null_specialization_pct() -> None:
         "not omit it — omission would be semantically ambiguous in a full upsert"
     )
     assert payload["specialization_pct"] is None
+
+
+def test_activity_payload_keys_match_the_rpc_allowlist() -> None:
+    """The RPC raises 22023 on keys outside its allowlist, so drift must fail here."""
+    migration = next(Path("supabase/migrations").glob("*_activity_sources.sql")).read_text()
+    allowlist_block = migration.split("v_key <> all (array[", 1)[1].split("])", 1)[0]
+    allowed = set(re.findall(r"'([a-z_]+)'", allowlist_block))
+
+    payload = supabase_repo._activity_payload(
+        Activity(user_id="athlete-1", sport="running", activity_date=date(2026, 4, 1))
+    )
+
+    assert set(payload) == allowed
+
+
+@pytest.mark.asyncio
+async def test_manual_activity_rpc_payload_is_exact() -> None:
+    client = FakeRpcClient(_rpc_activity_row())
+    repo = SupabaseRepository(client=client)
+
+    await repo.create_activity(
+        Activity(
+            id="00000000-0000-0000-0000-0000000000a1",
+            user_id="athlete-1",
+            sport="running",
+            activity_date=date(2026, 4, 1),
+            duration_seconds=1800,
+            activity_summary={"schema": "activity_summary_v1"},
+        )
+    )
+
+    expected: dict[str, object] = dict.fromkeys(
+        [
+            "started_at",
+            "distance_meters",
+            "elevation_gain_meters",
+            "avg_hr_bpm",
+            "max_hr_bpm",
+            "avg_power_watts",
+            "normalized_power_watts",
+            "avg_pace_sec_per_km",
+            "avg_cadence_rpm",
+            "tss",
+            "intensity_factor",
+            "zone_distribution",
+            "rpe",
+            "athlete_notes",
+            "fatigue_notes",
+            "fueling_notes",
+            "source_file_key",
+            "raw_extraction",
+            "planned_workout_id",
+        ]
+    )
+    expected.update(
+        {
+            "id": "00000000-0000-0000-0000-0000000000a1",
+            "user_id": "athlete-1",
+            "sport": "running",
+            "activity_date": "2026-04-01",
+            "duration_seconds": 1800,
+            "source": "manual",
+            "summary_schema_version": 1,
+            "activity_summary": {"schema": "activity_summary_v1"},
+        }
+    )
+    assert client.calls[0][1]["p_activity"] == expected
+
+
+class _EventLoopProbeClient:
+    """Fake client whose ``execute()`` stays pending until another coroutine runs.
+
+    Each ``execute()`` awaits an ``asyncio.Event`` that only a sibling coroutine sets. If
+    the repository did not hand the loop back while its PostgREST request was pending
+    (for example by calling a blocking ``execute()``), the sibling never runs and the
+    wait times out, so the test fails deterministically rather than on timing.
+    """
+
+    def __init__(self, inner: FakeSupabaseClient) -> None:
+        self._inner = inner
+        self.loop_was_free: list[bool] = []
+        self.loop_ticked = asyncio.Event()
+
+    def table(self, table_name: str) -> FakeTableQuery:
+        return self._probe(self._inner.table(table_name))
+
+    def _probe(self, query: FakeTableQuery) -> FakeTableQuery:
+        original_execute = query.execute
+        owner = self
+
+        async def execute() -> FakeResponse:
+            try:
+                await asyncio.wait_for(owner.loop_ticked.wait(), timeout=1.0)
+            except TimeoutError:
+                owner.loop_was_free.append(False)
+            else:
+                owner.loop_was_free.append(True)
+            return await original_execute()
+
+        # Deliberately monkeypatches this query instance's execute to observe the event
+        # loop; the checker forbids assigning to a method.
+        query.execute = execute  # type: ignore[method-assign]
+        return query
+
+
+async def _run_while_probing_loop(client: _EventLoopProbeClient, operation: Awaitable[object]):
+    async def tick() -> None:
+        # Yield once so this only runs if the repository coroutine gave the loop back.
+        await asyncio.sleep(0)
+        client.loop_ticked.set()
+
+    result, _ = await asyncio.gather(operation, tick())
+    return result
+
+
+@pytest.mark.asyncio
+async def test_repository_reads_do_not_block_the_event_loop() -> None:
+    """Regression for #283: a pending PostgREST read must not hold the event loop."""
+    inner = FakeSupabaseClient(
+        athlete_rows=[{"user_id": "athlete-1", "primary_sports": ["cycling"]}],
+    )
+    client = _EventLoopProbeClient(inner)
+    repo = SupabaseRepository(client=client)
+
+    profile = await _run_while_probing_loop(client, repo.get_athlete_profile("athlete-1"))
+
+    assert isinstance(profile, AthleteProfile)
+    assert client.loop_was_free == [True]
+
+
+@pytest.mark.asyncio
+async def test_repository_writes_do_not_block_the_event_loop() -> None:
+    """Regression for #283: writes await the async client just like reads."""
+    inner = FakeSupabaseClient()
+    client = _EventLoopProbeClient(inner)
+    repo = SupabaseRepository(client=client)
+
+    await _run_while_probing_loop(
+        client,
+        repo.upsert_athlete_profile(AthleteProfile(user_id="athlete-1")),
+    )
+
+    assert client.loop_was_free == [True]
+    assert inner._tables["athlete_profiles"]._rows[0]["user_id"] == "athlete-1"
+
+
+def test_default_client_is_the_async_supabase_client(monkeypatch) -> None:
+    # #556: the repository is built at import time, so the async client must come from
+    # the synchronous constructor rather than the ``acreate_client`` coroutine.
+    monkeypatch.setattr(supabase_repo.settings, "supabase_url", "https://project.supabase.co")
+    monkeypatch.setattr(supabase_repo.settings, "supabase_service_role_key", "service-role-key")
+
+    repo = SupabaseRepository()
+
+    assert isinstance(repo._require_client(), supabase_repo.SupabaseAsyncClient)
+
+
+@pytest.mark.asyncio
+async def test_aclose_closes_the_postgrest_pool() -> None:
+    client = AsyncMock()
+    repo = SupabaseRepository(client=client)
+
+    await repo.aclose()
+
+    client.postgrest.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_aclose_is_a_no_op_when_supabase_is_not_configured(monkeypatch) -> None:
+    monkeypatch.setattr(supabase_repo.settings, "supabase_url", None)
+
+    repo = SupabaseRepository()
+
+    await repo.aclose()
+
+
+@pytest.mark.asyncio
+async def test_confirm_active_threshold_marks_only_the_athletes_active_row_user_confirmed() -> None:
+    inner = FakeSupabaseClient(
+        threshold_rows=[
+            {"user_id": "athlete-1", "sport": "cycling", "superseded_at": None, "source": "auto"},
+            {
+                "user_id": "athlete-1",
+                "sport": "cycling",
+                "superseded_at": "2026-01-01T00:00:00+00:00",
+                "source": "auto",
+            },
+            {"user_id": "athlete-1", "sport": "running", "superseded_at": None, "source": "auto"},
+            {"user_id": "athlete-2", "sport": "cycling", "superseded_at": None, "source": "auto"},
+        ]
+    )
+    client = _EventLoopProbeClient(inner)
+    repo = SupabaseRepository(client=client)
+
+    await _run_while_probing_loop(client, repo.confirm_active_threshold("athlete-1", "cycling"))
+
+    assert client.loop_was_free == [True]
+    rows = inner._tables["sport_thresholds"]._rows
+    assert [row["source"] for row in rows] == ["user", "auto", "auto", "auto"]
+    assert rows[0]["estimation_method"] == "manual"
+    assert rows[0]["confidence"] == "high"

@@ -5,15 +5,12 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.strava import StravaConnectionRecord
 from backend.services.strava import (
     StravaAuthContext,
     StravaOAuthService,
     StravaRateLimitError,
-    StravaStreams,
     StravaSyncError,
-    estimate_strava_training_load,
     map_strava_activity,
 )
 
@@ -68,136 +65,6 @@ def test_mapping_leaves_training_load_for_athlete_context_enrichment() -> None:
     assert activity.zone_distribution is None
 
 
-def test_training_load_uses_athlete_power_thresholds() -> None:
-    activity = map_strava_activity("coach-user-1", _ATHLETE_ID, _summary())
-    assert activity is not None
-
-    enriched = estimate_strava_training_load(
-        activity,
-        profile=AthleteProfile(user_id="coach-user-1"),
-        threshold=SportThreshold(
-            user_id="coach-user-1",
-            sport="cycling",
-            lt2_power_watts=250,
-        ),
-    )
-
-    assert enriched.intensity_factor == 0.94
-    assert enriched.tss == pytest.approx(88.4)
-    assert enriched.zone_distribution is None  # Summary data has no time-in-zone stream.
-    assert enriched.raw_extraction is not None
-    assert enriched.raw_extraction["training_load_estimate"] == {
-        "method": "athlete_threshold_power"
-    }
-
-
-def test_training_load_uses_streams_without_storing_raw_samples() -> None:
-    activity = map_strava_activity("coach-user-1", _ATHLETE_ID, _summary())
-    assert activity is not None
-    streams: StravaStreams = {
-        "time": [0, 1, 2, 3, 4, 5],
-        "watts": [200, 200, 200, 200, 200, 200],
-        "moving": [True, True, True, True, True, True],
-    }
-
-    enriched = estimate_strava_training_load(
-        activity,
-        profile=AthleteProfile(user_id="coach-user-1"),
-        threshold=SportThreshold(
-            user_id="coach-user-1",
-            sport="cycling",
-            lt1_power_watts=188,
-            lt2_power_watts=250,
-        ),
-        streams=streams,
-    )
-
-    assert enriched.normalized_power_watts == 200
-    assert enriched.intensity_factor == 0.8
-    assert enriched.tss == pytest.approx(64.0)
-    assert enriched.zone_distribution == {
-        "zone_1": 0.0,
-        "zone_2": 0.0,
-        "zone_3": 100.0,
-        "zone_4": 0.0,
-        "zone_5": 0.0,
-        "zone_6": 0.0,
-    }
-    assert enriched.raw_extraction is not None
-    assert enriched.raw_extraction["strava_stream_derivation"] == {
-        "sample_count": 6,
-        "streams_used": ["moving", "time", "watts"],
-        "raw_samples_stored": False,
-    }
-    tokens = enriched.raw_extraction["strava_stream_tokens"]
-    assert tokens["schema"] == "strava_stream_tokens_v1"
-    assert tokens["window_seconds"] == 30
-    assert tokens["window_count"] == 1
-    assert tokens["windows"] == [
-        {
-            "start_s": 0,
-            "end_s": 30,
-            "moving_s": 6.0,
-            "metrics": {
-                "watts": {
-                    "count": 6,
-                    "mean": 200.0,
-                    "median": 200.0,
-                    "p0": 200.0,
-                    "p75": 200.0,
-                    "p90": 200.0,
-                    "p100": 200.0,
-                    "variance": 0.0,
-                }
-            },
-        }
-    ]
-
-
-def test_all_zero_power_stream_does_not_replace_summary_power() -> None:
-    activity = map_strava_activity("coach-user-1", _ATHLETE_ID, _summary())
-    assert activity is not None
-
-    enriched = estimate_strava_training_load(
-        activity,
-        profile=AthleteProfile(user_id="coach-user-1"),
-        threshold=SportThreshold(
-            user_id="coach-user-1",
-            sport="cycling",
-            lt2_power_watts=250,
-        ),
-        streams={"time": [0, 1, 2], "watts": [0, 0, 0]},
-    )
-
-    assert enriched.normalized_power_watts == 235
-    assert enriched.intensity_factor == 0.94
-    assert enriched.tss == pytest.approx(88.4)
-
-
-def test_training_load_falls_back_to_athlete_heart_rate_profile() -> None:
-    activity = map_strava_activity(
-        "coach-user-1",
-        _ATHLETE_ID,
-        _summary(weighted_average_watts=None),
-    )
-    assert activity is not None
-
-    enriched = estimate_strava_training_load(
-        activity,
-        profile=AthleteProfile(
-            user_id="coach-user-1",
-            biological_sex="female",
-            resting_hr_bpm=50,
-            max_hr_bpm=190,
-        ),
-        threshold=None,
-    )
-
-    assert enriched.tss is not None
-    assert enriched.tss > 0
-    assert enriched.intensity_factor is None
-
-
 def test_mapping_provenance_excludes_gps_and_map() -> None:
     activity = map_strava_activity("coach-user-1", _ATHLETE_ID, _summary())
     assert activity is not None
@@ -249,63 +116,22 @@ def _service_with(handler: object) -> StravaOAuthService:
 
 
 @pytest.mark.asyncio
-async def test_fetch_paginates_until_short_page() -> None:
-    pages: list[int] = []
+async def test_fetch_reads_one_bounded_page() -> None:
+    calls = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        page = int(request.url.params["page"])
-        pages.append(page)
-        # Page 1 full (100), page 2 short (2) → stop after page 2.
-        count = 100 if page == 1 else 2
-        return httpx.Response(200, json=[{"id": page * 1000 + i} for i in range(count)])
+        assert request.url.path == "/api/v3/athlete/activities"
+        calls.append(dict(request.url.params))
+        return httpx.Response(200, json=[{"id": index} for index in range(20)])
 
-    service = _service_with(handler)
     now = datetime.now(UTC)
-    items = await service.fetch_activities(_auth(), after=now - timedelta(days=7), before=now)
-
-    assert pages == [1, 2]
-    assert len(items) == 102
-
-
-@pytest.mark.asyncio
-async def test_fetch_activity_streams_requests_only_allowlisted_non_gps_data() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == f"/api/v3/activities/{_ATHLETE_ID}/streams"
-        keys = set(request.url.params["keys"].split(","))
-        assert keys == {
-            "time",
-            "heartrate",
-            "cadence",
-            "watts",
-            "velocity_smooth",
-            "moving",
-        }
-        assert "latlng" not in keys
-        assert request.url.params["key_by_type"] == "true"
-        return httpx.Response(
-            200,
-            json={
-                "time": {"data": [0, 1, 2]},
-                "watts": {"data": [190, 210, 220]},
-                "moving": {"data": [True, True, False]},
-                "latlng": {"data": [[51.5, -0.1]]},
-            },
-        )
-
-    streams = await _service_with(handler).fetch_activity_streams(_auth(), str(_ATHLETE_ID))
-
-    assert streams == {
-        "time": [0, 1, 2],
-        "watts": [190, 210, 220],
-        "moving": [True, True, False],
-    }
-
-
-@pytest.mark.asyncio
-async def test_fetch_activity_streams_tolerates_unavailable_streams() -> None:
-    service = _service_with(lambda _request: httpx.Response(404))
-
-    assert await service.fetch_activity_streams(_auth(), str(_ATHLETE_ID)) == {}
+    items = await _service_with(handler).fetch_activity_page(
+        _auth(), after=now - timedelta(days=7), before=now, page=3
+    )
+    assert len(items) == 20
+    assert len(calls) == 1
+    assert calls[0]["page"] == "3"
+    assert calls[0]["per_page"] == "20"
 
 
 @pytest.mark.asyncio
@@ -316,7 +142,9 @@ async def test_fetch_raises_rate_limit_with_retry_guidance() -> None:
     service = _service_with(handler)
     now = datetime.now(UTC)
     with pytest.raises(StravaRateLimitError) as excinfo:
-        await service.fetch_activities(_auth(), after=now - timedelta(days=7), before=now)
+        await service.fetch_activity_page(
+            _auth(), after=now - timedelta(days=7), before=now, page=1
+        )
     assert excinfo.value.retry_after_seconds is not None
     assert excinfo.value.retry_after_seconds > 0
 
@@ -329,7 +157,9 @@ async def test_fetch_rejects_non_list_payload() -> None:
     service = _service_with(handler)
     now = datetime.now(UTC)
     with pytest.raises(StravaSyncError):
-        await service.fetch_activities(_auth(), after=now - timedelta(days=7), before=now)
+        await service.fetch_activity_page(
+            _auth(), after=now - timedelta(days=7), before=now, page=1
+        )
 
 
 @pytest.mark.asyncio
@@ -339,5 +169,82 @@ async def test_fetch_skips_non_dict_items_without_aborting() -> None:
 
     service = _service_with(handler)
     now = datetime.now(UTC)
-    items = await service.fetch_activities(_auth(), after=now - timedelta(days=7), before=now)
-    assert [item["id"] for item in items] == [1, 2]
+    items = await service.fetch_activity_page(
+        _auth(), after=now - timedelta(days=7), before=now, page=1
+    )
+    assert items == [{"id": 1}, None, {"id": 2}]
+
+
+@pytest.mark.asyncio
+async def test_sync_resumes_at_timed_out_item_and_anchors_query(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from api import index as api
+    from backend.models.auth import UserContext
+
+    user = UserContext(user_id="athlete", scopes=[], client_id="client", grant_id="grant")
+    items = [_summary(id=1), _summary(id=2), None, _summary(id=3)]
+    upstream = AsyncMock(return_value=items)
+    record_sync = AsyncMock()
+    seen = []
+
+    async def save(activity, *, connection_id):
+        assert connection_id == _auth().connection.id
+        key = activity.source_file_key
+        seen.append(key)
+        if len(seen) == 2:
+            raise TimeoutError
+        if len(seen) == 3:  # Earlier write committed but its response timed out.
+            return None
+        return activity
+
+    monkeypatch.setattr(
+        api,
+        "strava_service",
+        SimpleNamespace(
+            resolve_auth=AsyncMock(return_value=_auth()),
+            fetch_activity_page=upstream,
+            record_sync=record_sync,
+        ),
+    )
+    monkeypatch.setattr(api, "repo", SimpleNamespace(create_strava_activity=save))
+    first = await api.strava_sync(api.StravaSyncRequest(days=7), user)
+    assert first["synced"] == 1
+    cursor = api.StravaSyncCursor.model_validate(first["next_cursor"])
+    assert cursor.offset == 1
+    record_sync.assert_not_awaited()
+    second = await api.strava_sync(api.StravaSyncRequest(cursor=cursor), user)
+    assert second["synced"] == second["skipped_duplicates"] == second["skipped_invalid"] == 1
+    assert second["next_cursor"] is None
+    assert upstream.await_args_list[0] == upstream.await_args_list[1]
+    assert seen == [f"strava:{_ATHLETE_ID}:{index}" for index in (1, 2, 2, 3)]
+    record_sync.assert_awaited_once_with("athlete")
+
+
+@pytest.mark.asyncio
+async def test_sync_returns_next_page_without_fetching_it(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from api import index as api
+    from backend.models.auth import UserContext
+
+    user = UserContext(user_id="athlete", scopes=[], client_id="client", grant_id="grant")
+    upstream = AsyncMock(return_value=[None] * 20)
+    record_sync = AsyncMock()
+    monkeypatch.setattr(
+        api,
+        "strava_service",
+        SimpleNamespace(
+            resolve_auth=AsyncMock(return_value=_auth()),
+            fetch_activity_page=upstream,
+            record_sync=record_sync,
+        ),
+    )
+    result = await api.strava_sync(api.StravaSyncRequest(), user)
+    cursor = api.StravaSyncCursor.model_validate(result["next_cursor"])
+    assert (cursor.page, cursor.offset) == (2, 0)
+    assert result["skipped_invalid"] == 20
+    upstream.assert_awaited_once()
+    record_sync.assert_not_awaited()

@@ -11,7 +11,43 @@ import {
   startStravaAuthorization,
   syncIntervals,
   syncStrava,
+  uploadFile,
 } from "../../lib/coach-api";
+
+const sentryLogger = vi.hoisted(() => ({
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+}));
+
+vi.mock("@sentry/nextjs", () => ({ logger: sentryLogger }));
+
+it("settles an upload timeout during authentication without starting the upload", async () => {
+  const controller = new AbortController();
+  const fetchImpl = vi.fn<typeof fetch>().mockImplementation(
+    (_url, init) =>
+      new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        expect(signal).toBe(controller.signal);
+        signal?.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      }),
+  );
+  const pending = uploadFile(
+    "key",
+    new File(["image"], "photo.png"),
+    fetchImpl,
+    controller.signal,
+  );
+  const rejected = expect(pending).rejects.toMatchObject({
+    name: "TimeoutError",
+  });
+  controller.abort(new DOMException("Upload timed out", "TimeoutError"));
+  await rejected;
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  expect(fetchImpl.mock.calls[0]?.[0]).toBe("/api/oauth/browser-token");
+});
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -262,6 +298,7 @@ describe("Strava helpers", () => {
 
   it("syncs recent Strava activities", async () => {
     const result = {
+      next_cursor: null,
       activities: [{ id: "strava-1" }],
       skipped_duplicates: 2,
       skipped_invalid: 1,
@@ -336,7 +373,14 @@ describe("loadChatThread", () => {
 describe("loadChatThread transient retry", () => {
   afterEach(() => {
     vi.useRealTimers();
+    sentryLogger.warn.mockClear();
   });
+
+  function networkFailureWarnings(): unknown[][] {
+    return sentryLogger.warn.mock.calls.filter(
+      ([message]) => message === "api request network failure",
+    );
+  }
 
   it('retries after a WebKit "Load failed" TypeError and resolves', async () => {
     vi.useFakeTimers();
@@ -354,6 +398,8 @@ describe("loadChatThread transient retry", () => {
 
     await expect(promise).resolves.toEqual(VALID_THREAD);
     expect(fetchMock).toHaveBeenCalledTimes(4);
+    // A recovered drop is invisible to the user, so it is not a warning.
+    expect(networkFailureWarnings()).toEqual([]);
   });
 
   it("retries on a generic TypeError fetch drop", async () => {
@@ -392,6 +438,14 @@ describe("loadChatThread transient retry", () => {
     await assertion;
     // 3 attempts (initial + 2 retries) × 2 fetches each = 6 calls.
     expect(fetchMock).toHaveBeenCalledTimes(6);
+    // The request never reached the server, so this warning is the only
+    // monitoring signal that the user was shown Coach Unavailable (#196).
+    expect(networkFailureWarnings()).toEqual([
+      [
+        "api request network failure",
+        { attempts: 3, error_message: "Load failed" },
+      ],
+    ]);
   });
 
   it("does not retry when the signal is already aborted", async () => {
@@ -407,6 +461,8 @@ describe("loadChatThread transient retry", () => {
     ).rejects.toThrow();
     // Initial token + thread only — no retry once aborted.
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    // An abort is the caller giving up, not a network failure.
+    expect(networkFailureWarnings()).toEqual([]);
   });
 
   it("stops retrying when the signal aborts mid-backoff", async () => {
@@ -431,6 +487,7 @@ describe("loadChatThread transient retry", () => {
     await assertion;
     // Only the initial token + thread fired; no retry token/thread.
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(networkFailureWarnings()).toEqual([]);
   });
 
   it("does not retry a non-transient HTTP error", async () => {
@@ -441,5 +498,7 @@ describe("loadChatThread transient retry", () => {
 
     await expect(loadChatThread(fetchMock)).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    // HTTP errors are reported by readJson as "api request failed" instead.
+    expect(networkFailureWarnings()).toEqual([]);
   });
 });

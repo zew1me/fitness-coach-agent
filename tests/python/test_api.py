@@ -1,10 +1,13 @@
 import base64
 import logging
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from typing import Any, Literal, TypedDict, cast
+from unittest.mock import AsyncMock
 
+import botocore.exceptions
+import httpx
 import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient, HTTPError
@@ -30,6 +33,16 @@ from backend.models.training import Activity, DailyLoadSnapshot, Goal, PlanWorko
 from backend.repos.oauth_repo import OAuthRepositoryNotConfiguredError
 from backend.repos.supabase_repo import RecordNotFoundError, RepositoryNotConfiguredError
 from backend.services.auth import AuthService
+
+
+def browser_session_cookie_header(cookie_value: str) -> dict[str, str]:
+    """Send the browser-session cookie on one request only.
+
+    httpx deprecates per-request ``cookies=`` (issue #260). An explicit ``Cookie`` header keeps
+    the same one-request scope without touching the client's cookie jar, which the stdlib jar
+    leaves alone whenever a request already carries its own ``Cookie`` header.
+    """
+    return {"Cookie": f"coach_browser_session={cookie_value}"}
 
 
 class GrantRecord(TypedDict):
@@ -70,6 +83,9 @@ class RefreshTokenRecord(TypedDict):
 
 
 class EngineRepository:
+    async def get_coach_data_changes(self, user_id: str) -> dict[str, object]:
+        return {"event_ids": [], "summaries": [], "has_more": False}
+
     async def get_athlete_profile(self, user_id: str) -> AthleteProfile:
         return AthleteProfile(
             user_id=user_id,
@@ -153,7 +169,9 @@ class EngineRepository:
     ):
         return []
 
-    async def create_activity(self, activity: Activity) -> Activity:
+    async def create_activity(
+        self, activity: Activity, *, content_hash: str | None = None
+    ) -> Activity:
         return activity.model_copy(update={"id": "activity-1"})
 
     async def list_plan_workouts_between(self, user_id: str, *, start, end) -> list[PlanWorkout]:
@@ -195,6 +213,16 @@ class EngineRepository:
 
     async def update_activity(self, activity: Activity) -> Activity:
         return activity
+
+    async def unlink_plan_workout_from_activity(
+        self,
+        *,
+        user_id: str,
+        workout_id: str,
+        activity_id: str,
+    ) -> Activity:
+        activity = await self.get_activity(user_id, activity_id)
+        return activity.model_copy(update={"planned_workout_id": None})
 
     async def match_plan_workout_to_activity(
         self,
@@ -277,7 +305,7 @@ class InMemoryOAuthRepository:
         self.codes: dict[str, AuthorizationCodeRecord] = {}
         self.refresh_tokens: dict[str, RefreshTokenRecord] = {}
 
-    def get_active_grant(self, *, user_id: str, client_id: str, redirect_uri: str):
+    async def get_active_grant(self, *, user_id: str, client_id: str, redirect_uri: str):
         for grant in self.grants.values():
             if (
                 grant["user_id"] == user_id
@@ -288,14 +316,16 @@ class InMemoryOAuthRepository:
                 return type("Grant", (), grant)()
         return None
 
-    def get_grant_by_id(self, grant_id: str):
+    async def get_grant_by_id(self, grant_id: str):
         grant = self.grants.get(grant_id)
         if grant is None:
             return None
         return type("Grant", (), grant)()
 
-    def upsert_grant(self, *, user_id: str, client_id: str, redirect_uri: str, scopes: list[str]):
-        existing = self.get_active_grant(
+    async def upsert_grant(
+        self, *, user_id: str, client_id: str, redirect_uri: str, scopes: list[str]
+    ):
+        existing = await self.get_active_grant(
             user_id=user_id, client_id=client_id, redirect_uri=redirect_uri
         )
         now = datetime.now().astimezone()
@@ -318,7 +348,7 @@ class InMemoryOAuthRepository:
         current["updated_at"] = now
         return type("Grant", (), current)()
 
-    def create_authorization_code(
+    async def create_authorization_code(
         self,
         *,
         grant_id: str,
@@ -345,13 +375,13 @@ class InMemoryOAuthRepository:
         }
         return code
 
-    def get_authorization_code(self, raw_code: str):
+    async def get_authorization_code(self, raw_code: str):
         code = self.codes.get(raw_code)
         if code is None:
             return None
         return type("AuthorizationCode", (), code)()
 
-    def consume_authorization_code(self, raw_code: str):
+    async def consume_authorization_code(self, raw_code: str):
         code = self.codes.get(raw_code)
         if code is None:
             raise ValueError("Invalid authorization code.")
@@ -360,7 +390,7 @@ class InMemoryOAuthRepository:
         code["consumed_at"] = datetime.now().astimezone()
         return type("AuthorizationCode", (), code)()
 
-    def create_refresh_token(
+    async def create_refresh_token(
         self,
         *,
         grant_id: str,
@@ -383,18 +413,18 @@ class InMemoryOAuthRepository:
         }
         return token
 
-    def get_refresh_token(self, raw_token: str):
+    async def get_refresh_token(self, raw_token: str):
         token = self.refresh_tokens.get(raw_token)
         if token is None:
             return None
         return type("RefreshToken", (), token)()
 
-    def rotate_refresh_token(self, raw_token: str):
+    async def rotate_refresh_token(self, raw_token: str):
         current = self.refresh_tokens.get(raw_token)
         if current is None:
             raise ValueError("Invalid refresh token.")
         current["revoked_at"] = datetime.now().astimezone()
-        replacement = self.create_refresh_token(
+        replacement = await self.create_refresh_token(
             grant_id=current["grant_id"],
             user_id=current["user_id"],
             client_id=current["client_id"],
@@ -403,14 +433,14 @@ class InMemoryOAuthRepository:
         )
         return type("RefreshToken", (), current)(), replacement
 
-    def revoke_refresh_token(self, raw_token: str) -> bool:
+    async def revoke_refresh_token(self, raw_token: str) -> bool:
         current = self.refresh_tokens.get(raw_token)
         if current is None or current["revoked_at"] is not None:
             return False
         current["revoked_at"] = datetime.now().astimezone()
         return True
 
-    def revoke_grant(self, grant_id: str) -> bool:
+    async def revoke_grant(self, grant_id: str) -> bool:
         grant = self.grants.get(grant_id)
         if grant is None:
             return False
@@ -487,7 +517,7 @@ class ModelStateChatService:
 
 
 class FakeAuthService(AuthService):
-    def create_browser_session(self, supabase_access_token: str) -> BrowserSessionContext:
+    async def create_browser_session(self, supabase_access_token: str) -> BrowserSessionContext:
         if supabase_access_token != "supabase-access-token":
             raise OAuthRepositoryNotConfiguredError("Unable to verify browser session.")
         return BrowserSessionContext(user_id="athlete-1", email="athlete@example.com")
@@ -585,6 +615,14 @@ _SAMPLE_TCX = b"""<?xml version="1.0" encoding="UTF-8"?>
 </TrainingCenterDatabase>"""
 
 
+# Leading bytes of each supported image format; zip image members are classified by
+# these signatures, not by their filename suffix (#351).
+_PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+_JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"\x00" * 16
+_GIF_BYTES = b"GIF89a" + b"\x00" * 16
+_WEBP_BYTES = b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"\x00" * 16
+
+
 def _make_zip(members: dict[str, bytes]) -> bytes:
     import io
     import zipfile
@@ -628,17 +666,14 @@ async def _post_process_zip(zip_bytes: bytes, monkeypatch) -> dict[str, Any]:
 async def test_chat_attachments_presign_accepts_zip(content_type: str, monkeypatch) -> None:
     from backend.models.storage import PresignUploadResponse
 
-    def mock_create_presigned_upload(*, user_id: str, request) -> PresignUploadResponse:
+    def mock_create_upload_intent(*, user_id: str, request) -> PresignUploadResponse:
         return PresignUploadResponse(
-            upload_url="https://r2.example.com/upload",
             object_key="users/athlete-1/chat-attachment/2024/01/01/export.zip",
             public_url="https://cdn.example.com/export.zip",
             headers={"Content-Type": content_type},
         )
 
-    monkeypatch.setattr(
-        "api.index.r2_service.create_presigned_upload", mock_create_presigned_upload
-    )
+    monkeypatch.setattr("api.index.r2_service.create_upload_intent", mock_create_upload_intent)
     restore_override = _override_require_user_context(_ZIP_TEST_USER)
     try:
         transport = ASGITransport(app=api_index.app)
@@ -657,6 +692,71 @@ async def test_chat_attachments_presign_accepts_zip(content_type: str, monkeypat
 
     assert response.status_code == 200
     assert response.json()["object_key"].endswith("export.zip")
+
+
+@pytest.mark.asyncio
+async def test_chat_attachments_presign_returns_proxy_intent_without_storage_url(
+    monkeypatch,
+) -> None:
+    # Issue #98: the response carries only the reserved object key; the browser then
+    # posts the bytes to /api/chat/attachments/upload. No R2-signed URL is exposed.
+    from aiobotocore.client import AioBaseClient
+
+    from backend.services.r2 import R2Service
+
+    class ForbiddenClient:
+        def __getattr__(self, name: str):
+            raise AssertionError(f"presign must not call the R2 client ({name})")
+
+    monkeypatch.setattr(
+        "api.index.r2_service", R2Service(client=cast(AioBaseClient, ForbiddenClient()))
+    )
+    monkeypatch.setattr("backend.services.r2.settings.r2_access_key_id", "access-key")
+    monkeypatch.setattr("backend.services.r2.settings.r2_secret_access_key", "secret-key")
+    monkeypatch.setattr("backend.services.r2.settings.r2_bucket", "bucket")
+    restore_override = _override_require_user_context(_ZIP_TEST_USER)
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/chat/attachments/presign",
+                json={
+                    "filename": "morning-run.gpx",
+                    "content_type": "application/gpx+xml",
+                    "content_length": 2048,
+                    "purpose": "chat-attachment",
+                },
+            )
+    finally:
+        restore_override()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["upload_url"] == ""
+    assert body["method"] == "POST"
+    assert body["object_key"].startswith(f"users/{_ZIP_TEST_USER.user_id}/chat-attachment/")
+
+
+@pytest.mark.asyncio
+async def test_generic_presign_upload_endpoint_is_removed() -> None:
+    # Issue #98: the browser-direct presigned upload endpoint had no caller and is gone.
+    restore_override = _override_require_user_context(_ZIP_TEST_USER)
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/files/presign-upload",
+                json={
+                    "filename": "run.gpx",
+                    "content_type": "application/gpx+xml",
+                    "content_length": 10,
+                    "purpose": "chat-attachment",
+                },
+            )
+    finally:
+        restore_override()
+
+    assert response.status_code in {404, 405}
 
 
 @pytest.mark.asyncio
@@ -700,14 +800,18 @@ async def test_process_uploaded_zip_processes_multiple_activities(monkeypatch) -
 @pytest.mark.asyncio
 async def test_process_uploaded_zip_persists_each_activity(monkeypatch) -> None:
     created: list[Activity] = []
+    hashes: list[str | None] = []
 
     class RecordingRepo(EngineRepository):
-        async def create_activity(self, activity: Activity) -> Activity:
+        async def create_activity(
+            self, activity: Activity, *, content_hash: str | None = None
+        ) -> Activity:
             created.append(activity)
+            hashes.append(content_hash)
             return activity.model_copy(update={"id": f"activity-{len(created)}"})
 
     async def mock_download_file_bytes(*, user_id: str, object_key: str) -> bytes:
-        return _make_zip({"run1.gpx": _SAMPLE_GPX, "run2.gpx": _SAMPLE_GPX})
+        return _make_zip({"run1.gpx": _SAMPLE_GPX, "run2.tcx": _SAMPLE_TCX})
 
     monkeypatch.setattr("api.index.r2_service.download_file_bytes", mock_download_file_bytes)
     monkeypatch.setattr(api_index, "repo", RecordingRepo())
@@ -730,8 +834,66 @@ async def test_process_uploaded_zip_persists_each_activity(monkeypatch) -> None:
     assert response.status_code == 200
     body = response.json()
     assert len(created) == 2
+    assert hashes == [sha256(data).hexdigest() for data in (_SAMPLE_GPX, _SAMPLE_TCX)]
     assert {e["activity"]["id"] for e in body["processed"]} == {"activity-1", "activity-2"}
     assert all(e["status"] == "saved" for e in body["processed"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("zip_member", [False, True])
+async def test_activity_file_replay_reports_existing_id(monkeypatch, zip_member: bool) -> None:
+    filename, data, content_type = "renamed.gpx", _SAMPLE_GPX, "application/gpx+xml"
+    if zip_member:
+        filename, data, content_type = (
+            "export.zip",
+            _make_zip({filename: data}),
+            "application/zip",
+        )
+    object_key = f"users/athlete-1/chat-attachment/2024/01/01/{filename}"
+
+    async def download_file(*, user_id: str, object_key: str) -> bytes:
+        return data
+
+    async def reject_replay(activity: Activity, *, content_hash: str | None = None) -> Activity:
+        assert activity.user_id == _ZIP_TEST_USER.user_id
+        assert content_hash == sha256(_SAMPLE_GPX).hexdigest()
+        raise api_index.DuplicateActivityUploadError("existing-activity")
+
+    monkeypatch.setattr("api.index.r2_service.download_file_bytes", download_file)
+    repo = EngineRepository()
+    monkeypatch.setattr(repo, "create_activity", reject_replay)
+    monkeypatch.setattr(api_index, "repo", repo)
+    match = AsyncMock()
+    monkeypatch.setattr(api_index, "_try_match_activity_to_plan", match)
+    restore_override = _override_require_user_context(_ZIP_TEST_USER)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=api_index.app), base_url="http://testserver"
+        ) as client:
+            response = await client.post(
+                "/api/engine/"
+                + ("process-uploaded-zip" if zip_member else "process-uploaded-file"),
+                json={"content_type": content_type, "filename": filename, "object_key": object_key},
+            )
+    finally:
+        restore_override()
+
+    match.assert_not_called()
+    detail = {
+        "code": "duplicate_activity",
+        "activity_id": "existing-activity",
+        "message": "This activity file was already imported.",
+    }
+    if zip_member:
+        assert response.status_code == 200
+        assert response.json() == {
+            "processed": [{"kind": "duplicate_activity", "status": "duplicate", **detail}],
+            "skipped_count": 0,
+            "status": "ok",
+        }
+    else:
+        assert response.status_code == 409
+        assert response.json() == {"detail": detail}
 
 
 @pytest.mark.asyncio
@@ -742,7 +904,9 @@ async def test_process_uploaded_zip_isolates_persist_failure_per_member(monkeypa
         def __init__(self) -> None:
             self.calls = 0
 
-        async def create_activity(self, activity: Activity) -> Activity:
+        async def create_activity(
+            self, activity: Activity, *, content_hash: str | None = None
+        ) -> Activity:
             self.calls += 1
             if self.calls == 1:
                 raise RuntimeError("write conflict")
@@ -786,7 +950,9 @@ async def test_process_uploaded_zip_isolates_postgrest_persist_failure(monkeypat
         def __init__(self) -> None:
             self.calls = 0
 
-        async def create_activity(self, activity: Activity) -> Activity:
+        async def create_activity(
+            self, activity: Activity, *, content_hash: str | None = None
+        ) -> Activity:
             self.calls += 1
             if self.calls == 1:
                 raise PostgRESTAPIError(
@@ -829,6 +995,66 @@ async def test_process_uploaded_zip_isolates_postgrest_persist_failure(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_analyze_screenshot_endpoint_returns_the_service_result(monkeypatch) -> None:
+    """The route itself had no coverage — only the zip path exercised the service."""
+    from backend.models.screenshot import ExtractionResult
+
+    seen: dict[str, str] = {}
+
+    async def mock_analyze_screenshot(image_url: str) -> ExtractionResult:
+        seen["image_url"] = image_url
+        return ExtractionResult(
+            screenshot_type="training_load_chart",
+            data={"series": [{"date": "2026-04-20", "metric": "ctl", "value": 42}]},
+            raw_response='{"series": []}',
+        )
+
+    monkeypatch.setattr("backend.services.screenshot.analyze_screenshot", mock_analyze_screenshot)
+    restore_override = _override_require_user_context(_ZIP_TEST_USER)
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/engine/analyze-screenshot",
+                json={"image_url": "https://cdn.example.com/chart.png"},
+            )
+    finally:
+        restore_override()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert seen["image_url"] == "https://cdn.example.com/chart.png"
+    assert body["screenshot_type"] == "training_load_chart"
+    assert body["data"]["series"][0]["metric"] == "ctl"
+    assert body["raw_response"] == '{"series": []}'
+
+
+@pytest.mark.asyncio
+async def test_analyze_screenshot_endpoint_requires_an_image_url() -> None:
+    restore_override = _override_require_user_context(_ZIP_TEST_USER)
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post("/api/engine/analyze-screenshot", json={})
+    finally:
+        restore_override()
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_analyze_screenshot_endpoint_rejects_an_anonymous_caller() -> None:
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/api/engine/analyze-screenshot",
+            json={"image_url": "https://cdn.example.com/chart.png"},
+        )
+
+    assert response.status_code in {401, 403}
+
+
+@pytest.mark.asyncio
 async def test_process_uploaded_zip_processes_activity_and_image(monkeypatch) -> None:
     from backend.models.screenshot import ExtractionResult
     from backend.models.storage import PresignUploadResponse
@@ -852,9 +1078,7 @@ async def test_process_uploaded_zip_processes_activity_and_image(monkeypatch) ->
     monkeypatch.setattr("api.index.r2_service.upload_file", mock_upload_file)
     monkeypatch.setattr("backend.services.screenshot.analyze_screenshot", mock_analyze_screenshot)
 
-    zip_bytes = _make_zip(
-        {"run.gpx": _SAMPLE_GPX, "shot.png": b"fake png bytes", "readme.md": b"discard"}
-    )
+    zip_bytes = _make_zip({"run.gpx": _SAMPLE_GPX, "shot.png": _PNG_BYTES, "readme.md": b"discard"})
 
     body = await _post_process_zip(zip_bytes, monkeypatch)
 
@@ -918,7 +1142,9 @@ async def test_process_uploaded_zip_resolves_mangled_object_key(monkeypatch) -> 
     created: list[Activity] = []
 
     class RecordingRepo(EngineRepository):
-        async def create_activity(self, activity: Activity) -> Activity:
+        async def create_activity(
+            self, activity: Activity, *, content_hash: str | None = None
+        ) -> Activity:
             created.append(activity)
             return activity.model_copy(update={"id": "activity-1"})
 
@@ -1020,6 +1246,209 @@ async def test_process_uploaded_zip_cap_counts_failed_member_attempts(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_process_uploaded_zip_enforces_archive_wide_decompression_budget(
+    monkeypatch,
+) -> None:
+    # Each member is under the per-member cap and the member-count cap, but their
+    # combined inflated size is not: the archive-wide budget must stop reading once
+    # it would be exceeded, before the over-budget member is ever inflated (#351).
+    chunk = 4096
+    monkeypatch.setattr("api.index._ZIP_READ_CHUNK_BYTES", chunk)
+    # Each attempt is charged its declared size plus one chunk of possible overshoot.
+    member_charge = len(_SAMPLE_GPX) + chunk
+    monkeypatch.setattr("api.index._ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES", 2 * member_charge)
+
+    attempts = 0
+
+    async def counting_entry(**_kwargs) -> None:
+        nonlocal attempts
+        attempts += 1
+
+    monkeypatch.setattr(api_index, "_zip_activity_entry", counting_entry)
+
+    zip_bytes = _make_zip({f"run{i}.gpx": _SAMPLE_GPX for i in range(5)})
+
+    body = await _post_process_zip(zip_bytes, monkeypatch)
+
+    # Two members fit the budget exactly; the other three are declined unread. Failed
+    # parses still charge the budget, so corrupt members cannot bypass it either.
+    assert attempts == 2
+    assert body["status"] == "no_processable_files"
+    assert body["skipped_count"] == 5
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_zip_budget_admits_smaller_later_member(monkeypatch) -> None:
+    # The budget declines a member, not the whole archive: once a large member does
+    # not fit, a smaller later one that still fits is processed.
+    big = _SAMPLE_GPX + b"<!--" + b"x" * len(_SAMPLE_GPX) + b"-->"
+    chunk = 4096
+    monkeypatch.setattr("api.index._ZIP_READ_CHUNK_BYTES", chunk)
+    monkeypatch.setattr(
+        "api.index._ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES",
+        (len(_SAMPLE_GPX) + chunk) + (len(big) + chunk) - 1,
+    )
+    zip_bytes = _make_zip({"a.gpx": _SAMPLE_GPX, "b.gpx": big, "c.gpx": _SAMPLE_GPX})
+
+    body = await _post_process_zip(zip_bytes, monkeypatch)
+
+    assert body["status"] == "ok"
+    # a.gpx fits; b.gpx would exceed the budget; c.gpx (smaller) still fits.
+    assert len(body["processed"]) == 2
+    assert body["skipped_count"] == 1
+
+
+def _zip_with_understated_size(payload: bytes, declared: int, count: int = 1) -> bytes:
+    """Deflate ``count`` copies of ``payload`` into a zip whose headers claim ``declared``."""
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for i in range(count):
+            archive.writestr(f"bomb{i}.gpx", payload)
+    raw = bytearray(buffer.getvalue())
+    size = declared.to_bytes(4, "little")
+    # Rewrite the uncompressed-size field of every local header (offset 22) and
+    # central directory record (offset 24).
+    for signature, offset in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+        at = raw.find(signature)
+        while at != -1:
+            raw[at + offset : at + offset + 4] = size
+            at = raw.find(signature, at + 4)
+    return bytes(raw)
+
+
+def _count_decompressor_output(monkeypatch) -> list[int]:
+    """Count bytes zipfile's decompressors emit, before any truncation to file_size.
+
+    Returns a one-element list holding the running total; callers may reset it.
+    """
+    import zipfile
+
+    total = [0]
+    # `_get_decompressor` is CPython's private codec factory, absent from typeshed's
+    # stub; looked up via the module dict so it is wrapped as the runtime defines it.
+    real_get_decompressor = vars(zipfile)["_get_decompressor"]
+
+    class Counting:
+        def __init__(self, inner) -> None:
+            self._inner = inner
+
+        def __getattr__(self, name: str):
+            return getattr(self._inner, name)
+
+        def decompress(self, data: bytes, *args) -> bytes:
+            out = self._inner.decompress(data, *args)
+            total[0] += len(out)
+            return out
+
+        def flush(self, *args) -> bytes:
+            out = self._inner.flush(*args)
+            total[0] += len(out)
+            return out
+
+    monkeypatch.setattr(
+        "zipfile._get_decompressor",
+        lambda compress_type: Counting(real_get_decompressor(compress_type)),
+    )
+    return total
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_zip_budget_bounds_lying_size_header(monkeypatch) -> None:
+    # A zip bomb can understate a member's uncompressed size in its header. An
+    # unbounded archive.read() inflates the whole stream before truncating to that
+    # size, so the bounded reader must cap what the *decompressor* emits, not merely
+    # what it returns; otherwise the budget would charge 64 bytes for megabytes.
+    import io
+    import zipfile
+
+    payload = b"0" * (8 * 1024 * 1024)
+    declared = 64
+    chunk = 64 * 1024
+    raw = _zip_with_understated_size(payload, declared)
+    monkeypatch.setattr("api.index._ZIP_READ_CHUNK_BYTES", chunk)
+    inflated = _count_decompressor_output(monkeypatch)
+
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        member = archive.infolist()[0]
+        assert member.file_size == declared
+
+        # The hazard: an unbounded read inflates the full payload before the CRC fails.
+        with pytest.raises(zipfile.BadZipFile):
+            archive.read(member)
+        assert inflated[0] >= len(payload)
+
+        # The bounded reader stops after one capped decompress call.
+        inflated[0] = 0
+        with pytest.raises(zipfile.BadZipFile):
+            api_index._read_zip_member_bounded(archive, member)
+        assert inflated[0] <= chunk
+
+    # End to end, the lying member is skipped best-effort without aborting the archive.
+    inflated[0] = 0
+    body = await _post_process_zip(raw, monkeypatch)
+    assert body["status"] == "no_processable_files"
+    assert body["skipped_count"] == 1
+    assert inflated[0] <= chunk
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_zip_budget_bounds_aggregate_forged_inflation(
+    monkeypatch,
+) -> None:
+    # Each bounded read of a forged member can overshoot its declared size by up to
+    # one chunk before truncation. The budget charges that overshoot, so the total the
+    # decompressor emits across many forged members stays within the archive budget.
+    declared = 64
+    chunk = 64 * 1024
+    budget = 3 * (declared + chunk)
+    monkeypatch.setattr("api.index._ZIP_READ_CHUNK_BYTES", chunk)
+    monkeypatch.setattr("api.index._ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES", budget)
+    inflated = _count_decompressor_output(monkeypatch)
+
+    forged = _zip_with_understated_size(b"0" * (2 * 1024 * 1024), declared, count=10)
+    body = await _post_process_zip(forged, monkeypatch)
+
+    assert body["status"] == "no_processable_files"
+    assert body["skipped_count"] == 10
+    # Three forged members fit the budget. Charging only the 64 declared bytes would
+    # admit all ten, inflating ~10 chunks against a 3-chunk budget.
+    assert 0 < inflated[0] <= budget
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_zip_declines_unboundable_codec_unread(monkeypatch) -> None:
+    # bzip2/LZMA chunked reads do not bound decompressor output before Python 3.13,
+    # so such members are declined before any read and cost no work budget.
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("run.gpx", _SAMPLE_GPX, compress_type=zipfile.ZIP_BZIP2)
+        archive.writestr("ride.gpx", _SAMPLE_GPX, compress_type=zipfile.ZIP_DEFLATED)
+
+    read_types: list[int] = []
+
+    def recording_reader(archive: zipfile.ZipFile, member: zipfile.ZipInfo) -> bytes:
+        read_types.append(member.compress_type)
+        return archive.read(member)
+
+    monkeypatch.setattr(api_index, "_read_zip_member_bounded", recording_reader)
+
+    body = await _post_process_zip(buffer.getvalue(), monkeypatch)
+
+    # Asserted here, not in the reader: an assertion raised inside the reader would be
+    # swallowed by _process_zip_member's best-effort read handler and still pass.
+    assert read_types == [zipfile.ZIP_DEFLATED]
+    assert body["status"] == "ok"
+    assert len(body["processed"]) == 1
+    assert body["skipped_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_process_uploaded_zip_skips_directory_entries_without_counting(
     monkeypatch,
 ) -> None:
@@ -1042,16 +1471,16 @@ async def test_process_zip_member_counts_read_failure_as_skipped(monkeypatch) ->
     with zipfile.ZipFile(io.BytesIO(_make_zip({"run.gpx": _SAMPLE_GPX}))) as archive:
         member = archive.infolist()[0]
 
-        def fail_to_read_member(_member: zipfile.ZipInfo) -> bytes:
+        def fail_to_read_member(_archive: zipfile.ZipFile, _member: zipfile.ZipInfo) -> bytes:
             raise zipfile.BadZipFile("corrupt member")
 
-        monkeypatch.setattr(archive, "read", fail_to_read_member)
+        monkeypatch.setattr(api_index, "_read_zip_member_bounded", fail_to_read_member)
         result = await api_index._process_zip_member(
             archive=archive,
             member=member,
             user_id=_ZIP_TEST_USER.user_id,
             zip_object_key="users/athlete-1/chat-attachment/2024/01/01/export.zip",
-            attempted_count=0,
+            used=api_index._ZipWorkUsed(),
         )
 
     assert result.entry is None
@@ -1079,7 +1508,7 @@ async def test_process_uploaded_zip_skips_image_when_reupload_has_no_public_url(
 
     monkeypatch.setattr("api.index.r2_service.upload_file", mock_upload_file)
 
-    body = await _post_process_zip(_make_zip({"shot.png": b"fake png"}), monkeypatch)
+    body = await _post_process_zip(_make_zip({"shot.png": _PNG_BYTES}), monkeypatch)
 
     assert body["status"] == "no_processable_files"
     assert body["skipped_count"] == 1
@@ -1093,7 +1522,7 @@ async def test_process_uploaded_zip_skips_image_when_reupload_raises(monkeypatch
     monkeypatch.setattr("api.index.r2_service.upload_file", mock_upload_file)
 
     # A failed image upload must not abort a valid sibling activity.
-    zip_bytes = _make_zip({"run.gpx": _SAMPLE_GPX, "shot.png": b"fake png"})
+    zip_bytes = _make_zip({"run.gpx": _SAMPLE_GPX, "shot.png": _PNG_BYTES})
     body = await _post_process_zip(zip_bytes, monkeypatch)
 
     assert body["status"] == "ok"
@@ -1122,13 +1551,101 @@ async def test_process_uploaded_zip_skips_image_when_analysis_raises(monkeypatch
     monkeypatch.setattr("backend.services.screenshot.analyze_screenshot", mock_analyze_screenshot)
 
     # A flaky vision call on one image must not abort a valid sibling activity.
-    zip_bytes = _make_zip({"run.gpx": _SAMPLE_GPX, "shot.png": b"fake png"})
+    zip_bytes = _make_zip({"run.gpx": _SAMPLE_GPX, "shot.png": _PNG_BYTES})
     body = await _post_process_zip(zip_bytes, monkeypatch)
 
     assert body["status"] == "ok"
     assert len(body["processed"]) == 1
     assert body["processed"][0]["kind"] == "activity"
     assert body["skipped_count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (_PNG_BYTES, "image/png"),
+        (_JPEG_BYTES, "image/jpeg"),
+        (b"GIF87a" + b"\x00" * 8, "image/gif"),
+        (_GIF_BYTES, "image/gif"),
+        (_WEBP_BYTES, "image/webp"),
+        # RIFF alone is also WAV/AVI; only the WEBP form type is an image.
+        (b"RIFF\x10\x00\x00\x00WAVEfmt " + b"\x00" * 8, None),
+        (b"<html><script>alert(1)</script></html>", None),
+        (b'<svg xmlns="http://www.w3.org/2000/svg"></svg>', None),
+        (b"PK\x03\x04 nested archive", None),
+        (b"", None),
+    ],
+)
+def test_sniff_image_content_type_reads_signature_not_name(
+    data: bytes, expected: str | None
+) -> None:
+    assert api_index._sniff_image_content_type(data) == expected
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_zip_skips_image_member_whose_bytes_are_not_an_image(
+    monkeypatch,
+) -> None:
+    calls: list[str] = []
+
+    async def forbidden_upload_file(**kwargs):
+        calls.append("upload_file")
+        raise AssertionError("a non-image member must not be re-uploaded to R2")
+
+    async def forbidden_analyze_screenshot(image_url: str):
+        calls.append("analyze_screenshot")
+        raise AssertionError("a non-image member must not reach the vision model")
+
+    monkeypatch.setattr("api.index.r2_service.upload_file", forbidden_upload_file)
+    monkeypatch.setattr(
+        "backend.services.screenshot.analyze_screenshot", forbidden_analyze_screenshot
+    )
+
+    # An HTML page renamed to .png: the suffix alone used to route it to R2 (served
+    # publicly as image/png) and to a paid vision call.
+    zip_bytes = _make_zip(
+        {"run.gpx": _SAMPLE_GPX, "shot.png": b"<html><script>alert(1)</script></html>"}
+    )
+    body = await _post_process_zip(zip_bytes, monkeypatch)
+
+    assert calls == []
+    assert body["status"] == "ok"
+    assert [entry["kind"] for entry in body["processed"]] == ["activity"]
+    assert body["skipped_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_zip_stores_image_with_its_sniffed_content_type(
+    monkeypatch,
+) -> None:
+    from backend.models.screenshot import ExtractionResult
+    from backend.models.storage import PresignUploadResponse
+
+    uploaded_types: list[str] = []
+
+    async def mock_upload_file(**kwargs) -> PresignUploadResponse:
+        uploaded_types.append(kwargs["content_type"])
+        return PresignUploadResponse(
+            upload_url="",
+            object_key="users/athlete-1/chat-attachment/2024/01/01/photo.png",
+            public_url="https://cdn.example.com/photo.png",
+            headers={"Content-Type": kwargs["content_type"]},
+            method="POST",
+        )
+
+    async def mock_analyze_screenshot(image_url: str) -> ExtractionResult:
+        return ExtractionResult(screenshot_type="unknown", data={}, raw_response="{}")
+
+    monkeypatch.setattr("api.index.r2_service.upload_file", mock_upload_file)
+    monkeypatch.setattr("backend.services.screenshot.analyze_screenshot", mock_analyze_screenshot)
+
+    # A JPEG saved with a .png name is still a real image: keep it, but label it
+    # by what its bytes are.
+    body = await _post_process_zip(_make_zip({"photo.png": _JPEG_BYTES}), monkeypatch)
+
+    assert body["status"] == "ok"
+    assert [entry["kind"] for entry in body["processed"]] == ["image_analysis"]
+    assert uploaded_types == ["image/jpeg"]
 
 
 def test_check_upload_content_type_rejects_message_mentions_zip_archives() -> None:
@@ -1241,7 +1758,7 @@ async def test_chat_attachments_upload_validates_object_key_scope(
         # Then get a valid token
         token_response = await client.post(
             "/api/oauth/browser-token",
-            cookies={"coach_browser_session": cookie_value},
+            headers=browser_session_cookie_header(cookie_value),
         )
         token_body = token_response.json()
 
@@ -1263,8 +1780,10 @@ async def test_chat_attachments_upload_success(auth_service_fixture, monkeypatch
 
     object_key = "users/athlete-1/chat-attachment/2024/01/01/file.png"
     public_url = "https://cdn.example.com/file.png"
+    upload_calls: list[dict[str, object]] = []
 
     async def mock_upload_file(**kwargs):
+        upload_calls.append(kwargs)
         return PresignUploadResponse(
             upload_url="",
             object_key=object_key,
@@ -1288,7 +1807,7 @@ async def test_chat_attachments_upload_success(auth_service_fixture, monkeypatch
 
         token_response = await client.post(
             "/api/oauth/browser-token",
-            cookies={"coach_browser_session": cookie_value},
+            headers=browser_session_cookie_header(cookie_value),
         )
         token_body = token_response.json()
 
@@ -1303,6 +1822,118 @@ async def test_chat_attachments_upload_success(auth_service_fixture, monkeypatch
     body = response.json()
     assert body["object_key"] == object_key
     assert body["public_url"] == public_url
+    # The proxy hands R2 the uploaded bytes, not the request's sync file handle (#554).
+    assert upload_calls == [
+        {
+            "user_id": "athlete-1",
+            "object_key": object_key,
+            "body": b"fake image data",
+            "content_type": "image/png",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("filename", "content_type", "expected"),
+    [
+        ("activity", "application/gpx+xml", "gpx"),
+        ("activity", "application/vnd.garmin.fit", "fit"),
+        ("activity", "application/vnd.garmin.tcx+xml", "tcx"),
+        ("activity.GPX", "application/octet-stream", "gpx"),
+    ],
+)
+def test_resolve_activity_file_format(filename: str, content_type: str, expected: str) -> None:
+    assert api_index._resolve_activity_file_format(filename, content_type) == expected
+
+
+def test_resolve_activity_file_format_rejects_unknown_type() -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        api_index._resolve_activity_file_format("activity", "application/octet-stream")
+
+    assert exc_info.value.status_code == 415
+    assert exc_info.value.detail == "Unsupported activity file type."
+
+
+def test_build_uploaded_activity_preserves_source_date_and_classification_details(
+    monkeypatch,
+) -> None:
+    from backend.engine.gpx_parser import ParsedActivity
+
+    parsed = ParsedActivity(
+        sport="cycling",
+        activity_date=datetime(2026, 7, 5, tzinfo=UTC).date(),
+        started_at=datetime(2026, 7, 6, 3, 31, 48, tzinfo=UTC),
+        utc_offset_seconds=-25200,
+        declared_sport="e_biking",
+        sub_sport="road",
+        device_profile_name="Road",
+    )
+    captured: dict[str, str] = {}
+
+    def mock_parse(file_format: str, _file_bytes: bytes) -> ParsedActivity:
+        captured["file_format"] = file_format
+        return parsed
+
+    monkeypatch.setattr(api_index, "_parse_uploaded_activity_file", mock_parse)
+
+    activity = api_index._build_uploaded_activity_or_course(
+        user_id="athlete-1",
+        filename="ride",
+        content_type="application/vnd.garmin.fit",
+        object_key="users/athlete-1/ride.fit",
+        public_url="https://cdn.example.com/ride.fit",
+        file_bytes=b"fit bytes",
+    )
+
+    assert isinstance(activity, Activity)
+    assert activity.source == "fit_upload"
+    assert captured == {"file_format": "fit"}
+    assert activity.raw_extraction is not None
+    assert activity.raw_extraction["utc_offset_seconds"] == -25200
+    assert activity.raw_extraction["activity_date_source"] == "fit_local_timestamp"
+    assert activity.raw_extraction["declared_sport"] == "e_biking"
+    assert activity.raw_extraction["sub_sport"] == "road"
+    assert activity.raw_extraction["device_profile_name"] == "Road"
+    assert activity.activity_summary["session"]["declared_sport"] == "e_biking"
+    assert activity.activity_summary["session"]["sub_sport"] == "road"
+    assert activity.activity_summary["session"]["device_profile_name"] == "Road"
+
+
+@pytest.mark.parametrize(
+    ("declared_sport", "expected_status"),
+    [("Inline Skating", "insufficient_evidence"), ("Running", "recalibrated")],
+)
+def test_gpx_upload_keeps_running_bucket_separate_from_race_evidence(
+    declared_sport: str, expected_status: str
+) -> None:
+    from backend.services.recalibration import evaluate_recalibration
+
+    gpx = f"""<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><type>{declared_sport}</type><trkseg>
+    <trkpt lat="0" lon="0"><time>2026-07-04T10:00:00Z</time></trkpt>
+    <trkpt lat="0" lon="0.09"><time>2026-07-04T10:25:00Z</time></trkpt>
+  </trkseg></trk>
+</gpx>""".encode()
+    activity = api_index._build_uploaded_activity_or_course(
+        user_id="athlete-1",
+        filename="race.gpx",
+        content_type="application/gpx+xml",
+        object_key="users/athlete-1/race.gpx",
+        public_url=None,
+        file_bytes=gpx,
+    )
+    assert isinstance(activity, Activity)
+    assert activity.sport == "running"
+    threshold = SportThreshold(
+        user_id=activity.user_id, sport="running", lt2_pace_sec_per_km=300, source="estimated"
+    )
+    result = evaluate_recalibration(
+        "running", [activity], threshold, activity.user_id, today=activity.activity_date
+    )
+    assert result.status == expected_status
+    assert activity.raw_extraction is not None
+    assert activity.raw_extraction["declared_sport"] == declared_sport
+    assert activity.activity_summary["session"]["declared_sport"] == declared_sport
 
 
 @pytest.mark.asyncio
@@ -1342,7 +1973,7 @@ async def test_process_uploaded_file_parses_gpx_from_authenticated_object(
 
         token_response = await client.post(
             "/api/oauth/browser-token",
-            cookies={"coach_browser_session": cookie_value},
+            headers=browser_session_cookie_header(cookie_value),
         )
         token_body = token_response.json()
 
@@ -1367,6 +1998,8 @@ async def test_process_uploaded_file_parses_gpx_from_authenticated_object(
     assert body["activity"]["activity_summary"]["schema"] == "activity_summary_v1"
     assert body["activity"]["activity_summary"]["session"]["sport"] == "running"
     assert body["activity"]["activity_summary"]["data_quality"]["has_gps"] is True
+    assert body["activity"]["raw_extraction"]["activity_date_source"] == "utc_fallback"
+    assert body["activity"]["raw_extraction"]["utc_offset_seconds"] is None
     assert captured == {"user_id": "athlete-1", "object_key": object_key}
     assert sensitive_filename not in caplog.text
     assert "filename_suffix=.gpx" in caplog.text
@@ -1410,7 +2043,7 @@ async def test_process_uploaded_file_recovers_key_from_public_url(
         cookie_value = cookie_header.split("coach_browser_session=")[1].split(";")[0]
         token_response = await client.post(
             "/api/oauth/browser-token",
-            cookies={"coach_browser_session": cookie_value},
+            headers=browser_session_cookie_header(cookie_value),
         )
         token_body = token_response.json()
 
@@ -1440,7 +2073,9 @@ async def test_process_uploaded_file_persists_activity(auth_service_fixture, mon
         def __init__(self) -> None:
             self.created_activity: Activity | None = None
 
-        async def create_activity(self, activity: Activity) -> Activity:
+        async def create_activity(
+            self, activity: Activity, *, content_hash: str | None = None
+        ) -> Activity:
             self.created_activity = activity
             return activity.model_copy(update={"id": "activity-1"})
 
@@ -1468,7 +2103,7 @@ async def test_process_uploaded_file_persists_activity(auth_service_fixture, mon
         cookie_value = cookie_header.split("coach_browser_session=")[1].split(";")[0]
         token_response = await client.post(
             "/api/oauth/browser-token",
-            cookies={"coach_browser_session": cookie_value},
+            headers=browser_session_cookie_header(cookie_value),
         )
         token_body = token_response.json()
 
@@ -1540,7 +2175,7 @@ async def test_process_uploaded_file_parses_tcx_with_hrv_metadata(
         cookie_value = cookie_header.split("coach_browser_session=")[1].split(";")[0]
         token_response = await client.post(
             "/api/oauth/browser-token",
-            cookies={"coach_browser_session": cookie_value},
+            headers=browser_session_cookie_header(cookie_value),
         )
         token_body = token_response.json()
 
@@ -1619,7 +2254,7 @@ async def test_oauth_authorize_redirects_to_consent_when_grant_missing(
                 "code_challenge": "challenge-1",
                 "code_challenge_method": "S256",
             },
-            cookies={"coach_browser_session": browser_cookie},
+            headers=browser_session_cookie_header(browser_cookie),
             follow_redirects=False,
         )
 
@@ -1685,7 +2320,7 @@ async def test_oauth_authorize_invalid_browser_cookie_redirects_to_login(
                 "code_challenge": "challenge-1",
                 "code_challenge_method": "S256",
             },
-            cookies={"coach_browser_session": "not-a-jwt"},
+            headers=browser_session_cookie_header("not-a-jwt"),
             follow_redirects=False,
         )
 
@@ -1700,7 +2335,7 @@ async def test_oauth_authorize_prompt_consent_forces_consent(
     browser_cookie = auth_service_fixture.create_browser_session_token(
         BrowserSessionContext(user_id="athlete-1", email="athlete@example.com")
     )
-    auth_service_fixture._oauth_repo.upsert_grant(
+    await auth_service_fixture._oauth_repo.upsert_grant(
         user_id="athlete-1",
         client_id="https://chat.openai.com",
         redirect_uri="https://chat.openai.com/callback",
@@ -1719,7 +2354,7 @@ async def test_oauth_authorize_prompt_consent_forces_consent(
                 "code_challenge": "challenge-1",
                 "code_challenge_method": "S256",
             },
-            cookies={"coach_browser_session": browser_cookie},
+            headers=browser_session_cookie_header(browser_cookie),
             follow_redirects=False,
         )
 
@@ -1747,7 +2382,7 @@ async def test_oauth_authorize_decision_denial_redirects_back_with_error(
                 "code_challenge_method": "S256",
                 "decision": "deny",
             },
-            cookies={"coach_browser_session": browser_cookie},
+            headers=browser_session_cookie_header(browser_cookie),
             follow_redirects=False,
         )
 
@@ -1783,7 +2418,7 @@ async def test_oauth_authorize_decision_exchanges_code_refresh_and_revokes(
                 "code_challenge_method": "S256",
                 "decision": "approve",
             },
-            cookies={"coach_browser_session": browser_cookie},
+            headers=browser_session_cookie_header(browser_cookie),
             follow_redirects=False,
         )
 
@@ -1861,7 +2496,7 @@ async def test_oauth_browser_session_failure_does_not_log_token(
 ) -> None:
     sensitive_token = "supabase-sensitive-token"
 
-    def fail_browser_session(supabase_access_token: str) -> BrowserSessionContext:
+    async def fail_browser_session(supabase_access_token: str) -> BrowserSessionContext:
         raise RuntimeError(f"bad token {supabase_access_token}")
 
     monkeypatch.setattr(auth_service_fixture, "create_browser_session", fail_browser_session)
@@ -1889,7 +2524,7 @@ async def test_oauth_browser_token_issues_same_origin_bearer(auth_service_fixtur
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         response = await client.post(
             "/api/oauth/browser-token",
-            cookies={"coach_browser_session": browser_cookie},
+            headers=browser_session_cookie_header(browser_cookie),
         )
 
     assert response.status_code == 200
@@ -1931,7 +2566,7 @@ async def test_oauth_token_rejects_bad_code_verifier(auth_service_fixture) -> No
                 "code_challenge_method": "S256",
                 "decision": "approve",
             },
-            cookies={"coach_browser_session": browser_cookie},
+            headers=browser_session_cookie_header(browser_cookie),
             follow_redirects=False,
         )
         code = decision_response.headers["location"].split("code=")[1].split("&", 1)[0]
@@ -1978,7 +2613,7 @@ async def test_oauth_token_rejects_client_mismatch_without_consuming_code(
                 "code_challenge_method": "S256",
                 "decision": "approve",
             },
-            cookies={"coach_browser_session": browser_cookie},
+            headers=browser_session_cookie_header(browser_cookie),
             follow_redirects=False,
         )
         code = decision_response.headers["location"].split("code=")[1].split("&", 1)[0]
@@ -2023,7 +2658,7 @@ async def test_oauth_token_rejects_reused_authorization_code(auth_service_fixtur
                 "code_challenge_method": "S256",
                 "decision": "approve",
             },
-            cookies={"coach_browser_session": browser_cookie},
+            headers=browser_session_cookie_header(browser_cookie),
             follow_redirects=False,
         )
         code = decision_response.headers["location"].split("code=")[1].split("&", 1)[0]
@@ -2058,7 +2693,7 @@ async def test_oauth_token_rejects_reused_authorization_code(auth_service_fixtur
 async def test_oauth_refresh_rejects_client_mismatch_without_revoking_token(
     auth_service_fixture,
 ) -> None:
-    refresh_token = auth_service_fixture._oauth_repo.create_refresh_token(
+    refresh_token = await auth_service_fixture._oauth_repo.create_refresh_token(
         grant_id="grant-1",
         user_id="athlete-1",
         client_id="https://chat.openai.com",
@@ -2167,6 +2802,116 @@ async def test_estimate_thresholds_returns_running_paces() -> None:
     assert body["lt1_pace_sec_km"] > body["lt2_pace_sec_km"]
 
 
+async def _post_estimate_thresholds(payload: dict[str, object]) -> httpx.Response:
+    api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
+        user_id="athlete-1",
+        scopes=["profile:read"],
+        client_id="test-client",
+        grant_id="grant-1",
+    )
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post("/api/engine/estimate-thresholds", json=payload)
+    api_index.app.dependency_overrides.clear()
+    return response
+
+
+# Maximal efforts for an athlete with CP 280 W and W' 20 kJ: P(t) = CP + W'/t.
+_CP_EFFORTS = [
+    {"duration_seconds": 180, "power_watts": 280 + 20_000 / 180},
+    {"duration_seconds": 480, "power_watts": 280 + 20_000 / 480},
+    {"duration_seconds": 1200, "power_watts": 280 + 20_000 / 1200},
+]
+
+
+@pytest.mark.asyncio
+async def test_estimate_thresholds_fits_critical_power_from_efforts() -> None:
+    response = await _post_estimate_thresholds({"sport": "cycling", "efforts": _CP_EFFORTS})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "sport": "cycling",
+        "cp_watts": 280,
+        "w_prime_joules": 20_000,
+        "cp_standard_error_watts": 0,
+        "w_prime_standard_error_joules": 0,
+        "confidence": "high",
+        "ftp_watts": 280,
+        "lt1_watts": 210,
+    }
+
+
+@pytest.mark.asyncio
+async def test_estimate_thresholds_prefers_efforts_over_a_single_test() -> None:
+    response = await _post_estimate_thresholds(
+        {
+            "sport": "cycling",
+            "efforts": _CP_EFFORTS,
+            "test_power_watts": 400,
+            "test_duration_minutes": 20,
+        }
+    )
+
+    assert response.status_code == 200
+    assert response.json()["ftp_watts"] == 280
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("efforts", [None, []])
+async def test_estimate_thresholds_without_efforts_keeps_the_single_test_path(
+    efforts: list[object] | None,
+) -> None:
+    response = await _post_estimate_thresholds(
+        {
+            "sport": "cycling",
+            "efforts": efforts,
+            "test_power_watts": 300,
+            "test_duration_minutes": 20,
+        }
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"sport": "cycling", "ftp_watts": 285, "lt1_watts": 214}
+
+
+@pytest.mark.asyncio
+async def test_estimate_thresholds_explains_efforts_that_cannot_be_fit() -> None:
+    response = await _post_estimate_thresholds(
+        {
+            "sport": "cycling",
+            "efforts": [{"duration_seconds": 300, "power_watts": 350}],
+            "test_power_watts": 300,
+            "test_duration_minutes": 20,
+        }
+    )
+
+    assert response.status_code == 422
+    assert "at least 2" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("power_watts", [0, -300, 3001, 1e308])
+async def test_estimate_thresholds_rejects_out_of_range_effort_power(power_watts: float) -> None:
+    response = await _post_estimate_thresholds(
+        {
+            "sport": "cycling",
+            "efforts": [
+                {"duration_seconds": 300, "power_watts": power_watts},
+                {"duration_seconds": 1200, "power_watts": 300},
+            ],
+        }
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_estimate_thresholds_does_not_fit_power_efforts_for_other_sports() -> None:
+    response = await _post_estimate_thresholds({"sport": "running", "efforts": _CP_EFFORTS})
+
+    assert response.status_code == 400
+
+
 @pytest.mark.asyncio
 async def test_get_athlete_summary_returns_context_bundle(monkeypatch) -> None:
     api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
@@ -2191,6 +2936,147 @@ async def test_get_athlete_summary_returns_context_bundle(monkeypatch) -> None:
     assert body["current_load"]["ctl"] == 42
     assert body["goals"][0]["course_distance_meters"] == 14_000
     assert body["ctl_ceiling_guidance"]["committed_amateur_ctl"] > 0
+
+
+@pytest.mark.asyncio
+async def test_get_athlete_summary_reads_recovery_after_change_snapshot(monkeypatch) -> None:
+    event_id = "579ec08e-b3b0-4f01-85cb-8bd67772060b"
+
+    class RecoveryChangeRepository(EngineRepository):
+        sleep_score = 82
+
+        async def get_coach_data_changes(self, user_id: str) -> dict[str, object]:
+            # A recovery update commits just before the event snapshot is read.
+            self.sleep_score = 91
+            return {"event_ids": [event_id], "summaries": [], "has_more": False}
+
+        async def list_recovery_logs(self, user_id: str, *, limit: int = 14) -> list[RecoveryLog]:
+            logs = await super().list_recovery_logs(user_id, limit=limit)
+            return [log.model_copy(update={"sleep_score": self.sleep_score}) for log in logs]
+
+    monkeypatch.setattr(api_index, "repo", RecoveryChangeRepository())
+    monkeypatch.setitem(
+        api_index.app.dependency_overrides,
+        api_index.require_user_context,
+        lambda: UserContext(user_id="athlete-1", scopes=["profile:read"]),
+    )
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["data_changes"]["event_ids"] == [event_id]
+    assert body["recent_recovery"][0]["sleep_score"] == 91
+
+
+@pytest.mark.asyncio
+async def test_get_athlete_summary_hrv_history_35_day_lookback_caps_recent_recovery(
+    monkeypatch,
+) -> None:
+    requested_limits: list[int] = []
+    start = datetime.fromisoformat("2026-11-19T00:00:00+00:00").date()
+
+    class DailyRecoveryRepository(EngineRepository):
+        async def list_recovery_logs(self, user_id: str, *, limit: int = 14) -> list[RecoveryLog]:
+            requested_limits.append(limit)
+            logs = [
+                RecoveryLog(
+                    id=f"recovery-{offset}",
+                    user_id=user_id,
+                    log_date=start - timedelta(days=offset),
+                    sleep_score=80,
+                    hrv_ms=52.0 if offset < 7 else 64.0,
+                )
+                for offset in range(40)
+            ]
+            return logs[:limit]
+
+    monkeypatch.setattr(api_index, "repo", DailyRecoveryRepository())
+    monkeypatch.setitem(
+        api_index.app.dependency_overrides,
+        api_index.require_user_context,
+        lambda: UserContext(user_id="athlete-1", scopes=["profile:read"]),
+    )
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert requested_limits == [35]
+    assert len(body["recent_recovery"]) == 7
+    assert body["recent_recovery"][0]["log_date"] == "2026-11-19"
+    assert body["recent_recovery"][-1]["log_date"] == "2026-11-13"
+    assert len(body["hrv_history"]) == 35
+    assert body["hrv_history"][0] == {"log_date": "2026-11-19", "hrv_ms": 52.0}
+    assert body["hrv_history"][-1] == {"log_date": "2026-10-16", "hrv_ms": 64.0}
+    assert all(set(entry.keys()) == {"log_date", "hrv_ms"} for entry in body["hrv_history"])
+
+
+@pytest.mark.asyncio
+async def test_get_athlete_summary_hrv_history_handles_sparse_and_empty_logs(
+    monkeypatch,
+) -> None:
+    start = datetime.fromisoformat("2026-11-19T00:00:00+00:00").date()
+
+    class SparseRecoveryRepository(EngineRepository):
+        async def list_recovery_logs(self, user_id: str, *, limit: int = 14) -> list[RecoveryLog]:
+            return [
+                RecoveryLog(
+                    id="r-1",
+                    user_id=user_id,
+                    log_date=start,
+                    sleep_score=85,
+                    hrv_ms=None,
+                ),
+                RecoveryLog(
+                    id="r-2",
+                    user_id=user_id,
+                    log_date=start - timedelta(days=2),
+                    sleep_score=78,
+                    hrv_ms=58.5,
+                ),
+                RecoveryLog(
+                    id="r-3",
+                    user_id=user_id,
+                    log_date=start - timedelta(days=14),
+                    sleep_score=None,
+                    hrv_ms=63.0,
+                ),
+            ][:limit]
+
+    monkeypatch.setattr(api_index, "repo", SparseRecoveryRepository())
+    monkeypatch.setitem(
+        api_index.app.dependency_overrides,
+        api_index.require_user_context,
+        lambda: UserContext(user_id="athlete-1", scopes=["profile:read"]),
+    )
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        sparse_response = await client.post("/api/engine/get-athlete-summary")
+
+    assert sparse_response.status_code == 200
+    sparse_body = sparse_response.json()
+    assert len(sparse_body["recent_recovery"]) == 3
+    assert sparse_body["recent_recovery"][0]["hrv_ms"] is None
+    assert sparse_body["hrv_history"] == [
+        {"log_date": "2026-11-17", "hrv_ms": 58.5},
+        {"log_date": "2026-11-05", "hrv_ms": 63.0},
+    ]
+
+    class EmptyRecoveryRepository(EngineRepository):
+        async def list_recovery_logs(self, user_id: str, *, limit: int = 14) -> list[RecoveryLog]:
+            return []
+
+    monkeypatch.setattr(api_index, "repo", EmptyRecoveryRepository())
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        empty_response = await client.post("/api/engine/get-athlete-summary")
+
+    assert empty_response.status_code == 200
+    empty_body = empty_response.json()
+    assert empty_body["recent_recovery"] == []
+    assert empty_body["hrv_history"] == []
 
 
 @pytest.mark.asyncio
@@ -2384,36 +3270,13 @@ async def test_recompute_load_excludes_strava_from_ai_context_derivative(monkeyp
         def __init__(self) -> None:
             self.snapshots: list[dict[str, Any]] = []
 
-        async def list_activities(
-            self,
-            user_id: str,
-            *,
-            sport=None,
-            since=None,
-            limit: int = 50,
-            exclude_sources=None,
-        ) -> list[Activity]:
-            return [
-                Activity(
-                    id=canary,
-                    user_id=user_id,
-                    sport="cycling",
-                    activity_date=today,
-                    tss=9999,
-                    source="strava_sync",
-                    athlete_notes=canary,
-                ),
-                Activity(
-                    id="manual-load-activity",
-                    user_id=user_id,
-                    sport="cycling",
-                    activity_date=today,
-                    tss=10,
-                    source="manual",
-                ),
-            ]
+        async def get_daily_activity_tss(
+            self, user_id: str, *, sport, since, through, exclude_sources
+        ) -> dict[date, float]:
+            assert exclude_sources == {"strava_sync"}
+            return {today: 10.0}
 
-        async def get_latest_load(self, user_id: str, sport=None):
+        async def get_load_snapshot_on_or_before(self, user_id: str, before, *, sport=None):
             return None
 
         async def upsert_load_snapshots(
@@ -2664,7 +3527,17 @@ async def test_update_goals_update_is_scoped_to_authenticated_user_and_sanitized
 
 
 @pytest.mark.asyncio
-async def test_update_goals_complete_allows_omitted_goal(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"action": "complete", "goal_id": "goal-1"},
+        # The coach tool forwards the model's explicit `goal: null` unchanged.
+        {"action": "complete", "goal_id": "goal-1", "goal": None},
+    ],
+)
+async def test_update_goals_complete_allows_omitted_goal(
+    monkeypatch, body: dict[str, object]
+) -> None:
     class GoalRepository(EngineRepository):
         def __init__(self) -> None:
             self.update_call: tuple[str, str, dict[str, object]] | None = None
@@ -2689,7 +3562,7 @@ async def test_update_goals_complete_allows_omitted_goal(monkeypatch) -> None:
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
             response = await client.post(
                 "/api/engine/update-goals",
-                json={"action": "complete", "goal_id": "goal-1"},
+                json=body,
             )
     finally:
         restore_override()
@@ -3153,6 +4026,102 @@ async def test_save_recovery_data_defaults_missing_log_date_to_today(monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("recovery_user_context")
+async def test_save_recovery_data_persists_explicit_source(monkeypatch) -> None:
+    repository = RecoveryRepository()
+    monkeypatch.setattr(api_index, "repo", repository)
+
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/api/engine/save-recovery-data",
+            json={
+                "entries": [
+                    {"log_date": "2026-05-30", "hrv_ms": 48, "source": "garmin_sidecar"},
+                    {"log_date": "2026-05-31", "hrv_ms": 50, "source": "intervals_sync"},
+                ]
+            },
+        )
+
+    assert response.status_code == 200
+    assert [log.source for log in repository.saved] == ["garmin_sidecar", "intervals_sync"]
+    assert all("source" in log.model_fields_set for log in repository.saved)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("recovery_user_context")
+@pytest.mark.parametrize("entry_extra", [{}, {"source": None}])
+async def test_save_recovery_data_omitted_or_null_source_defaults_to_manual_without_overwrite(
+    monkeypatch, entry_extra
+) -> None:
+    repository = RecoveryRepository()
+    monkeypatch.setattr(api_index, "repo", repository)
+
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/api/engine/save-recovery-data",
+            json={"entries": [{"log_date": "2026-05-30", "hrv_ms": 48, **entry_extra}]},
+        )
+
+    assert response.status_code == 200
+    saved = repository.saved[0]
+    assert saved.source == "manual"
+    # Unset source must stay out of fields_set so the repo never overwrites stored provenance.
+    assert "source" not in saved.model_fields_set
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("recovery_user_context")
+@pytest.mark.parametrize(
+    ("raw_source", "stored"),
+    [
+        ("whoop", "whoop"),
+        ("Oura Ring", "oura_ring"),
+        ("  Eight Sleep ", "eight_sleep"),
+        ("Elite-HRV", "elite_hrv"),
+        ("Polar Flow (export)", "polar_flow_export"),
+        ("Ōura", "oura"),
+        ("Suunto Café", "suunto_cafe"),
+        ("İ" * 64, "i" * 64),
+    ],
+)
+async def test_save_recovery_data_accepts_any_source_as_normalized_slug(
+    monkeypatch, raw_source: str, stored: str
+) -> None:
+    repository = RecoveryRepository()
+    monkeypatch.setattr(api_index, "repo", repository)
+
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/api/engine/save-recovery-data",
+            json={"entries": [{"log_date": "2026-05-30", "hrv_ms": 48, "source": raw_source}]},
+        )
+
+    assert response.status_code == 200
+    assert repository.saved[0].source == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("recovery_user_context")
+@pytest.mark.parametrize("raw_source", ["--", "   ", "!!!", "心拍", "ﬃ" * 22, "x" * 65])
+async def test_save_recovery_data_rejects_unusable_source(monkeypatch, raw_source: str) -> None:
+    repository = RecoveryRepository()
+    monkeypatch.setattr(api_index, "repo", repository)
+
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/api/engine/save-recovery-data",
+            json={"entries": [{"log_date": "2026-05-30", "hrv_ms": 48, "source": raw_source}]},
+        )
+
+    assert response.status_code == 422
+    assert repository.saved == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("recovery_user_context")
 async def test_save_recovery_data_repo_not_configured_returns_503(monkeypatch) -> None:
     class UnconfiguredRepository(EngineRepository):
         async def upsert_recovery_log(self, log: RecoveryLog) -> RecoveryLog:
@@ -3224,7 +4193,9 @@ async def test_save_activity_from_text_persists_summary_and_estimates(monkeypatc
         def __init__(self) -> None:
             self.created_activity: Activity | None = None
 
-        async def create_activity(self, activity: Activity) -> Activity:
+        async def create_activity(
+            self, activity: Activity, *, content_hash: str | None = None
+        ) -> Activity:
             self.created_activity = activity
             return activity.model_copy(update={"id": "activity-1"})
 
@@ -3318,7 +4289,9 @@ async def test_save_activity_from_text_fails_when_openai_extraction_unavailable(
         def __init__(self) -> None:
             self.create_called = False
 
-        async def create_activity(self, activity: Activity) -> Activity:
+        async def create_activity(
+            self, activity: Activity, *, content_hash: str | None = None
+        ) -> Activity:
             self.create_called = True
             return activity
 
@@ -3415,6 +4388,7 @@ async def test_save_activity_from_text_updates_existing_activity(monkeypatch) ->
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "updated"
+    assert body["rejected_updates"] == []
     assert body["activity"]["source"] == "fit_upload"
     assert body["activity"]["rpe"] == 9
     assert body["activity"]["activity_summary"]["subjective"]["overdid_it_flag"] is True
@@ -3423,32 +4397,92 @@ async def test_save_activity_from_text_updates_existing_activity(monkeypatch) ->
 
 
 @pytest.mark.asyncio
-async def test_save_activity_from_text_cannot_open_strava_activity(monkeypatch) -> None:
+async def test_activity_date_update_unlinks_old_workout_and_matches_new_date(monkeypatch) -> None:
     from backend.services import activity_text
-
-    canary = "STRAVA_ACTIVITY_UPDATE_AI_CANARY_998877"
+    from backend.services.activity_text import ActivityTextExtraction
 
     class ActivityRepository(EngineRepository):
         def __init__(self) -> None:
-            self.update_called = False
+            self.unlink_calls: list[tuple[str, str, str]] = []
+            self.workout_actual_activity_id: str | None = "activity-1"
+            self.matched_workout_ids: list[str] = []
+            self.match_windows: list[tuple[date, date]] = []
+            self.updated_activity: Activity | None = None
 
         async def get_activity(self, user_id: str, activity_id: str) -> Activity:
             return Activity(
                 id=activity_id,
                 user_id=user_id,
                 sport="cycling",
-                activity_date=datetime.fromisoformat("2026-06-13T00:00:00+00:00").date(),
-                source="strava_sync",
-                athlete_notes=canary,
-                raw_extraction={"strava_summary": {"name": canary}},
+                activity_date=datetime(2026, 7, 6, tzinfo=UTC).date(),
+                started_at=datetime(2026, 7, 6, 3, 31, 48, tzinfo=UTC),
+                duration_seconds=3600,
+                planned_workout_id="old-workout",
+                source="fit_upload",
+                raw_extraction={"filename": "ride.fit"},
             )
 
         async def update_activity(self, activity: Activity) -> Activity:
-            self.update_called = True
+            self.updated_activity = activity
             return activity
 
-    async def unexpected_merge(*_args, **_kwargs):
-        raise AssertionError("Strava activity reached OpenAI-backed text merge")
+        async def unlink_plan_workout_from_activity(
+            self,
+            *,
+            user_id: str,
+            workout_id: str,
+            activity_id: str,
+        ) -> Activity:
+            self.unlink_calls.append((user_id, workout_id, activity_id))
+            assert self.workout_actual_activity_id == activity_id
+            self.workout_actual_activity_id = None
+            assert self.updated_activity is not None
+            assert self.updated_activity.id == activity_id
+            return self.updated_activity.model_copy(update={"planned_workout_id": None})
+
+        async def list_plan_workouts_between(
+            self, user_id: str, *, start: date, end: date
+        ) -> list[PlanWorkout]:
+            self.match_windows.append((start, end))
+            return [
+                PlanWorkout(
+                    id="new-workout",
+                    plan_id="plan-1",
+                    user_id=user_id,
+                    workout_date=datetime(2026, 7, 5, tzinfo=UTC).date(),
+                    day_of_week=6,
+                    week_number=1,
+                    sport="cycling",
+                    title="Correct-day ride",
+                    workout_type="endurance",
+                )
+            ]
+
+        async def match_plan_workout_to_activity(
+            self,
+            *,
+            user_id: str,
+            workout_id: str,
+            activity_id: str,
+            completion_source: Literal["auto_matched", "athlete_confirmed", "coach_confirmed"],
+        ) -> PlanWorkout:
+            self.matched_workout_ids.append(workout_id)
+            assert self.updated_activity is not None
+            self.updated_activity = self.updated_activity.model_copy(
+                update={"planned_workout_id": workout_id}
+            )
+            return await super().match_plan_workout_to_activity(
+                user_id=user_id,
+                workout_id=workout_id,
+                activity_id=activity_id,
+                completion_source=completion_source,
+            )
+
+    async def fake_extract_activity_text(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(
+            activity_date="2026-07-05",
+            activity_date_confidence=0.99,
+        )
 
     repository = ActivityRepository()
     restore_override = _override_require_user_context(
@@ -3460,22 +4494,222 @@ async def test_save_activity_from_text_cannot_open_strava_activity(monkeypatch) 
         )
     )
     monkeypatch.setattr(api_index, "repo", repository)
-    monkeypatch.setattr(activity_text, "merge_activity_text_update", unexpected_merge)
+    monkeypatch.setattr(activity_text, "extract_activity_text", fake_extract_activity_text)
 
     try:
         transport = ASGITransport(app=api_index.app)
         async with AsyncClient(transport=transport, base_url="http://testserver") as client:
             response = await client.post(
                 "/api/engine/save-activity-from-text",
-                json={"activity_id": canary, "text": "Add private notes."},
+                json={"activity_id": "activity-1", "text": "Move this ride to July 5."},
             )
     finally:
         restore_override()
 
-    assert response.status_code == 404
-    assert repository.update_called is False
-    assert canary not in response.text
-    assert "strava_sync" not in response.text
+    assert response.status_code == 200
+    body = response.json()
+    assert body["activity"]["activity_date"] == "2026-07-05"
+    assert body["activity"]["planned_workout_id"] == "new-workout"
+    assert body["matched_plan_workout"]["plan_workout_id"] == "new-workout"
+    assert repository.unlink_calls == [("athlete-1", "old-workout", "activity-1")]
+    assert repository.workout_actual_activity_id is None
+    assert repository.matched_workout_ids == ["new-workout"]
+    assert len(repository.match_windows) == 1
+    match_start, match_end = repository.match_windows[0]
+    assert match_start <= date(2026, 7, 5) <= match_end
+    assert repository.updated_activity is not None
+    assert repository.updated_activity.planned_workout_id == "new-workout"
+
+
+@pytest.mark.asyncio
+async def test_activity_date_update_preserves_both_links_when_atomic_unlink_fails(
+    monkeypatch,
+) -> None:
+    from backend.services import activity_text
+    from backend.services.activity_text import ActivityTextExtraction
+
+    class ActivityRepository(EngineRepository):
+        def __init__(self) -> None:
+            self.stored_activity = Activity(
+                id="activity-1",
+                user_id="athlete-1",
+                sport="cycling",
+                activity_date=datetime(2026, 7, 6, tzinfo=UTC).date(),
+                planned_workout_id="old-workout",
+                source="fit_upload",
+            )
+            self.workout_actual_activity_id: str | None = "activity-1"
+            self.unlink_should_fail = True
+            self.unlink_attempts = 0
+            self.match_attempts = 0
+
+        async def get_activity(self, user_id: str, activity_id: str) -> Activity:
+            assert user_id == self.stored_activity.user_id
+            assert activity_id == self.stored_activity.id
+            return self.stored_activity
+
+        async def update_activity(self, activity: Activity) -> Activity:
+            self.stored_activity = activity
+            return activity
+
+        async def unlink_plan_workout_from_activity(self, **_kwargs) -> Activity:
+            self.unlink_attempts += 1
+            if self.unlink_should_fail:
+                raise RuntimeError("unlink unavailable")
+            self.workout_actual_activity_id = None
+            self.stored_activity = self.stored_activity.model_copy(
+                update={"planned_workout_id": None}
+            )
+            return self.stored_activity
+
+        async def list_plan_workouts_between(self, *_args, **_kwargs) -> list[PlanWorkout]:
+            self.match_attempts += 1
+            return []
+
+    async def fake_extract_activity_text(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(
+            activity_date="2026-07-05",
+            activity_date_confidence=0.99,
+        )
+
+    repository = ActivityRepository()
+    restore_override = _override_require_user_context(
+        UserContext(
+            user_id="athlete-1",
+            scopes=["activities:write"],
+            client_id="test-client",
+            grant_id="grant-1",
+        )
+    )
+    monkeypatch.setattr(api_index, "repo", repository)
+    monkeypatch.setattr(activity_text, "extract_activity_text", fake_extract_activity_text)
+
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/engine/save-activity-from-text",
+                json={"activity_id": "activity-1", "text": "Move this ride to July 5."},
+            )
+    finally:
+        restore_override()
+
+    assert response.status_code == 200
+    assert response.json()["activity"]["activity_date"] == "2026-07-05"
+    assert response.json()["activity"]["planned_workout_id"] == "old-workout"
+    assert repository.stored_activity.planned_workout_id == "old-workout"
+    assert repository.workout_actual_activity_id == "activity-1"
+    assert repository.unlink_attempts == 1
+    assert repository.match_attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_non_date_activity_update_does_not_touch_plan_workouts(monkeypatch) -> None:
+    from backend.services import activity_text
+    from backend.services.activity_text import ActivityTextExtraction
+
+    class ActivityRepository(EngineRepository):
+        def __init__(self) -> None:
+            self.plan_workout_calls = 0
+
+        async def get_activity(self, user_id: str, activity_id: str) -> Activity:
+            activity = await super().get_activity(user_id, activity_id)
+            return activity.model_copy(update={"planned_workout_id": "existing-workout"})
+
+        async def update_plan_workout_fields(self, *_args, **_kwargs) -> PlanWorkout:
+            self.plan_workout_calls += 1
+            raise AssertionError("non-date updates must not touch plan workouts")
+
+        async def list_plan_workouts_between(self, *_args, **_kwargs) -> list[PlanWorkout]:
+            self.plan_workout_calls += 1
+            raise AssertionError("non-date updates must not attempt plan matching")
+
+    async def fake_extract_activity_text(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(rpe=2, rpe_confidence=0.99)
+
+    repository = ActivityRepository()
+    restore_override = _override_require_user_context(
+        UserContext(
+            user_id="athlete-1",
+            scopes=["activities:write"],
+            client_id="test-client",
+            grant_id="grant-1",
+        )
+    )
+    monkeypatch.setattr(api_index, "repo", repository)
+    monkeypatch.setattr(activity_text, "extract_activity_text", fake_extract_activity_text)
+
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/engine/save-activity-from-text",
+                json={"activity_id": "activity-1", "text": "RPE was 2."},
+            )
+    finally:
+        restore_override()
+
+    assert response.status_code == 200
+    assert response.json()["activity"]["rpe"] == 2
+    assert repository.plan_workout_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_activity_date_update_swallows_outer_plan_matching_failure(monkeypatch) -> None:
+    from backend.services import activity_text
+    from backend.services.activity_text import ActivityTextExtraction
+
+    class ActivityRepository(EngineRepository):
+        async def get_activity(self, user_id: str, activity_id: str) -> Activity:
+            return Activity(
+                id=activity_id,
+                user_id=user_id,
+                sport="cycling",
+                activity_date=datetime(2026, 7, 6, tzinfo=UTC).date(),
+                started_at=datetime(2026, 7, 6, 3, 31, 48, tzinfo=UTC),
+                source="fit_upload",
+                raw_extraction={"filename": "ride.fit"},
+            )
+
+    async def fake_extract_activity_text(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(
+            activity_date="2026-07-05",
+            activity_date_confidence=0.99,
+        )
+
+    match_attempts = 0
+
+    async def fail_plan_match(_user_id: str, _activity: Activity) -> None:
+        nonlocal match_attempts
+        match_attempts += 1
+        raise RuntimeError("matching unavailable")
+
+    restore_override = _override_require_user_context(
+        UserContext(
+            user_id="athlete-1",
+            scopes=["activities:write"],
+            client_id="test-client",
+            grant_id="grant-1",
+        )
+    )
+    monkeypatch.setattr(api_index, "repo", ActivityRepository())
+    monkeypatch.setattr(activity_text, "extract_activity_text", fake_extract_activity_text)
+    monkeypatch.setattr(api_index, "_try_match_activity_to_plan", fail_plan_match)
+
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/engine/save-activity-from-text",
+                json={"activity_id": "activity-1", "text": "Move this ride to July 5."},
+            )
+    finally:
+        restore_override()
+
+    assert response.status_code == 200
+    assert response.json()["activity"]["activity_date"] == "2026-07-05"
+    assert "matched_plan_workout" not in response.json()
+    assert match_attempts == 1
 
 
 @pytest.mark.asyncio
@@ -3485,7 +4719,9 @@ async def test_save_activity_from_text_rejects_blank_activity_id(monkeypatch) ->
             self.create_called = False
             self.update_called = False
 
-        async def create_activity(self, activity: Activity) -> Activity:
+        async def create_activity(
+            self, activity: Activity, *, content_hash: str | None = None
+        ) -> Activity:
             self.create_called = True
             return activity
 
@@ -3588,7 +4824,9 @@ async def test_save_activity_from_text_create_maps_repository_failures_to_503(
                 raise HTTPError("thresholds unavailable")
             return await super().get_active_thresholds(user_id)
 
-        async def create_activity(self, activity: Activity) -> Activity:
+        async def create_activity(
+            self, activity: Activity, *, content_hash: str | None = None
+        ) -> Activity:
             if failing_method == "create_activity":
                 raise HTTPError("insert unavailable")
             return activity
@@ -3656,8 +4894,21 @@ async def test_save_activity_from_text_update_maps_repository_failures_to_503(
                 raise HTTPError("activity update unavailable")
             return activity
 
-    async def fake_merge_activity_text_update(existing: Activity, _text: str) -> Activity:
-        return existing.model_copy(update={"rpe": 9})
+    async def fake_merge_activity_text_update(
+        existing: Activity,
+        _text: str,
+        *,
+        profile: AthleteProfile,
+        thresholds: list[SportThreshold],
+    ):
+        from backend.services.activity_text import ActivityTextUpdateResult
+
+        assert profile.user_id == existing.user_id
+        assert thresholds
+        return ActivityTextUpdateResult(
+            activity=existing.model_copy(update={"rpe": 9}),
+            rejected_updates=[],
+        )
 
     restore_override = _override_require_user_context(
         UserContext(
@@ -3884,6 +5135,76 @@ async def test_generate_plan_structure_persists_explicit_mixed_sport_schedule(
     }
     assert [workout.day_of_week for workout in recording_repo.created_workouts] == [1, 3, 5]
     assert [workout.week_number for workout in recording_repo.created_workouts] == [1, 1, 7]
+
+
+@pytest.mark.asyncio
+async def test_generate_plan_structure_accepts_zero_minute_rest_day(monkeypatch) -> None:
+    # Regression: the coach prescribes rest days as 0 minutes / 0 meters; rejecting
+    # zero made every explicit plan containing a rest day fail to save.
+    class RecordingRepository(EngineRepository):
+        def __init__(self) -> None:
+            self.created_plan: TrainingPlan | None = None
+            self.created_workouts: list[PlanWorkout] = []
+
+        async def create_training_plan(self, plan: TrainingPlan) -> TrainingPlan:
+            self.created_plan = plan
+            return plan.model_copy(update={"id": "plan-rest"})
+
+        async def create_plan_workouts(self, workouts: list[PlanWorkout]) -> list[PlanWorkout]:
+            self.created_workouts = workouts
+            return workouts
+
+    recording_repo = RecordingRepository()
+    api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
+        user_id="athlete-1",
+        scopes=["plans:write"],
+        client_id="test-client",
+        grant_id="grant-1",
+    )
+    monkeypatch.setattr(api_index, "repo", recording_repo)
+
+    workouts = [
+        {
+            "description": "Easy spin.",
+            "phase_name": "constrained reset",
+            "sport": "cycling",
+            "target_distance_meters": None,
+            "target_duration_minutes": 60,
+            "target_tss": None,
+            "title": "Easy ride",
+            "workout_date": "2026-10-21",
+            "workout_type": "endurance",
+        },
+        {
+            "description": "Full rest day.",
+            "phase_name": "constrained reset",
+            "sport": "rest",
+            "target_distance_meters": 0,
+            "target_duration_minutes": 0,
+            "target_tss": None,
+            "title": "Rest",
+            "workout_date": "2026-10-22",
+            "workout_type": "rest",
+        },
+    ]
+
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/api/engine/generate-plan-structure",
+            json={"title": "Reset block", "training_model": "performance", "workouts": workouts},
+        )
+
+    api_index.app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json()["workouts_created"] == 2
+    rest = recording_repo.created_workouts[1]
+    assert rest.workout_type == "rest"
+    assert rest.target_duration_minutes == 0
+    assert rest.target_distance_meters == 0
+    assert recording_repo.created_plan is not None
+    assert recording_repo.created_plan.weekly_hours_target == 1.0
 
 
 @pytest.mark.asyncio
@@ -4570,3 +5891,539 @@ async def test_chat_turn_lease_acquire_and_release(model_state_chat_service_fixt
     assert renewed.json()["lease_expires_at"] == "2026-07-10T00:00:00Z"
     assert released.status_code == 200
     assert released.json()["lease_id"] is None
+
+
+def _make_no_such_key_error() -> botocore.exceptions.ClientError:
+    return botocore.exceptions.ClientError(
+        {"Error": {"Code": "NoSuchKey", "Message": "The specified key does not exist."}},
+        "GetObject",
+    )
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_file_returns_404_on_no_such_key(
+    auth_service_fixture, monkeypatch
+) -> None:
+    async def mock_download_raises(*, user_id: str, object_key: str) -> bytes:
+        raise _make_no_such_key_error()
+
+    monkeypatch.setattr("api.index.r2_service.download_file_bytes", mock_download_raises)
+
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        session_response = await client.post(
+            "/api/oauth/browser-session",
+            json={"access_token": "supabase-access-token"},
+        )
+        set_cookie = session_response.headers["set-cookie"]
+        cookie_value = set_cookie.split("coach_browser_session=")[1].split(";")[0]
+        token_body = (
+            await client.post(
+                "/api/oauth/browser-token",
+                headers=browser_session_cookie_header(cookie_value),
+            )
+        ).json()
+
+        response = await client.post(
+            "/api/engine/process-uploaded-file",
+            json={
+                "content_type": "application/vnd.garmin.fit",
+                "filename": "ride.fit",
+                "object_key": "users/athlete-1/chat-attachment/2024/01/01/ride.fit",
+            },
+            headers={"Authorization": f"Bearer {token_body['access_token']}"},
+        )
+
+    assert response.status_code == 404
+    detail = response.json()["detail"]
+    assert "Could not resolve the file reference" in detail
+    # Must steer the coach away from retrying: a retry re-sends the same failing
+    # reference and spends one of the turn's few tool rounds (Sentry 7633993901).
+    assert "Do not retry" in detail
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_zip_returns_404_on_no_such_key(
+    auth_service_fixture, monkeypatch
+) -> None:
+    async def mock_download_raises(*, user_id: str, object_key: str) -> bytes:
+        raise _make_no_such_key_error()
+
+    monkeypatch.setattr("api.index.r2_service.download_file_bytes", mock_download_raises)
+
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        session_response = await client.post(
+            "/api/oauth/browser-session",
+            json={"access_token": "supabase-access-token"},
+        )
+        set_cookie = session_response.headers["set-cookie"]
+        cookie_value = set_cookie.split("coach_browser_session=")[1].split(";")[0]
+        token_body = (
+            await client.post(
+                "/api/oauth/browser-token",
+                headers=browser_session_cookie_header(cookie_value),
+            )
+        ).json()
+
+        response = await client.post(
+            "/api/engine/process-uploaded-zip",
+            json={
+                "content_type": "application/zip",
+                "filename": "rides.zip",
+                "object_key": "users/athlete-1/chat-attachment/2024/01/01/rides.zip",
+            },
+            headers={"Authorization": f"Bearer {token_body['access_token']}"},
+        )
+
+    assert response.status_code == 404
+    detail = response.json()["detail"]
+    assert "Could not resolve the file reference" in detail
+    # Must steer the coach away from retrying: a retry re-sends the same failing
+    # reference and spends one of the turn's few tool rounds (Sentry 7633993901).
+    assert "Do not retry" in detail
+
+
+# --- Course uploads ------------------------------------------------------------
+#
+# A course is a route the athlete plans to ride or run. It must never reach the
+# training log as a completed activity — see backend/services/course.py.
+
+_SAMPLE_COURSE_GPX = b"""<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk><type>cycling</type><name>Schotterfest Long</name><trkseg>
+    <trkpt lat="37.0" lon="-122.0"><ele>100</ele></trkpt>
+    <trkpt lat="37.0" lon="-122.01"><ele>160</ele></trkpt>
+    <trkpt lat="37.0" lon="-122.02"><ele>140</ele></trkpt>
+  </trkseg></trk>
+</gpx>"""
+
+
+class _CourseRepository(EngineRepository):
+    """EngineRepository plus a body weight, so cycling analysis can actually run.
+
+    Also records every create_activity call, because "no activity was written" is
+    the assertion this whole change exists for and it must be checked directly
+    rather than inferred from the response body.
+    """
+
+    def __init__(self) -> None:
+        self.created: list[Activity] = []
+
+    async def get_athlete_profile(self, user_id: str) -> AthleteProfile:
+        profile = await super().get_athlete_profile(user_id)
+        return profile.model_copy(update={"weight_kg": 72.0})
+
+    async def create_activity(
+        self, activity: Activity, *, content_hash: str | None = None
+    ) -> Activity:
+        self.created.append(activity)
+        return activity.model_copy(update={"id": "activity-1"})
+
+
+async def _post_uploaded_course(
+    monkeypatch, file_bytes: bytes, filename: str = "course.gpx"
+) -> tuple[dict[str, Any], _CourseRepository]:
+    repo = _CourseRepository()
+    monkeypatch.setattr(api_index, "repo", repo)
+
+    async def mock_download_file_bytes(*, user_id: str, object_key: str) -> bytes:
+        return file_bytes
+
+    monkeypatch.setattr("api.index.r2_service.download_file_bytes", mock_download_file_bytes)
+    restore_override = _override_require_user_context(_ZIP_TEST_USER)
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/engine/process-uploaded-file",
+                json={
+                    "content_type": "application/gpx+xml",
+                    "filename": filename,
+                    "object_key": f"users/athlete-1/chat-attachment/2024/01/01/{filename}",
+                    "public_url": f"https://cdn.example.com/{filename}",
+                },
+            )
+    finally:
+        restore_override()
+    assert response.status_code == 200
+    return response.json(), repo
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_course_never_writes_an_activity(monkeypatch) -> None:
+    body, repo = await _post_uploaded_course(monkeypatch, _SAMPLE_COURSE_GPX)
+
+    # The load-bearing assertion of this entire change.
+    assert repo.created == []
+    assert "activity" not in body
+    assert body["kind"] == "course"
+    assert body["status"] == "analyzed"
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_course_returns_terrain_and_analysis(monkeypatch) -> None:
+    body, _ = await _post_uploaded_course(monkeypatch, _SAMPLE_COURSE_GPX)
+
+    course = body["course"]
+    assert course["sport"] == "cycling"
+    assert course["name"] == "Schotterfest Long"
+    assert course["distance_meters"] > 0
+    assert course["elevation_gain_meters"] == 60.0
+    assert course["source_file_key"].endswith("course.gpx")
+
+    # EngineRepository has a cycling FTP and _CourseRepository adds a weight, so
+    # the cycling model runs end to end.
+    assert body["analysis_unavailable_reason"] is None
+    assert body["analysis"]["primary_training_emphasis"] == "climbing_power"
+    assert body["analysis"]["vam_target"] > 0
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_course_degrades_when_thresholds_are_missing(
+    monkeypatch,
+) -> None:
+    # Losing the whole upload because an athlete has not given us an FTP would be a
+    # worse answer than terrain plus an explanation.
+    class _NoThresholdRepository(_CourseRepository):
+        async def get_active_thresholds(self, user_id: str) -> list[SportThreshold]:
+            return []
+
+    repo = _NoThresholdRepository()
+    monkeypatch.setattr(api_index, "repo", repo)
+
+    async def mock_download_file_bytes(*, user_id: str, object_key: str) -> bytes:
+        return _SAMPLE_COURSE_GPX
+
+    monkeypatch.setattr("api.index.r2_service.download_file_bytes", mock_download_file_bytes)
+    restore_override = _override_require_user_context(_ZIP_TEST_USER)
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/engine/process-uploaded-file",
+                json={
+                    "content_type": "application/gpx+xml",
+                    "filename": "course.gpx",
+                    "object_key": "users/athlete-1/chat-attachment/2024/01/01/course.gpx",
+                    "public_url": None,
+                },
+            )
+    finally:
+        restore_override()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert repo.created == []
+    assert body["kind"] == "course"
+    assert body["analysis"] is None
+    assert "FTP" in body["analysis_unavailable_reason"]
+    # Terrain survives even when the model doesn't.
+    assert body["course"]["elevation_gain_meters"] == 60.0
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_zip_analyzes_a_course_member_without_saving_it(
+    monkeypatch,
+) -> None:
+    repo = _CourseRepository()
+    monkeypatch.setattr(api_index, "repo", repo)
+    zip_bytes = _make_zip({"course.gpx": _SAMPLE_COURSE_GPX, "run.gpx": _SAMPLE_GPX})
+
+    async def mock_download_file_bytes(*, user_id: str, object_key: str) -> bytes:
+        return zip_bytes
+
+    monkeypatch.setattr("api.index.r2_service.download_file_bytes", mock_download_file_bytes)
+    restore_override = _override_require_user_context(_ZIP_TEST_USER)
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/engine/process-uploaded-zip",
+                json={
+                    "content_type": "application/zip",
+                    "filename": "export.zip",
+                    "object_key": "users/athlete-1/chat-attachment/2024/01/01/export.zip",
+                    "public_url": "https://cdn.example.com/export.zip",
+                },
+            )
+    finally:
+        restore_override()
+
+    assert response.status_code == 200
+    processed = response.json()["processed"]
+    kinds = sorted(entry["kind"] for entry in processed)
+    assert kinds == ["activity", "course"]
+    # The recorded run is saved; the course is not.
+    assert len(repo.created) == 1
+    assert repo.created[0].source == "gpx_upload"
+
+    # The archive path must carry the same analysis as a single-file upload, not
+    # just the discriminator — a course entry stripped of its terrain would satisfy
+    # the kind assertion above while telling the coach nothing.
+    course_entry = next(entry for entry in processed if entry["kind"] == "course")
+    assert course_entry["course"]["sport"] == "cycling"
+    assert course_entry["course"]["elevation_gain_meters"] == 60.0
+    assert course_entry["analysis"]["primary_training_emphasis"] == "climbing_power"
+
+
+@pytest.mark.asyncio
+async def test_saved_activity_response_carries_the_activity_kind_discriminator(
+    monkeypatch,
+) -> None:
+    # Pairs with kind: "course". Additive, so nothing that reads "activity" or
+    # "status" today has to change.
+    body, repo = await _post_uploaded_course(monkeypatch, _SAMPLE_GPX, filename="run.gpx")
+
+    assert body["kind"] == "activity"
+    assert body["status"] == "saved"
+    assert len(repo.created) == 1
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_course_admits_a_lookup_failure_instead_of_blaming_the_athlete(
+    monkeypatch,
+) -> None:
+    # During an outage both fetches come back empty. Telling the athlete to supply an
+    # FTP they already gave us, on every upload, would be a falsehood.
+    class _BrokenRepository(_CourseRepository):
+        async def get_athlete_profile(self, user_id: str) -> AthleteProfile:
+            raise httpx.ConnectError("supabase unreachable")
+
+        async def get_active_thresholds(self, user_id: str) -> list[SportThreshold]:
+            raise httpx.ConnectError("supabase unreachable")
+
+    repo = _BrokenRepository()
+    monkeypatch.setattr(api_index, "repo", repo)
+
+    async def mock_download_file_bytes(*, user_id: str, object_key: str) -> bytes:
+        return _SAMPLE_COURSE_GPX
+
+    monkeypatch.setattr("api.index.r2_service.download_file_bytes", mock_download_file_bytes)
+    restore_override = _override_require_user_context(_ZIP_TEST_USER)
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/engine/process-uploaded-file",
+                json={
+                    "content_type": "application/gpx+xml",
+                    "filename": "course.gpx",
+                    "object_key": "users/athlete-1/chat-attachment/2024/01/01/course.gpx",
+                    "public_url": None,
+                },
+            )
+    finally:
+        restore_override()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["kind"] == "course"
+    assert "FTP" not in body["analysis_unavailable_reason"]
+    assert "couldn't be read" in body["analysis_unavailable_reason"]
+    # Terrain is unaffected by the outage.
+    assert body["course"]["elevation_gain_meters"] == 60.0
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_course_survives_an_athlete_with_no_profile_row(
+    monkeypatch,
+) -> None:
+    # get_athlete_profile raises RecordNotFoundError rather than returning None, and
+    # RecordNotFoundError is a LookupError caught by no DB-fault class and no
+    # registered exception handler. Sharing one try with the threshold fetch turned a
+    # brand-new athlete's first course upload into a 500 — losing the upload the
+    # degradation path exists to protect, for exactly the people most likely to be
+    # uploading a goal event's course file.
+    class _NoProfileRepository(_CourseRepository):
+        async def get_athlete_profile(self, user_id: str) -> AthleteProfile:
+            raise RecordNotFoundError(f"No athlete profile found for user '{user_id}'.")
+
+    repo = _NoProfileRepository()
+    monkeypatch.setattr(api_index, "repo", repo)
+
+    async def mock_download_file_bytes(*, user_id: str, object_key: str) -> bytes:
+        return _SAMPLE_COURSE_GPX
+
+    monkeypatch.setattr("api.index.r2_service.download_file_bytes", mock_download_file_bytes)
+    restore_override = _override_require_user_context(_ZIP_TEST_USER)
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/engine/process-uploaded-file",
+                json={
+                    "content_type": "application/gpx+xml",
+                    "filename": "course.gpx",
+                    "object_key": "users/athlete-1/chat-attachment/2024/01/01/course.gpx",
+                    "public_url": None,
+                },
+            )
+    finally:
+        restore_override()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert repo.created == []
+    assert body["kind"] == "course"
+    assert body["course"]["elevation_gain_meters"] == 60.0
+    # No profile means no body weight, so the cycling model can't run — but that is
+    # reported, not raised.
+    assert "body weight" in body["analysis_unavailable_reason"]
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_course_degrades_when_the_database_is_unavailable(
+    monkeypatch,
+) -> None:
+    # The catch in _athlete_context_for_course deliberately departs from the
+    # AGENTS.md rule that PostgRESTAPIError reaches the centralized handler. Without
+    # a test, a future narrowing of that except tuple turns a transient DB blip into
+    # a 5xx that loses the athlete's upload.
+    class _BrokenRepository(_CourseRepository):
+        async def get_athlete_profile(self, user_id: str) -> AthleteProfile:
+            raise PostgRESTAPIError({"message": "connection refused", "code": "08006"})
+
+        async def get_active_thresholds(self, user_id: str) -> list[SportThreshold]:
+            raise PostgRESTAPIError({"message": "connection refused", "code": "08006"})
+
+    repo = _BrokenRepository()
+    monkeypatch.setattr(api_index, "repo", repo)
+
+    async def mock_download_file_bytes(*, user_id: str, object_key: str) -> bytes:
+        return _SAMPLE_COURSE_GPX
+
+    monkeypatch.setattr("api.index.r2_service.download_file_bytes", mock_download_file_bytes)
+    restore_override = _override_require_user_context(_ZIP_TEST_USER)
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/engine/process-uploaded-file",
+                json={
+                    "content_type": "application/gpx+xml",
+                    "filename": "course.gpx",
+                    "object_key": "users/athlete-1/chat-attachment/2024/01/01/course.gpx",
+                    "public_url": None,
+                },
+            )
+    finally:
+        restore_override()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert repo.created == []
+    # Terrain is unaffected by the outage.
+    assert body["course"]["elevation_gain_meters"] == 60.0
+    # And the athlete is not told to re-enter an FTP they already gave us.
+    reason = body["analysis_unavailable_reason"]
+    assert "couldn't be read" in reason
+    assert "FTP" not in reason
+
+
+@pytest.mark.asyncio
+async def test_process_uploaded_zip_survives_a_course_member_that_cannot_be_analyzed(
+    monkeypatch,
+) -> None:
+    # The course branch's broad catch decides whether one unanalyzable route kills a
+    # 20-member archive. _athlete_context_for_course only absorbs DB faults, so
+    # anything else — a pydantic ValidationError on a malformed sport_thresholds row,
+    # say — lands here instead of in the degrade path. The sibling activity must
+    # still be processed and the failure counted as a skip, not a 500.
+    repo = _CourseRepository()
+    monkeypatch.setattr(api_index, "repo", repo)
+
+    def explode(*_args: object, **_kwargs: object) -> dict[str, object]:
+        raise ValueError("malformed threshold row")
+
+    monkeypatch.setattr(api_index, "build_course_payload", explode)
+
+    zip_bytes = _make_zip({"course.gpx": _SAMPLE_COURSE_GPX, "run.gpx": _SAMPLE_GPX})
+
+    async def mock_download_file_bytes(*, user_id: str, object_key: str) -> bytes:
+        return zip_bytes
+
+    monkeypatch.setattr("api.index.r2_service.download_file_bytes", mock_download_file_bytes)
+    restore_override = _override_require_user_context(_ZIP_TEST_USER)
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/engine/process-uploaded-zip",
+                json={
+                    "content_type": "application/zip",
+                    "filename": "export.zip",
+                    "object_key": "users/athlete-1/chat-attachment/2024/01/01/export.zip",
+                    "public_url": "https://cdn.example.com/export.zip",
+                },
+            )
+    finally:
+        restore_override()
+
+    assert response.status_code == 200
+    body = response.json()
+    # The recorded run survives; the course is skipped rather than saved.
+    assert [entry["kind"] for entry in body["processed"]] == ["activity"]
+    assert body["skipped_count"] == 1
+    assert len(repo.created) == 1
+
+
+def test_chat_service_shares_the_process_supabase_repository() -> None:
+    # #556: one async Supabase client per process; chat persistence must not build its own.
+    assert api_index.chat_service._repo is api_index.repo
+
+
+@pytest.mark.asyncio
+async def test_save_activity_from_text_cannot_open_strava_activity(monkeypatch) -> None:
+    from backend.services import activity_text
+
+    canary = "STRAVA_ACTIVITY_UPDATE_AI_CANARY_998877"
+
+    class ActivityRepository(EngineRepository):
+        def __init__(self) -> None:
+            self.update_called = False
+
+        async def get_activity(self, user_id: str, activity_id: str) -> Activity:
+            return Activity(
+                id=activity_id,
+                user_id=user_id,
+                sport="cycling",
+                activity_date=datetime.fromisoformat("2026-06-13T00:00:00+00:00").date(),
+                source="strava_sync",
+                athlete_notes=canary,
+                raw_extraction={"strava_summary": {"name": canary}},
+            )
+
+        async def update_activity(self, activity: Activity) -> Activity:
+            self.update_called = True
+            return activity
+
+    async def unexpected_merge(*_args, **_kwargs):
+        raise AssertionError("Strava activity reached OpenAI-backed text merge")
+
+    repository = ActivityRepository()
+    restore_override = _override_require_user_context(
+        UserContext(
+            user_id="athlete-1",
+            scopes=["activities:write"],
+            client_id="test-client",
+            grant_id="grant-1",
+        )
+    )
+    monkeypatch.setattr(api_index, "repo", repository)
+    monkeypatch.setattr(activity_text, "merge_activity_text_update", unexpected_merge)
+
+    try:
+        transport = ASGITransport(app=api_index.app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/engine/save-activity-from-text",
+                json={"activity_id": canary, "text": "Add private notes."},
+            )
+    finally:
+        restore_override()
+
+    assert response.status_code == 404
+    assert repository.update_called is False
+    assert canary not in response.text
+    assert "strava_sync" not in response.text
