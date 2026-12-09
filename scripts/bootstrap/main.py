@@ -420,7 +420,7 @@ def _print_summary(  # noqa: PLR0913
     print(f"  Strava client ID     : {_present('STRAVA_CLIENT_ID')}")
     print(f"  Strava secret        : {_present('STRAVA_CLIENT_SECRET')}")
     print(f"  Strava token key     : {_present('STRAVA_TOKEN_ENCRYPTION_SECRET')}")
-    print(f"  Strava enabled       : {_present('STRAVA_INTEGRATION_ENABLED')}")
+    print(f"  Strava enabled       : {env_vars.get('STRAVA_INTEGRATION_ENABLED', 'false')}")
     print(f"  Sentry server DSN    : {_present('SENTRY_DSN')}")
     print(f"  Sentry browser DSN   : {_present('NEXT_PUBLIC_SENTRY_DSN')}")
     print(f"  Sentry source maps   : {_present('SENTRY_AUTH_TOKEN')}")

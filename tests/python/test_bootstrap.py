@@ -962,6 +962,15 @@ def test_build_env_vars_explicitly_disables_strava_when_disabled() -> None:
     assert env_vars["STRAVA_INTEGRATION_ENABLED"] == "false"
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_print_summary_reports_strava_flag_value(enabled: bool, capsys) -> None:
+    settings = _settings(strava_integration_enabled=enabled)
+    supabase = _supabase_dict() | {"ref": "local-fixture"}
+    env_vars = bootstrap_main._build_env_vars("prod", "", "jwt", supabase, _r2_dict(), settings)
+    bootstrap_main._print_summary("prod", supabase, _r2_dict(), "", [], env_vars)
+    assert f"Strava enabled       : {str(enabled).lower()}" in capsys.readouterr().out
+
+
 def test_build_env_vars_writes_auth_token_with_only_the_public_dsn() -> None:
     # Source-map upload should be provisioned for a browser-only Sentry setup, not just
     # when the server DSN is present — guards the `or sentry_public_dsn` half of the gate.
