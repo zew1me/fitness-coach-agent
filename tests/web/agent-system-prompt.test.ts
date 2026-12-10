@@ -518,7 +518,10 @@ describe("buildCoachSystemPrompt", () => {
     );
     // Cited, never fabricated; search when the cache does not cover it.
     expect(prompt).toContain(
-      "when they do not and no other source is in context, use web search to find a reputable clinical source. Never fabricate or guess a citation",
+      "When a reputable source covers the question, give brief general, evidence-based context",
+    );
+    expect(prompt).toContain(
+      "when they do not and no other applicable source is in context, use web search if available to find a reputable clinical source. Never fabricate or guess a citation",
     );
     expect(prompt).toContain(
       "Never tell the athlete to change, split, skip or re-time a prescribed dose themselves, and never give a personal supplement amount",
@@ -537,6 +540,17 @@ describe("buildCoachSystemPrompt", () => {
     ]) {
       expect(prompt).toContain(doi);
     }
+  });
+
+  it("defers dosing details when no reputable source is available", () => {
+    const prompt = buildLeadCoachPrompt(context);
+
+    expect(prompt).toContain(
+      "If no applicable source is available after checking the cache and context, and web search is unavailable, fails, or finds no applicable reputable source",
+    );
+    expect(prompt).toContain(
+      "say you could not verify the dosing or timing context. Omit unverified dosing or timing claims, defer those details to the clinician, and continue with safe training advice based on the athlete's own data and reported patterns.",
+    );
   });
 
   it("anchors Recent HRV summary to athlete-local asOfDate, uses hrv_history baseline, and omits stale or future readings", () => {
