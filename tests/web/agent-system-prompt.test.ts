@@ -434,6 +434,9 @@ describe("buildCoachSystemPrompt", () => {
     expect(data.expired.map((entry) => entry.id)).toEqual(["trip"]);
     expect(data.active.map((entry) => entry.id)).toEqual(["knee"]);
     expect(prompt).toContain("are no longer in force");
+    expect(prompt).toContain(
+      "as a constraint with effectiveFrom and an inclusive effectiveUntil ISO date",
+    );
   });
 
   it("states that no memory is saved when there are no active records", () => {
