@@ -2496,9 +2496,10 @@ async def _load_inputs(
     from backend.engine.load_progression import effective_weekly_hours, observed_tss_per_hour
 
     cutoff = datetime.now(UTC).date() - timedelta(days=_LOAD_DENSITY_LOOKBACK_DAYS)
-    activities = await repo.list_activities(user_id, limit=_LOAD_DENSITY_ACTIVITY_LIMIT)
     density = observed_tss_per_hour(
-        [(a.tss, a.duration_seconds) for a in activities if a.activity_date >= cutoff]
+        await repo.list_activity_load_samples(
+            user_id, since=cutoff, limit=_LOAD_DENSITY_ACTIVITY_LIMIT
+        )
     )
     hours = effective_weekly_hours(
         profile.weekly_available_hours, schedule.weekly_pattern if schedule else None

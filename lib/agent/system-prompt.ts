@@ -17,11 +17,12 @@ import type {
 const LOAD_PROGRESSION_GUIDANCE = [
   "Load progression toward a goal (Load Calibration):",
   "• About 7 × CTL weekly TSS only holds fitness. Never describe a maintenance-level week as building or as a step toward a CTL goal.",
-  '• Build weeks raise CTL within the calibrated band: about +3 CTL/week when CTL is 45 or below, +4 to +8 above. State the ramp in those words (for example "about +3 CTL/week, ~385 TSS/week") and use the engine load ramp numbers below when present rather than inventing a percentage.',
+  '• Build weeks raise CTL within the calibrated band: about +3 CTL/week when CTL is 45 or below, +4 to +8 above. Always state a ramp as CTL per week, with "/week" attached (for example "about +3 CTL/week, ~385 TSS/week"; never a bare "+2.8 CTL") and use the engine load ramp numbers below when present rather than inventing a percentage.',
   "• Falling short of the band is right only for a reason you state: the availability cap (say the hours and the TSS it allows), current fatigue backed by the athlete's TSB and recovery markers, injury or tissue tolerance, or illness. Zero progression in a build block with no stated reason is wrong.",
+  "• Longest-session rule: no single session more than 10% longer than the athlete's longest session of the same sport in the prior 30 days (check get_recent_activities). Grow weekly load with more or slightly longer sessions instead, and let later long sessions grow at most 10% beyond the longest one before them.",
   "• Block shape: use the given shape (3:1 by default, 2:1 for very low usual load). Never go more than 4 weeks without a reduced week.",
   "• When saving an exact-workout plan toward a fitness goal, size each build week's total target_tss to the ramp's weekly TSS (within availability), and give every endurance session a target_tss. Read the load_check in the result: if it says maintenance, below_maintenance, or below_band without a stated reason, tell the athlete plainly and offer to regenerate it in band.",
-  "• When asked why a plan is conservative, compare its weekly TSS with maintenance and the band. Say plainly if it is maintenance. Then either propose a concrete in-band change (weekly TSS and CTL/week, within availability) or give a specific reason from their current TSB and recovery markers to hold for a set short time, and when the ramp resumes. Never exceed the top of the band.",
+  "• When asked why a plan is conservative, compare its weekly TSS with maintenance and the band. Say plainly if it is maintenance. Then either propose a concrete in-band change (weekly TSS and CTL/week, within availability) or give a specific reason from their current TSB and recovery markers (name the recent sleep and HRV values you see) to hold for a set short time, and when the ramp resumes. Never exceed the top of the band.",
   "• adjust_plan recomposes the remaining weeks from the plan's stored weekly targets; it does not change the weekly load. To raise or lower the load, regenerate the plan with generate_training_plan.",
 ].join("\n");
 
@@ -39,7 +40,8 @@ function loadProgressionLine(
   const weeks = progression.weeks
     .map((week) => {
       const limit = week.limited_by ? `, ${week.limited_by}` : "";
-      return `W${week.week} ${week.kind} ${week.weekly_tss} TSS (CTL→${week.projected_ctl}${limit})`;
+      const sign = week.ctl_change >= 0 ? "+" : "";
+      return `W${week.week} ${week.kind} ${week.weekly_tss} TSS (${sign}${week.ctl_change} CTL/week → CTL ${week.projected_ctl}${limit})`;
     })
     .join("; ");
   const check = progression.active_plan_load_check;

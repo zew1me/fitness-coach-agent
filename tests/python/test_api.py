@@ -161,6 +161,9 @@ class EngineRepository:
     async def list_activities(self, user_id: str, *, sport=None, limit: int = 50):
         return []
 
+    async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+        return []
+
     async def create_activity(
         self, activity: Activity, *, content_hash: str | None = None
     ) -> Activity:

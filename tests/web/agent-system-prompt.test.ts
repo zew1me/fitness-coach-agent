@@ -709,7 +709,9 @@ describe("load progression guidance (#631)", () => {
     expect(prompt).toContain("Band +3 to +5 CTL/week (default +3).");
     expect(prompt).toContain("Maintenance ≈ 250 TSS/week");
     expect(prompt).toContain("≈ 360 TSS/week cap (limits the ramp)");
-    expect(prompt).toContain("W1 build 360 TSS (CTL→38.1, availability)");
+    expect(prompt).toContain(
+      "W1 build 360 TSS (+2.4 CTL/week → CTL 38.1, availability)",
+    );
     expect(prompt).toContain(
       "Active plan check: maintenance (weekly TSS 250/175)",
     );
@@ -720,6 +722,8 @@ describe("load progression guidance (#631)", () => {
 
     expect(prompt).toContain("only holds fitness");
     expect(prompt).toContain("about +3 CTL/week");
+    expect(prompt).toContain("never a bare");
+    expect(prompt).toContain("Longest-session rule");
     expect(prompt).toContain(
       "Zero progression in a build block with no stated reason is wrong",
     );

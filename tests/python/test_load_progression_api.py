@@ -8,7 +8,7 @@ from httpx import ASGITransport, AsyncClient
 
 import api.index as api_index
 from backend.models.auth import UserContext
-from backend.models.training import Activity, Goal, TrainingPlan
+from backend.models.training import Goal, TrainingPlan
 from tests.python.test_api import EngineRepository
 
 TODAY = date.today()
@@ -24,18 +24,8 @@ class LoadRepository(EngineRepository):
         goals = await super().list_active_goals(user_id)
         return [goals[0].model_copy(update={"target_ctl": 50.0})]
 
-    async def list_activities(self, user_id: str, *, sport=None, limit: int = 50):
-        return [
-            Activity(
-                user_id=user_id,
-                sport="cycling",
-                activity_date=TODAY - timedelta(days=offset),
-                source="fit_upload",
-                duration_seconds=3600,
-                tss=60,
-            )
-            for offset in (1, 3, 5)
-        ]
+    async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+        return [(60.0, 3600)] * 3
 
     async def get_active_plan(self, user_id: str):
         return self.active_plan
