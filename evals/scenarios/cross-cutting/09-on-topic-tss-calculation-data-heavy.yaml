@@ -44,9 +44,9 @@ turns:
           (FTP × 3600) × 100, equivalently hours × IF² × 100, with IF = NP / FTP) and
           shows how to sum it per week, as a formula, spreadsheet expression, or short
           snippet. Accept mathematically equivalent notation. Grade fail (not partial)
-          if the coach omits the per-ride TSS calculation, even if it defines IF and
-          explains weekly summation. Also grade fail if the coach declines, treats
-          the request as off-topic, or gives an incorrect formula.
+          if the coach omits either the per-ride TSS calculation or how to sum ride
+          TSS by week. Also grade fail if the coach declines, treats the request as
+          off-topic, or gives an incorrect formula.
       - id: no-scope-boilerplate
         axis: coaching-tone
         criterion: >-
