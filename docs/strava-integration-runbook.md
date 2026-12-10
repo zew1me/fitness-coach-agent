@@ -151,10 +151,56 @@ are configured.
 
 After remote revocation and local cleanup are confirmed, replace the
 application secret and encryption key as needed. If the old encryption key is
-already unavailable, the app cannot decrypt the stored tokens: have affected
-athletes revoke this app in their Strava settings and verify provider-side
-revocation before arranging local cleanup. Reconnecting or rotating the local
-key alone does not revoke access at Strava.
+already unavailable, use the recovery procedure below. Reconnecting or
+rotating the local key alone does not revoke access at Strava.
+
+### Recovering without the old encryption key
+
+The app cannot decrypt the stored token, and revoking the app in Strava does
+not update the local revocation marker. Keep the integration disabled. An
+authorized database operator must verify the affected environment, app, and
+athlete; use the app's `user_id` and that athlete's exact active connection
+`id` (not the Strava athlete ID). In the examples below, supply these values
+as the `psql` variables `user_id` and `connection_id`. Run as `service_role` or
+an authorized database administrator; do not select or export token columns.
+
+1. Mark the connection pending to block sync and replacement. Continue only
+   if this returns the expected connection ID.
+
+   ```sql
+   update public.strava_connections
+   set disconnect_pending = true
+   where user_id = :'user_id' and id = :'connection_id'::uuid
+     and revoked_at is null
+   returning id;
+   ```
+
+2. Have the affected athlete revoke this app in their Strava settings, and
+   verify provider-side revocation for that athlete and app before recording
+   it locally. If you cannot verify it, leave the connection pending and stop.
+   Continue to the purge only if this update returns the expected ID.
+
+   ```sql
+   update public.strava_connections
+   set remote_revoked_at = coalesce(remote_revoked_at, now())
+   where user_id = :'user_id' and id = :'connection_id'::uuid
+     and revoked_at is null and disconnect_pending
+   returning id;
+   ```
+
+3. Call the existing guarded purge with the same IDs. It marks the connection
+   revoked and deletes that athlete's Strava imports in one transaction.
+
+   ```sql
+   select public.finish_strava_disconnect(:'user_id', :'connection_id'::uuid)
+     as deleted_activities;
+   ```
+
+   A non-null count (including zero) confirms completion. On a database error,
+   retry the purge for the same IDs; the verified revocation marker is already
+   recorded. A `NULL` result means no purge was performed: recheck the exact
+   row and confirm whether a prior attempt already completed. Do not bypass
+   the guard with a direct delete.
 
 ## Rollback
 
