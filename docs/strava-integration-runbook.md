@@ -116,8 +116,13 @@ flow — there is no static dev token bypass.
    athlete can retry.
 3. On success, records remote revocation, then revokes the local connection and
    purges all `source='strava_sync'` activities in one database transaction. If
-   the purge fails, status still reports pending and retry resumes cleanup without
-   calling Strava again. The response includes `deleted_activities`.
+   the purge fails, retry resumes cleanup without calling Strava again. The
+   response includes `deleted_activities`.
+
+While the integration is enabled and configured, status reports a pending purge.
+With `STRAVA_INTEGRATION_ENABLED=false`, status instead reports not connected,
+which does **not** confirm deletion. Keep the flag off and retry using the
+[authenticated DELETE endpoint](#rotating-secrets--responding-to-a-leak).
 
 ## Rate limits
 
