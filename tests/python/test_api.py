@@ -4764,7 +4764,11 @@ async def test_generate_plan_structure_uses_goal_and_load(monkeypatch) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["target_goal"]["title"] == "Hill climb race"
-    assert body["starting_weekly_tss"] == 294
+    # CTL 42 needs ~429 TSS for +3 CTL/week; 7.5 h at the default 50 TSS/h caps it
+    # at 375, so the plan says it is availability-limited rather than flat (#631).
+    assert body["starting_weekly_tss"] == 375
+    assert body["load_progression"]["availability_limited"] is True
+    assert body["load_progression"]["weeks"][0]["limited_by"] == "availability"
     assert body["phases"]
     assert body["plan_id"] == "plan-1"
     assert body["sport"] == "running"

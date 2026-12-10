@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from backend.engine.load_progression import LoadProgression, plan_load_progression
+
 
 @dataclass(frozen=True)
 class PhaseTemplate:
@@ -108,6 +110,9 @@ class PlanSkeleton:
     start_date: date
     end_date: date
     starting_weekly_tss: float
+    # Set only for goal-directed plans (issue #631): the weekly CTL ramp the TSS
+    # targets were derived from, so callers can explain and persist it.
+    load_progression: LoadProgression | None = None
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -124,13 +129,32 @@ def build_plan_skeleton(  # noqa: PLR0913
     goal_type: str = "event",
     recovery_week_frequency: int = 4,
     start_date: date | None = None,
+    goal_directed: bool = False,
+    target_ctl: float | None = None,
+    tss_per_hour: float | None = None,
 ) -> PlanSkeleton:
     """Generate a periodized plan skeleton.
 
     For event goals, works backward from target_date.
     For maintenance/improvement, creates rolling mesocycles.
+
+    ``goal_directed`` plans (performance plans, issue #631) take their weekly TSS
+    and reduced-week cadence from ``plan_load_progression`` instead of the fixed
+    percentage ramps, so build weeks actually raise CTL toward ``target_ctl``.
+    ``recovery_week_frequency`` is ignored there: block shape follows usual load.
     """
     plan_start = start_date or date.today()
+
+    if goal_directed:
+        return _goal_directed_periodization(
+            plan_start=plan_start,
+            current_ctl=current_ctl,
+            target_ctl=target_ctl,
+            target_date=target_date if goal_type in ("event", "mountain") else None,
+            available_hours_per_week=available_hours_per_week,
+            tss_per_hour=tss_per_hour,
+            goal_type=goal_type,
+        )
 
     # Estimate starting weekly TSS from CTL (CTL ≈ average daily TSS, so weekly ≈ CTL * 7)
     starting_weekly_tss = _clamp(current_ctl * 7, 100, available_hours_per_week * 80)
@@ -290,4 +314,98 @@ def _rolling_periodization(
         start_date=plan_start,
         end_date=end_date,
         starting_weekly_tss=starting_weekly_tss,
+    )
+
+
+ROLLING_PLAN_WEEKS = 12
+_TAPER_FACTOR = 0.65
+
+
+def _event_phase_lengths(total_weeks: int) -> tuple[int, int, int, int]:
+    """Return (base, build, peak, taper) week counts that sum to ``total_weeks``."""
+    taper_weeks = 1 if total_weeks <= SHORT_EVENT_MAX_WEEKS else 2
+    loading_weeks = total_weeks - taper_weeks
+    peak_weeks = min(loading_weeks, 3, max(2, total_weeks // 6))
+    build_weeks = min(loading_weeks - peak_weeks, 6, max(4, total_weeks // 3))
+    base_weeks = loading_weeks - peak_weeks - build_weeks
+    return base_weeks, build_weeks, peak_weeks, taper_weeks
+
+
+def _phase_week(name: str, week: int, tss: float) -> PhasePlan:
+    tmpl = PHASE_TEMPLATES[name]
+    return PhasePlan(
+        name=tmpl.name,
+        start_week=week,
+        end_week=week,
+        focus=name,
+        target_weekly_tss=tss,
+        z1_z2_pct=tmpl.z1_z2_pct,
+        max_hiit_per_week=tmpl.max_hiit_per_week,
+        description=tmpl.description,
+    )
+
+
+# Keyword-only planning inputs forwarded from build_plan_skeleton; see the note there.
+def _goal_directed_periodization(  # noqa: PLR0913
+    *,
+    plan_start: date,
+    current_ctl: float,
+    target_ctl: float | None,
+    target_date: date | None,
+    available_hours_per_week: float,
+    tss_per_hour: float | None,
+    goal_type: str,
+) -> PlanSkeleton:
+    """Periodize from the Load Calibration ramp: build weeks raise CTL in band.
+
+    Event plans keep the Base → Build → Peak → Taper order; the ramp runs through
+    base and build, peak weeks hold the CTL reached, and the taper drops load. The
+    reduced-week cadence runs across all loading weeks, so no stretch longer than
+    the block shape passes without a reduced week (the taper itself is reduced).
+    """
+    if target_date is not None:
+        total_weeks = max(4, (target_date - plan_start).days // 7)
+        base_weeks, build_weeks, peak_weeks, taper_weeks = _event_phase_lengths(total_weeks)
+    else:
+        total_weeks = ROLLING_PLAN_WEEKS
+        base_weeks = total_weeks if goal_type == "maintenance" else 0
+        build_weeks = total_weeks - base_weeks
+        peak_weeks = taper_weeks = 0
+
+    loading_weeks = base_weeks + build_weeks + peak_weeks
+    progression = plan_load_progression(
+        current_ctl=current_ctl,
+        target_ctl=target_ctl,
+        available_hours=available_hours_per_week,
+        weeks=loading_weeks,
+        tss_per_hour=tss_per_hour,
+        hold_from_week=base_weeks + build_weeks + 1 if peak_weeks else None,
+    )
+
+    phases: list[PhasePlan] = []
+    last_loading_tss = progression.weeks[0].weekly_tss if progression.weeks else 0.0
+    for target in progression.weeks:
+        if target.kind == "recovery":
+            phases.append(_phase_week("recovery", target.week, target.weekly_tss))
+            continue
+        if target.week <= base_weeks:
+            name = "base"
+        elif target.week <= base_weeks + build_weeks:
+            name = "build"
+        else:
+            name = "peak"
+        phases.append(_phase_week(name, target.week, target.weekly_tss))
+        last_loading_tss = target.weekly_tss
+    phases.extend(
+        _phase_week("taper", loading_weeks + offset + 1, last_loading_tss * _TAPER_FACTOR)
+        for offset in range(taper_weeks)
+    )
+
+    return PlanSkeleton(
+        phases=phases,
+        total_weeks=total_weeks,
+        start_date=plan_start,
+        end_date=plan_start + timedelta(weeks=total_weeks),
+        starting_weekly_tss=phases[0].target_weekly_tss if phases else 0.0,
+        load_progression=progression,
     )

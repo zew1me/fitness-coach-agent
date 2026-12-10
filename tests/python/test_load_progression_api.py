@@ -1,0 +1,178 @@
+"""API wiring for the Load Calibration ramp (#631): summary guidance and plan checks."""
+
+from datetime import date, timedelta
+from typing import Any
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+import api.index as api_index
+from backend.models.auth import UserContext
+from backend.models.training import Activity, Goal, TrainingPlan
+from tests.python.test_api import EngineRepository
+
+TODAY = date.today()
+
+
+class LoadRepository(EngineRepository):
+    """CTL 42 athlete with a CTL 50 goal, 7.5 h/week, riding at ~60 TSS/h."""
+
+    def __init__(self, active_plan: TrainingPlan | None = None) -> None:
+        self.active_plan = active_plan
+
+    async def list_active_goals(self, user_id: str) -> list[Goal]:
+        goals = await super().list_active_goals(user_id)
+        return [goals[0].model_copy(update={"target_ctl": 50.0})]
+
+    async def list_activities(self, user_id: str, *, sport=None, limit: int = 50):
+        return [
+            Activity(
+                user_id=user_id,
+                sport="cycling",
+                activity_date=TODAY - timedelta(days=offset),
+                source="fit_upload",
+                duration_seconds=3600,
+                tss=60,
+            )
+            for offset in (1, 3, 5)
+        ]
+
+    async def get_active_plan(self, user_id: str):
+        return self.active_plan
+
+
+@pytest.fixture
+def as_athlete():
+    api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
+        user_id="athlete-1",
+        scopes=["plans:write"],
+        client_id="test-client",
+        grant_id="grant-1",
+    )
+    yield
+    api_index.app.dependency_overrides.clear()
+
+
+async def _post(path: str, body: dict[str, Any] | None = None) -> Any:
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        return await client.post(path, json=body or {})
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_summary_carries_ramp_guidance_and_flags_a_flat_active_plan(monkeypatch) -> None:
+    flat_plan = TrainingPlan(
+        user_id="athlete-1",
+        title="Flat",
+        plan_type="mesocycle",
+        start_date=TODAY,
+        end_date=TODAY + timedelta(weeks=4),
+        phases=[
+            {"name": "Base", "start_week": week, "target_weekly_tss": 294} for week in (1, 2, 3)
+        ]
+        + [{"name": "Recovery", "start_week": 4, "target_weekly_tss": 200}],
+    )
+    monkeypatch.setattr(api_index, "repo", LoadRepository(active_plan=flat_plan))
+
+    response = await _post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    progression = response.json()["load_progression"]
+    assert progression["target_ctl"] == 50.0
+    assert progression["maintenance_weekly_tss"] == 294
+    assert progression["tss_per_hour"] == 60.0
+    assert progression["availability_cap_weekly_tss"] == 450
+    assert progression["ramp_band_ctl_per_week"]["target"] == 3.0
+    assert progression["weeks"][0]["ctl_change"] == 3.0
+    assert progression["active_plan_load_check"]["assessment"] == "maintenance"
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_summary_omits_ramp_guidance_without_a_load_snapshot(monkeypatch) -> None:
+    class NoLoad(LoadRepository):
+        async def get_latest_load(self, user_id: str, sport: str | None = None):
+            return None
+
+    monkeypatch.setattr(api_index, "repo", NoLoad())
+
+    response = await _post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    assert response.json()["load_progression"] is None
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_explicit_plan_response_grades_weekly_load(monkeypatch) -> None:
+    monkeypatch.setattr(api_index, "repo", LoadRepository())
+    start = TODAY + timedelta(days=1)
+    workouts = [
+        {
+            "description": None,
+            "phase_name": "Build",
+            "sport": "cycling",
+            "target_distance_meters": None,
+            "target_duration_minutes": 60,
+            "target_tss": 50,
+            "title": "Easy ride",
+            "workout_date": (start + timedelta(days=7 * week)).isoformat(),
+            "workout_type": "endurance",
+        }
+        for week in range(3)
+    ] + [
+        {
+            "description": None,
+            "phase_name": "Build",
+            "sport": "cycling",
+            "target_distance_meters": None,
+            "target_duration_minutes": 90,
+            "target_tss": None,
+            "title": "Unscored ride",
+            "workout_date": (start + timedelta(days=2)).isoformat(),
+            "workout_type": "endurance",
+        },
+        {
+            "description": None,
+            "phase_name": "Build",
+            "sport": "strength",
+            "target_distance_meters": None,
+            "target_duration_minutes": 30,
+            "target_tss": None,
+            "title": "Lift",
+            "workout_date": (start + timedelta(days=3)).isoformat(),
+            "workout_type": "strength",
+        },
+    ]
+
+    response = await _post(
+        "/api/engine/generate-plan-structure",
+        {"goal_id": "goal-1", "title": "Too easy", "workouts": workouts},
+    )
+
+    assert response.status_code == 200
+    check = response.json()["load_check"]
+    assert check["assessment"] == "below_maintenance"
+    assert [week["planned_tss"] for week in check["weeks"]] == [50, 50, 50]
+    assert check["unscored_sessions"] == 1
+    assert check["maintenance_weekly_tss"] == 294
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_generated_plan_persists_ramp_and_sizes_sessions_from_it(monkeypatch) -> None:
+    class Recording(LoadRepository):
+        plan: TrainingPlan | None = None
+
+        async def create_training_plan(self, plan: TrainingPlan) -> TrainingPlan:
+            self.plan = plan
+            return plan.model_copy(update={"id": "plan-1"})
+
+    repo = Recording()
+    monkeypatch.setattr(api_index, "repo", repo)
+
+    response = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
+
+    assert response.status_code == 200
+    assert repo.plan is not None
+    stored = (repo.plan.generation_context or {})["load_progression"]
+    assert stored["tss_per_hour"] == 60.0
+    assert stored["block_shape"] == "3:1"
+    assert response.json()["load_progression"] == stored

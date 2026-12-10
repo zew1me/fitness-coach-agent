@@ -59,6 +59,14 @@ _LONG_TYPE_BY_SPORT = {
 @dataclass(frozen=True)
 class PlanComposerPolicy:
     training_model: TrainingModel = "performance"
+    # TSS one hour of easy/long work carries. Goal-directed plans pass the same
+    # density their availability cap used (issue #631), so a week's prescribed
+    # durations fit inside the hours its TSS target was sized for.
+    easy_tss_per_hour: float = _TSS_PER_HOUR_EASY
+
+    @property
+    def quality_tss_per_hour(self) -> float:
+        return max(_TSS_PER_HOUR_QUALITY, self.easy_tss_per_hour)
 
     @property
     def long_share(self) -> float:
@@ -109,7 +117,7 @@ def _rest_session() -> dict:
     }
 
 
-def _apply_override(session: dict, override: ScheduleOverride) -> dict:
+def _apply_override(session: dict, override: ScheduleOverride, policy: PlanComposerPolicy) -> dict:
     """Layer a dated schedule override onto a weekly-template session (issue #232).
 
     ``available=False`` forces a rest day on that exact date; a ``max_hours`` cap
@@ -124,7 +132,7 @@ def _apply_override(session: dict, override: ScheduleOverride) -> dict:
         return _rest_session()
     target_tss = session["target_tss"]
     if override.max_hours is not None and target_tss is not None:
-        cap_tss = override.max_hours * _TSS_PER_HOUR_EASY
+        cap_tss = override.max_hours * policy.easy_tss_per_hour
         if target_tss > cap_tss:
             scale = cap_tss / target_tss if target_tss else 0.0
             duration = session["target_duration_minutes"] or 0
@@ -170,7 +178,9 @@ def _assign_long_day(
     open_days.discard(long_day)
     long_tss = weekly_tss * policy.long_share
     long_type = _LONG_TYPE_BY_SPORT.get(sport, "endurance")
-    sessions[long_day] = _session(long_type, f"Long {sport} session", long_tss, _TSS_PER_HOUR_EASY)
+    sessions[long_day] = _session(
+        long_type, f"Long {sport} session", long_tss, policy.easy_tss_per_hour
+    )
     return long_tss
 
 
@@ -213,7 +223,7 @@ def _assign_quality_days(
             quality_type,
             f"{phase.name} {quality_type.replace('_', ' ')} intervals",
             quality_tss,
-            _TSS_PER_HOUR_QUALITY,
+            policy.quality_tss_per_hour,
         )
     return consumed
 
@@ -246,7 +256,7 @@ def _plan_week(
             easy_type,
             f"{easy_type.capitalize()} {sport}",
             remaining_tss / len(easy_days),
-            _TSS_PER_HOUR_EASY,
+            policy.easy_tss_per_hour,
         )
     if not easy_days and remaining_tss > 0 and consumed_tss > 0:
         # Availability left no room for easy days: scale the placed sessions
@@ -315,7 +325,7 @@ def compose_plan_workouts(  # noqa: PLR0913
             session = sessions[workout_date.weekday()]
             override = override_by_date.get(workout_date)
             if override is not None:
-                session = _apply_override(session, override)
+                session = _apply_override(session, override, policy)
             workouts.append(
                 PlanWorkout(
                     plan_id=plan_id,
