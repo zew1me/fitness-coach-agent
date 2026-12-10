@@ -164,6 +164,11 @@ athlete; use the app's `user_id` and that athlete's exact active connection
 as the `psql` variables `user_id` and `connection_id`. Run as `service_role` or
 an authorized database administrator; do not select or export token columns.
 
+Before starting, make sure the disabled configuration is serving all traffic
+to this database and let any OAuth callbacks already running with the enabled
+configuration finish or time out. The callback checks the flag before the
+token exchange, not when it writes the connection.
+
 1. Mark the connection pending to block sync and replacement. Continue only
    if this returns the expected connection ID.
 
@@ -196,11 +201,26 @@ an authorized database administrator; do not select or export token columns.
      as deleted_activities;
    ```
 
-   A non-null count (including zero) confirms completion. On a database error,
-   retry the purge for the same IDs; the verified revocation marker is already
-   recorded. A `NULL` result means no purge was performed: recheck the exact
-   row and confirm whether a prior attempt already completed. Do not bypass
-   the guard with a direct delete.
+   A non-null count (including zero) confirms the purge, not recovery. On a
+   database error, retry the purge for the same IDs; the verified revocation
+   marker is already recorded. A `NULL` result means no purge was performed:
+   recheck the exact row and confirm whether a prior attempt already completed.
+   Do not bypass the guard with a direct delete.
+
+4. After confirming the purge, check for an active connection for the athlete.
+   Do not rely on the profile status: it reports disconnected while the
+   integration is disabled.
+
+   ```sql
+   select id from public.strava_connections
+   where user_id = :'user_id' and revoked_at is null;
+   ```
+
+   Recovery is complete only if this returns no rows. If it returns an ID,
+   keep the integration disabled, confirm callbacks using the old configuration
+   have drained, and repeat steps 1–4 using that active connection's ID. Verify
+   provider-side revocation for the active connection; do not reuse the old
+   row's revocation marker.
 
 ## Rollback
 
