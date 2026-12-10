@@ -6,8 +6,8 @@ fixes "today", runs the orchestrator with the production model ladder, and grade
 result with hard checks plus an optional LLM-judge rubric. Each run writes a
 machine-readable `results.json` and a human `summary.md`.
 
-Evals are not a PR gate. They call real models, so they run on demand and nightly
-(`.github/workflows/evals.yml`).
+Evals are not a PR gate. They call real models, so they run only on demand: locally,
+or by hand in `.github/workflows/evals.yml`.
 
 ## Running locally
 
@@ -218,13 +218,13 @@ same directory: status changes and axis deltas).
 and fail on consecutive runs. Read a status change in the diff as a signal to rerun, not
 as a verdict.
 
-## Nightly runs
+## CI runs (manual only)
 
-`.github/workflows/evals.yml` runs every scenario at 09:17 UTC and on demand (Actions →
-Coach evals → Run workflow, with an optional scenario filter and judge toggle). It starts
-a minimal local Supabase inside the runner, restores earlier results from the Actions
-cache so the summary diffs against the previous run, writes `summary.md` to the job
-summary, and uploads the run directory as an artifact. It needs the repository secrets
+`.github/workflows/evals.yml` has no schedule, to keep model spend under control. Start it
+by hand (Actions → Coach evals → Run workflow, with an optional scenario filter and judge
+toggle). It starts a minimal local Supabase inside the runner, restores earlier results
+from the Actions cache so the summary diffs against the previous run, writes `summary.md`
+to the job summary, and uploads the run directory as an artifact. It needs the repository secrets
 `OPENAI_API_KEY` and `TAVILY_API_KEY`.
 
 ## Private fixture store
@@ -305,7 +305,7 @@ These are named `PRIVATE_FIXTURES_*`, not `EVAL_*`, on purpose: the eval harness
 reach an eval run: the env-file allowlist excludes them, and `bun run eval` also removes any
 `PRIVATE_FIXTURES_*` that are exported in the shell before it does anything else. Only `EVAL_PRIVATE_PREFIX`, which is not a secret, is shared.
 
-Not wired into CI yet: the nightly workflow, pre-commit and pre-push do not pull or run
+Not wired into CI yet: the eval workflow, pre-commit and pre-push do not pull or run
 anything from the store.
 
 ## Replay Set v1 (#613)
