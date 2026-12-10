@@ -149,16 +149,30 @@ reset; retry with the same continuation.
 ## Rotating secrets / responding to a leak
 
 On a suspected token leak, first disable new connections and pulls
-(`STRAVA_INTEGRATION_ENABLED=false`). Keep the existing
-`STRAVA_TOKEN_ENCRYPTION_SECRET` until affected connections have been revoked.
-The authenticated `DELETE /api/strava/connection` endpoint still works while
-sync is disabled, as long as the application credentials and encryption key
-are configured.
+(`STRAVA_INTEGRATION_ENABLED=false`). Confirm the disabled configuration is
+serving all traffic to the affected database and let any OAuth callbacks
+started under the enabled configuration finish or time out. Revoke affected
+connections and confirm their local cleanup. The authenticated
+`DELETE /api/strava/connection` endpoint still works while sync is disabled,
+as long as the application credentials and encryption key are configured.
 
-After remote revocation and local cleanup are confirmed, replace the
-application secret and encryption key as needed. If the old encryption key is
-already unavailable, use the recovery procedure below. Reconnecting or
-rotating the local key alone does not revoke access at Strava.
+The encryption key is shared by all connection rows written by that environment;
+replacing it makes every remaining token encrypted with the old key unreadable.
+There is no in-place key migration in this release. Before replacing the key,
+have an authorized database operator inventory all active connections, including
+pending disconnects, without reading token columns:
+
+```sql
+select user_id, id from public.strava_connections
+where revoked_at is null;
+```
+
+Keep the old key and leave sync disabled until **every** connection in this
+inventory has been revoked at Strava and purged locally using the disconnect
+flow. If the old key is already unavailable, use the recovery procedure below
+for each connection. Rerun the inventory and require zero rows before replacing
+the key. Reconnecting or replacing the key alone does not revoke access at
+Strava.
 
 ### Recovering without the old encryption key
 
