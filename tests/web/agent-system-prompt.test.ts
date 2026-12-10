@@ -542,6 +542,17 @@ describe("buildCoachSystemPrompt", () => {
     }
   });
 
+  it("keeps testosterone peak and trough timing specific to formulation and route", () => {
+    const prompt = buildLeadCoachPrompt(context);
+
+    expect(prompt).not.toContain(
+      "weekly testosterone injections peaking a few days after the shot",
+    );
+    expect(prompt).toContain(
+      "peak and trough timing for testosterone injections depends on the formulation and route, so don't assume specific timing when those are unknown",
+    );
+  });
+
   it("defers dosing details when no reputable source is available", () => {
     const prompt = buildLeadCoachPrompt(context);
 
