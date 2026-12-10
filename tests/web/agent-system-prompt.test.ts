@@ -398,6 +398,9 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("take precedence over the profile display name");
     expect(prompt).toContain("Never infer pronouns from biological sex");
     expect(prompt).toContain("Never write bracketed placeholders");
+    expect(prompt).toContain(
+      "always save them with update_coaching_memory as one preference record with pinned=true",
+    );
     expect(prompt).toContain("No coaching-memory follow-up is due this turn.");
   });
 
