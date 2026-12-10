@@ -461,6 +461,10 @@ nothing is resolved server-side. The coach is told that an expired record must
 not shape today's advice, and that in the same reply it either resolves the
 record by id or asks one brief confirmation. A record without `effectiveUntil`,
 such as an ongoing injury, stays in force until the athlete says otherwise.
+Expiry only works if a dated constraint is stored with its end date, so the
+coach is also told to save travel, illness and short breaks as a `constraint`
+with `effectiveFrom` and `effectiveUntil` (a first slice of #563's proactive
+writes); dated availability still goes through `update_schedule`.
 The planner and specialists receive raw records, so the orchestrator adds
 `expired: true` to the same records before briefing them
 (`annotateMemoryExpiry`).
