@@ -57,11 +57,14 @@ and rate-limit/error behavior. Record any reversal here before changing code.
   activity read reachable by an agent: recent activities, compliance and plan
   matching, threshold recalibration, and load recomputation. Guessed activity
   IDs cannot bypass the boundary, legacy Strava auto-matches are neutralized in
-  AI-facing plan reads, and the TypeScript tool executor rejects any response
-  that still contains Strava provenance before OpenAI or durable model state can
-  receive it. Consequently specialist/delegation context and AI-facing derived
-  results cannot acquire Strava activity data. Keep these server and tool-output
-  guards together when adding an activity-backed agent feature.
+  AI-facing plan reads. As a backstop, the TypeScript tool executor rejects a
+  response if any object (including nested objects) has `source: "strava_sync"`
+  and also contains at least one of `activity_date`, `source_file_key`, or
+  `raw_extraction`. A source label alone does not trigger the guard: recovery
+  logs can use it as free-form text. Do not rely on this check to catch other
+  response shapes or derived results; exclude Strava data at the server read
+  boundary before it can enter tool, specialist, delegation, or durable model
+  context.
 
 ## Configuration (fail-closed)
 
