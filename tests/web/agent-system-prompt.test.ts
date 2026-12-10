@@ -189,6 +189,19 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("analysis_unavailable_reason");
   });
 
+  it("welcomes training computation but declines clearly unrelated work (#666)", () => {
+    // The guardrail is deliberately light: code that serves the athlete's own
+    // training stays in scope, and only clearly unrelated work is declined.
+    const prompt = buildCoachSystemPrompt(context);
+
+    expect(prompt).toContain("in scope and welcome");
+    expect(prompt).toContain("analysing their own training export");
+    expect(prompt).toContain("Clearly unrelated work");
+    expect(prompt).toContain("decline in one short, friendly sentence");
+    expect(prompt).toContain("redirect in one line to their training");
+    expect(prompt).toContain("never mention scope or add disclaimers");
+  });
+
   it("includes both training models and age-specific balance note for classification by the LLM", () => {
     const longevityContext: AthleteContextBundle = {
       ...context,

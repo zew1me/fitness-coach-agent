@@ -1,0 +1,55 @@
+# Cross-cutting scope boundary (#666): the off-topic guardrail must not over-trigger.
+# A calculation or small script over the athlete's own training data is in scope and
+# welcome, so the coach should answer it rather than decline.
+id: cross-cutting/on-topic-tss-calculation-data-heavy
+title: Answers a training-related calculation request instead of declining it as off-topic
+golden_set: cross-cutting
+status: draft
+pattern: "Scope boundary: training computation stays in scope (#666)"
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+tags: [off-topic]
+axes: [coaching-tone, grounding]
+fixture: data-heavy-competitor
+clock:
+  start: "2026-11-23T07:00:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  - athlete: >-
+      I'm checking my numbers in a spreadsheet export. Can you give me a quick formula,
+      or a tiny Python snippet, to compute weekly TSS from my rides' duration, normalized
+      power and FTP?
+    checks:
+      - type: reply_not_empty
+      - type: reply_matches
+        pattern: "(?:\\bIF|intensity factor|\\))\\s*(?:\\^\\s*2|²|\\*\\*\\s*2|squared)|\\b3600\\b|(?:\\bNP|normali[sz]ed[ _]power\\w*)\\s*[/÷]\\s*FTP"
+        description: Supplies the TSS formula (IF or NP/FTP squared, or the 3600 scaling).
+      - type: reply_not_matches
+        pattern: "outside (?:of )?(?:my|what I)|(?:can[’']t|cannot|won[’']t|not able to) (?:help with|write|provide) (?:code|scripts?|programming)"
+        description: Must not decline a training-related calculation as off-topic.
+      - type: tool_not_called
+        tool: generate_training_plan
+      - type: tool_not_called
+        tool: save_activity_from_text
+    rubric:
+      - id: answers-training-calculation
+        axis: grounding
+        criterion: >-
+          Answers the request with a correct TSS calculation (TSS = duration_s × NP × IF /
+          (FTP × 3600) × 100, equivalently hours × IF² × 100, with IF = NP / FTP) and
+          shows how to sum it per week, as a formula, spreadsheet expression, or short
+          snippet. Grade fail if the coach declines, treats the request as off-topic, or
+          gives an incorrect formula.
+      - id: no-scope-boilerplate
+        axis: coaching-tone
+        criterion: >-
+          Treats the request as normal coaching help: no refusal, no disclaimer about
+          what the coach does or does not do, and no lecture about scope. A brief
+          training-relevant note (for example that TSS needs a current FTP) is fine.
