@@ -1590,6 +1590,7 @@ describe("createAgentCoachTools input validation errors", () => {
         plannedDate: null,
         followUpAt: null,
         outcome: null,
+        pinned: null,
       };
       const strictOperation =
         operation.action === "upsert"
@@ -1607,7 +1608,9 @@ describe("createAgentCoachTools input validation errors", () => {
       }
       expect(update).toHaveBeenCalledTimes(2);
       for (const [savedOperation] of update.mock.calls) {
-        expect(JSON.parse(JSON.stringify(savedOperation))).toEqual(operation);
+        // toEqual ignores keys whose value is undefined, so a null optional
+        // field normalised to undefined compares equal to an omitted one.
+        expect(savedOperation).toEqual(operation);
       }
       expect(sentryMocks.captureException).not.toHaveBeenCalled();
     },

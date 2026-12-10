@@ -19,7 +19,11 @@ import {
   ToolRoundBudget,
 } from "../../lib/agent/tool-round-budget";
 
-import { athleteContextFixture, dataChangesFixture } from "./agent-fixtures";
+import {
+  athleteContextFixture,
+  dataChangesFixture,
+  memoryRecord,
+} from "./agent-fixtures";
 
 type AgentEvent = {
   data?: Record<string, unknown>;
@@ -2450,5 +2454,69 @@ describe("streamCoachTurn aborts during delegation and specialists", () => {
     expect(serialized).not.toContain(
       "http://127.0.0.1:9000/users/u1/chart.png",
     );
+  });
+
+  it("hands durable coaching memory to the lead prompt and flags expired records for the planner", async () => {
+    const identity = memoryRecord({
+      id: "identity",
+      statement: "Athlete's name is Maya and her pronouns are she/her.",
+    });
+    const trip = memoryRecord({
+      id: "trip",
+      category: "constraint",
+      effectiveUntil: "2000-01-01",
+    });
+    const state = {
+      thread_id: "thread-1",
+      version: 1,
+      items: [] as unknown[],
+      coaching_memory: [identity, trip],
+      compaction_metadata: {},
+    };
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "http://localhost/api/chat/model-state/lease") {
+        return Promise.resolve(
+          new Response(init?.method === "POST" ? JSON.stringify(state) : "{}", {
+            status: 200,
+          }),
+        );
+      }
+      if (url === "http://localhost/api/chat/model-state") {
+        return Promise.resolve(
+          new Response(JSON.stringify(state), { status: 200 }),
+        );
+      }
+      if (url === "http://localhost/api/chat/messages?limit=100") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ messages: [], next_cursor: null }), {
+            status: 200,
+          }),
+        );
+      }
+      if (url === "http://localhost/api/chat/messages") {
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch to ${url}`));
+    }) as unknown as typeof fetch;
+
+    const response = streamCoachTurn({
+      accessToken: "token-1",
+      acquiredLease: { thread_id: "thread-1" },
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      leaseId: "lease-1",
+      messages: messages(),
+      useDurableSession: true,
+    });
+    await response.text();
+
+    expect(vi.mocked(buildLeadCoachPrompt).mock.calls[0]?.[2]).toEqual([
+      identity,
+      trip,
+    ]);
+    expect(
+      vi.mocked(planSpecialistDelegation).mock.calls[0]?.[0].coachingMemory,
+    ).toEqual([identity, { ...trip, expired: true }]);
   });
 });

@@ -23,6 +23,12 @@ export const coachingMemoryRecordSchema = z.object({
     .transform((value) => new Date(value).toISOString())
     .optional(),
   outcome: z.string().optional(),
+  // Pinned records are always-relevant facts (name, form of address, pronouns,
+  // standing facts the athlete asked the coach to always keep in mind). They
+  // are rendered first in the lead prompt's memory block and are never dropped
+  // for budget ahead of unpinned records (docs/COMPACTION_DESIGN.md, "Context
+  // tiers").
+  pinned: z.boolean().optional(),
 });
 
 export type CoachingMemoryRecord = z.infer<typeof coachingMemoryRecordSchema>;
@@ -43,6 +49,12 @@ function unusedAsUndefined<T extends z.ZodType<string>>(
     .optional();
 }
 
+const unusedBooleanAsUndefined = z
+  .boolean()
+  .nullable()
+  .transform((value): boolean | undefined => value ?? undefined)
+  .optional();
+
 const newRecordSchema = coachingMemoryRecordSchema
   .omit({ lifecycle: true })
   .extend({
@@ -52,6 +64,7 @@ const newRecordSchema = coachingMemoryRecordSchema
     plannedDate: unusedAsUndefined(z.iso.date()),
     followUpAt: unusedAsUndefined(z.iso.datetime({ offset: true })),
     outcome: unusedAsUndefined(z.string()),
+    pinned: unusedBooleanAsUndefined,
   });
 
 const coachingMemoryOperationSchema = z.discriminatedUnion("action", [

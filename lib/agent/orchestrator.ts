@@ -17,6 +17,7 @@ import { createLogger, type Logger } from "../logger";
 
 import { toAgentInputItems } from "./agent-input";
 import { finishAgentText } from "./agent-stream";
+import { athleteLocalDate } from "./athlete-time";
 import {
   isActivityFile,
   isZipUpload,
@@ -49,6 +50,7 @@ import {
   renewChatTurnLease,
   type ChatTurnLeaseState,
 } from "./lease-client";
+import { annotateMemoryExpiry } from "./memory-context";
 import { nonImageFilePart, selectMessagesForModel } from "./message-context";
 import {
   modelCircuitBreaker,
@@ -798,15 +800,21 @@ async function runCoachTurn(
     const coachingMemory = underlyingSession
       ? await underlyingSession.getCoachingMemory()
       : [];
+    // The planner and specialists read raw records, so flag the ones whose end
+    // date has passed; the lead renders its own tiered view (memory-context.ts).
+    const briefedMemory = annotateMemoryExpiry(
+      coachingMemory,
+      athleteLocalDate(request.timeZone),
+    );
     const delegationPlan = await planDelegation(
       turn,
       specialistTier,
-      coachingMemory,
+      briefedMemory,
     );
     const reports = await consultSpecialists(
       turn,
       specialistTier,
-      coachingMemory,
+      briefedMemory,
       delegationPlan,
     );
     const durableFallbackBaseline = underlyingSession
