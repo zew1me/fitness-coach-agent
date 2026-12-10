@@ -592,6 +592,11 @@ def _seconds_to_next_quarter_hour(now: datetime | None = None) -> int:
 
 
 def map_strava_activity(user_id: str, athlete_id: int, item: dict[str, Any]) -> Activity | None:
+    # The requested scope excludes Only Me; drop explicitly private summaries
+    # here as well, before any of their data can reach persistence.
+    if item.get("visibility") == "only_me":
+        return None
+
     raw_id = item.get("id")
     if isinstance(raw_id, bool) or not isinstance(raw_id, int | str):
         return None

@@ -86,6 +86,11 @@ def test_mapping_falls_back_to_deprecated_type_when_sport_type_absent() -> None:
     assert activity.sport == "running"
 
 
+def test_mapping_skips_only_me_summaries() -> None:
+    item = _summary(visibility="only_me")
+    assert map_strava_activity("coach-user-1", _ATHLETE_ID, item) is None
+
+
 def test_mapping_skips_records_without_id_or_date() -> None:
     assert map_strava_activity("coach-user-1", _ATHLETE_ID, {"sport_type": "Ride"}) is None
     no_date = _summary()
@@ -209,7 +214,7 @@ async def test_sync_resumes_at_timed_out_item_and_anchors_query(monkeypatch) -> 
     from backend.models.auth import UserContext
 
     user = UserContext(user_id="athlete", scopes=[], client_id="client", grant_id="grant")
-    items = [_summary(id=1), _summary(id=2), None, _summary(id=3)]
+    items = [_summary(id=1), _summary(id=2), _summary(id=4, visibility="only_me"), _summary(id=3)]
     upstream = AsyncMock(return_value=items)
     record_sync = AsyncMock()
     seen = []
