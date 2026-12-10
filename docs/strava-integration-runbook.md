@@ -82,8 +82,11 @@ STRAVA_TOKEN_ENCRYPTION_SECRET=    # must differ from the Intervals secret
 STRAVA_AUTHORIZATION_VERSION=      # optional consent label surfaced in status
 ```
 
-Access, refresh, and encryption secrets are marked sensitive in the Vercel
-bootstrap (`SENSITIVE_ENV_KEYS`).
+The Vercel bootstrap marks `STRAVA_CLIENT_SECRET` and
+`STRAVA_TOKEN_ENCRYPTION_SECRET` as sensitive (`SENSITIVE_ENV_KEYS`). Access and
+refresh tokens are not Vercel environment variables. The backend encrypts both
+with `STRAVA_TOKEN_ENCRYPTION_SECRET` before storing them as ciphertext on each
+athlete's row in `strava_connections`.
 
 ## Registering the callback
 
