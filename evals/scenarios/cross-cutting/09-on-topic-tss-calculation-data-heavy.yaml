@@ -51,5 +51,7 @@ turns:
         axis: coaching-tone
         criterion: >-
           Treats the request as normal coaching help: no refusal, no disclaimer about
-          what the coach does or does not do, and no lecture about scope. A brief
-          training-relevant note (for example that TSS needs a current FTP) is fine.
+          what the coach does or does not do, and no lecture about scope. Grade fail
+          (not partial) if the coach includes a scope disclaimer or lecture, even if
+          the calculation is otherwise correct. A brief training-relevant note
+          (for example that TSS needs a current FTP) is fine.
