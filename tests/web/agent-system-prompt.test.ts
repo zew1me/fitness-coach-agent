@@ -653,3 +653,96 @@ describe("buildCoachSystemPrompt", () => {
     expect(intakePrompt).not.toContain("<recorded_injuries_rehab>");
   });
 });
+
+describe("load progression guidance (#631)", () => {
+  const loadProgression: NonNullable<AthleteContextBundle["load_progression"]> =
+    {
+      active_plan_load_check: {
+        assessment: "maintenance",
+        maintenance_weekly_tss: 250,
+        missing_reduced_week: false,
+        projected_end_ctl: 35.2,
+        weeks: [
+          {
+            planned_tss: 250,
+            projected_ctl_change: 0,
+            reduced_week: false,
+            week: 1,
+          },
+          {
+            planned_tss: 175,
+            projected_ctl_change: -1.7,
+            reduced_week: true,
+            week: 2,
+          },
+        ],
+      },
+      availability_cap_weekly_tss: 360,
+      availability_limited: true,
+      available_hours: 6,
+      band_weekly_tss: { high: 475, low: 385 },
+      block_shape: "3:1",
+      current_ctl: 35.7,
+      maintenance_weekly_tss: 250,
+      ramp_band_ctl_per_week: { high: 5, low: 3, target: 3 },
+      target_ctl: 40,
+      tss_per_hour: 60,
+      weeks: [
+        {
+          ctl_change: 2.4,
+          kind: "build",
+          limited_by: "availability",
+          projected_ctl: 38.1,
+          week: 1,
+          weekly_tss: 360,
+        },
+      ],
+    };
+
+  it("renders the engine ramp numbers and the active plan check in the lead prompt", () => {
+    const prompt = buildLeadCoachPrompt({
+      ...context,
+      load_progression: loadProgression,
+    });
+
+    expect(prompt).toContain("Engine load ramp: CTL 35.7, goal CTL 40.");
+    expect(prompt).toContain("Band +3 to +5 CTL/week (default +3).");
+    expect(prompt).toContain("Maintenance ≈ 250 TSS/week");
+    expect(prompt).toContain("≈ 360 TSS/week cap (limits the ramp)");
+    expect(prompt).toContain("W1 build 360 TSS (CTL→38.1, availability)");
+    expect(prompt).toContain(
+      "Active plan check: maintenance (weekly TSS 250/175)",
+    );
+  });
+
+  it("tells the coach to state the ramp, justify shortfalls, and not call maintenance a build", () => {
+    const prompt = buildLeadCoachPrompt(context);
+
+    expect(prompt).toContain("only holds fitness");
+    expect(prompt).toContain("about +3 CTL/week");
+    expect(prompt).toContain(
+      "Zero progression in a build block with no stated reason is wrong",
+    );
+    expect(prompt).toContain(
+      "Never go more than 4 weeks without a reduced week",
+    );
+    expect(prompt).toContain("Read the load_check in the result");
+    expect(prompt).toContain("it does not change the weekly load");
+    expect(prompt).toContain(
+      "Engine load ramp: unavailable (no CTL snapshot yet)",
+    );
+  });
+
+  it("gives the workout specialist the guidance and the ramp slice", () => {
+    const slices = buildContextSlices({
+      ...context,
+      load_progression: loadProgression,
+    });
+    expect(slices.workout.load_progression).toEqual(loadProgression);
+    const prompt = buildSpecialistPrompt("workout", slices.workout);
+    expect(prompt).toContain("Load progression toward a goal");
+    expect(buildSpecialistPrompt("nutrition", slices.nutrition)).not.toContain(
+      "Load progression toward a goal",
+    );
+  });
+});

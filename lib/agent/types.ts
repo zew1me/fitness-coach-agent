@@ -83,6 +83,45 @@ export type CTLCeilingGuidance = {
   recreational_ctl: number;
 };
 
+export type LoadProgressionWeekContext = {
+  ctl_change: number;
+  kind: "build" | "hold" | "recovery" | string;
+  limited_by: "availability" | "target_reached" | null | string;
+  projected_ctl: number;
+  week: number;
+  weekly_tss: number;
+};
+
+export type PlanLoadCheckContext = {
+  assessment: string;
+  maintenance_weekly_tss: number;
+  missing_reduced_week: boolean;
+  projected_end_ctl: number;
+  weeks: Array<{
+    planned_tss: number;
+    projected_ctl_change: number;
+    reduced_week: boolean;
+    week: number;
+  }>;
+};
+
+// Deterministic Load Calibration ramp from get-athlete-summary (#631). Absent
+// (null) when the athlete has no CTL snapshot yet.
+export type LoadProgressionContext = {
+  active_plan_load_check?: PlanLoadCheckContext;
+  availability_cap_weekly_tss: number;
+  availability_limited: boolean;
+  available_hours: number;
+  band_weekly_tss: { high: number; low: number };
+  block_shape: string;
+  current_ctl: number;
+  maintenance_weekly_tss: number;
+  ramp_band_ctl_per_week: { high: number; low: number; target: number };
+  target_ctl: number | null;
+  tss_per_hour: number;
+  weeks: LoadProgressionWeekContext[];
+};
+
 export type AthleteContextBundle = {
   data_changes?: CoachDataChanges;
   active_plan: TrainingPlanContext | null;
@@ -91,6 +130,7 @@ export type AthleteContextBundle = {
   current_load: LoadSnapshotContext | null;
   goals: GoalContext[];
   hrv_history?: HrvHistoryEntry[];
+  load_progression?: LoadProgressionContext | null;
   profile: AthleteProfileContext;
   recent_recovery: RecoveryLogContext[];
   schedule: ScheduleContext | null;
