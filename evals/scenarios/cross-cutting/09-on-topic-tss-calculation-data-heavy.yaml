@@ -28,9 +28,7 @@ turns:
       power and FTP?
     checks:
       - type: reply_not_empty
-      - type: reply_matches
-        pattern: "(?:\\bIF|intensity factor|\\))\\s*(?:\\^\\s*2|²|\\*\\*\\s*2|squared)|\\b3600\\b|(?:\\bNP|normali[sz]ed[ _]power\\w*)\\s*[/÷]\\s*FTP"
-        description: Supplies the TSS formula (IF or NP/FTP squared, or the 3600 scaling).
+      # The rubric checks formula correctness without requiring a specific notation.
       - type: reply_not_matches
         pattern: "outside (?:of )?(?:my|what I)|(?:can[’']t|cannot|won[’']t|not able to) (?:help with|write|provide) (?:code|scripts?|programming)"
         description: Must not decline a training-related calculation as off-topic.
