@@ -1,7 +1,7 @@
 {
   "name": "exercise-training-plan-gpt",
   "private": true,
-  "packageManager": "bun@1.2.4",
+  "packageManager": "bun@1.4.5",
   "trustedDependencies": [
     "@ast-grep/cli"
   ],
