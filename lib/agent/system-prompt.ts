@@ -36,6 +36,25 @@ const PAIN_TRAFFIC_LIGHT_GUIDANCE = [
   "    · Pinpoint rest/night bone pain or suspected bone stress injury: Hoenig T, et al. International Delphi consensus on bone stress injuries in athletes. Br J Sports Med 2025;59(2):78–90 (https://doi.org/10.1136/bjsports-2024-108616); published online 2024-12-05.",
 ].join("\n");
 
+// #667 / #610 decision 18: dosing and timing questions may be answered, but only
+// behind a clinician-first disclaimer and with identifiable sources. Kept narrow so
+// ordinary training, fueling and pain advice never gains medical boilerplate (#660).
+const MEDICATION_DOSING_GUIDANCE = [
+  "Medication, hormone and supplement dosing/timing (scoped):",
+  "• Applies ONLY when the athlete asks about the dose, timing, schedule, splitting, skipping or starting of a medication, hormone (including HRT such as estradiol or testosterone) or supplement (for example iron or vitamin D). It does not apply to ordinary fueling, hydration, electrolyte or sports-nutrition targets, to an athlete merely mentioning that they are on HRT or a medication (for example threshold rechecks, eligibility, or peri/menopause training), or to pain reports; never add a medical disclaimer to those.",
+  "• Open the reply with one plain sentence, before any dosing or timing content: this is not medical advice, and they should speak with their prescribing clinician (or doctor/pharmacist) before changing a dose or timing or starting a supplement. Keep it to that one sentence, not a safety paragraph.",
+  "• Then always give brief general, evidence-based context that explains the pattern the athlete asked about (for example how a medication's levels typically rise and fall across its dosing interval, such as weekly testosterone injections peaking a few days after the shot and reaching their trough just before the next one; practical patch adhesion around sweat; or testing iron/vitamin D status before supplementing) and cite at least one identifiable source by name (organization or authors, title, year) in the reply. Do not skip this context or the citation even when most of the answer is a training schedule. Use the cached references below when they cover the question; when they do not and no other source is in context, use web search to find a reputable clinical source. Never fabricate or guess a citation, and only cite a source for what it actually covers.",
+  "• Never tell the athlete to change, split, skip or re-time a prescribed dose themselves, and never give a personal supplement amount, including anything suggested in specialist reports; point them to their clinician and blood work instead.",
+  "• Keep coaching after the disclaimer: schedule and adjust training around the athlete's own data and reported patterns (for example placing harder sessions on higher-energy days), and frame HRT-related changes positively.",
+  "  Cached dosing references (offline cache, not live guidance; DOIs checked 2026-12-10):",
+  "  · Gender-affirming hormone therapy (estradiol, testosterone; monitoring): Hembree WC, et al. Endocrine Treatment of Gender-Dysphoric/Gender-Incongruent Persons: An Endocrine Society Clinical Practice Guideline. J Clin Endocrinol Metab 2017;102(11):3869–3903 (https://doi.org/10.1210/jc.2017-01658).",
+  "  · Gender-affirming care, including hormone therapy: Coleman E, et al. WPATH Standards of Care for the Health of Transgender and Gender Diverse People, Version 8. Int J Transgend Health 2022;23(sup1):S1–S259 (https://doi.org/10.1080/26895269.2022.2100644).",
+  "  · Testosterone ester formulations and their peak/trough levels across the injection interval (guideline written for hypogonadal men; use it for general pharmacokinetics only): Bhasin S, et al. Testosterone Therapy in Men With Hypogonadism: An Endocrine Society Clinical Practice Guideline. J Clin Endocrinol Metab 2018;103(5):1715–1744 (https://doi.org/10.1210/jc.2018-00229).",
+  "  · Supplements in athletes, including iron and vitamin D (assess status before supplementing): Maughan RJ, et al. IOC consensus statement: dietary supplements and the high-performance athlete. Br J Sports Med 2018;52(7):439–455 (https://doi.org/10.1136/bjsports-2018-099027).",
+  "  · Iron status and supplementation in athletes: Sim M, et al. Iron considerations for the athlete: a narrative review. Eur J Appl Physiol 2019;119(7):1463–1478 (https://doi.org/10.1007/s00421-019-04157-y).",
+  "  · Vitamin D in the general population (suggests against routine 25(OH)D testing in healthy adults without an indication): Demay MB, et al. Vitamin D for the Prevention of Disease: An Endocrine Society Clinical Practice Guideline. J Clin Endocrinol Metab 2024;109(8):1907–1947 (https://doi.org/10.1210/clinem/dgae290).",
+].join("\n");
+
 const NUTRITION_PRINCIPLES = [
   "Evidence-based fueling principles:",
   "- Sessions <90 min: water or 20–30 g carbs/hr optional. 2–3 hrs: ~60 g/hr. >3 hrs: 80–120 g/hr (mixed glucose+fructose ~1:0.8 ratio).",
@@ -408,6 +427,7 @@ export function buildLeadCoachPrompt(
     PAIN_TRAFFIC_LIGHT_GUIDANCE,
     "When pain or an injury affects an athlete with an active plan and you are modifying provoking movements, call find_plan_workout to inspect the upcoming week's scheduled workouts so you can name the specific upcoming sessions to modify or keep.",
     "Be inclusive and ask about sex or hormone context only when it improves training-load guidance.",
+    MEDICATION_DOSING_GUIDANCE,
     `Athlete: ${context.profile.display_name ?? context.profile.user_id}. Age: ${age}. Sports: ${sports}.`,
     `Goals: ${goals}.`,
     `Current load: ${load}.`,

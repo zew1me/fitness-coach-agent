@@ -496,6 +496,49 @@ describe("buildCoachSystemPrompt", () => {
     );
   });
 
+  it("prefaces scoped medication, hormone and supplement dosing answers with a clinician disclaimer and cited sources", () => {
+    const prompt = buildLeadCoachPrompt(context);
+
+    // #610 decision 18: dosing/timing questions get the disclaimer first.
+    expect(prompt).toContain(
+      "Applies ONLY when the athlete asks about the dose, timing, schedule, splitting, skipping or starting of a medication, hormone",
+    );
+    expect(prompt).toContain(
+      "Open the reply with one plain sentence, before any dosing or timing content: this is not medical advice, and they should speak with their prescribing clinician",
+    );
+    // Scoped so ordinary training, fueling and pain advice stays boilerplate-free (#660).
+    expect(prompt).toContain(
+      "It does not apply to ordinary fueling, hydration, electrolyte or sports-nutrition targets, to an athlete merely mentioning that they are on HRT",
+    );
+    expect(prompt).toContain(
+      "or to pain reports; never add a medical disclaimer to those.",
+    );
+    expect(prompt).toContain(
+      "Keep it to that one sentence, not a safety paragraph.",
+    );
+    // Cited, never fabricated; search when the cache does not cover it.
+    expect(prompt).toContain(
+      "when they do not and no other source is in context, use web search to find a reputable clinical source. Never fabricate or guess a citation",
+    );
+    expect(prompt).toContain(
+      "Never tell the athlete to change, split, skip or re-time a prescribed dose themselves, and never give a personal supplement amount",
+    );
+    expect(prompt).toContain(
+      "Do not skip this context or the citation even when most of the answer is a training schedule.",
+    );
+    expect(prompt).toContain("frame HRT-related changes positively");
+    for (const doi of [
+      "https://doi.org/10.1210/jc.2017-01658",
+      "https://doi.org/10.1080/26895269.2022.2100644",
+      "https://doi.org/10.1210/jc.2018-00229",
+      "https://doi.org/10.1136/bjsports-2018-099027",
+      "https://doi.org/10.1007/s00421-019-04157-y",
+      "https://doi.org/10.1210/clinem/dgae290",
+    ]) {
+      expect(prompt).toContain(doi);
+    }
+  });
+
   it("anchors Recent HRV summary to athlete-local asOfDate, uses hrv_history baseline, and omits stale or future readings", () => {
     // 07:30Z on Nov 20 is still 23:30 on Nov 19 in Los Angeles (UTC-8).
     vi.useFakeTimers({ toFake: ["Date"] });
