@@ -112,8 +112,9 @@ gets a one-shot retry without stored history.
 
 Older rows can contain an opaque compaction item. Until their first successful
 compaction, normal replay retains the old behavior. The new summarizer receives
-legacy ciphertext separately as Responses input, alongside the quoted evicted
-span. The new readable head replaces it only when the write succeeds. Neither
+legacy ciphertext alongside the quoted evicted span, in the order those items
+originally appeared. Later athlete corrections take precedence. The new
+readable head replaces it only when the write succeeds. Neither
 `responses.compact` nor provider conversation/response IDs are needed for new
 compactions. Keep the duplicate-id read guard (#318) and raw tool-result shape
 normalization for legacy rows. Past images stay out of replay, and unsupported
@@ -166,5 +167,5 @@ batch failure tracking remain separate concerns.
 - `bun run eval --scenario compaction/limber-11-head-tail`: real-model recall
   against local Supabase, with a >60k user-only window, verified provenance, an
   intact transcript, and no new compaction on the follow-up.
-- `bun run test:oai -- -t 'migrates legacy opaque compaction'`: opt-in provider
+- `bun run test:oai -t 'migrates legacy opaque compaction'`: opt-in provider
   compatibility probe using genuine legacy ciphertext.

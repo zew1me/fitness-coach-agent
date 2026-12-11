@@ -433,7 +433,7 @@ describe("OpenAI Agents SDK — Responses API integration", () => {
         {
           role: "assistant",
           content:
-            "We agreed on exactly 17 heel raises as your warmup before lifting, and you confirmed that number earlier.",
+            "We agreed on exactly 17 heel raises with a three-second hold per rep as your warmup before lifting, and you confirmed that earlier.",
         },
       ],
     });
@@ -445,7 +445,12 @@ describe("OpenAI Agents SDK — Responses API integration", () => {
     };
     let items: AgentInputItem[] = [
       { role: "user", content: "Background notes. ".repeat(300) },
-      opaque as unknown as AgentInputItem,
+      ...(prior.output as unknown as AgentInputItem[]),
+      {
+        role: "user",
+        content:
+          "Change my pre-lift warm-up to 19 heel raises; keep the same hold length.",
+      },
       tail,
     ];
     const compacting = new DurableCompactionSession({
@@ -461,12 +466,13 @@ describe("OpenAI Agents SDK — Responses API integration", () => {
       },
       client,
       autoCompactTokens: 1,
-      keepRecentTokens: 100,
+      keepRecentTokens: 35,
     });
     const compact = await compacting.prepare();
     expect(compact).not.toBeNull();
     await compact?.();
     expect(items.slice(1)).toEqual([tail]);
-    expect(historySummary(items)).toMatch(/17\s+heel raises/i);
+    expect(historySummary(items)).toMatch(/19\s+heel raises/i);
+    expect(historySummary(items)).toMatch(/(?:3|three)[ -]second/i);
   }, 90_000);
 });

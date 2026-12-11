@@ -106,7 +106,10 @@ describe("splitCompactionHistory", () => {
     const tail = [user("Only recent message")];
     const split = splitCompactionHistory([...tail, opaque], 200);
     expect(split?.legacy).toEqual([
-      { type: "compaction", encrypted_content: "opaque" },
+      {
+        afterEvicted: 0,
+        input: { type: "compaction", encrypted_content: "opaque" },
+      },
     ]);
     expect(split?.head).toEqual([]);
     expect(split?.tail).toEqual(tail);

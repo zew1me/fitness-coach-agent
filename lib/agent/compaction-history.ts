@@ -141,9 +141,33 @@ function tailStart(items: AgentInputItem[], keepRecentTokens: number): number {
   return Math.max(0, lastUserIndex(items, closed));
 }
 
+type LegacyCheckpoint = {
+  afterEvicted: number;
+  input: ResponseCompactionItemParam;
+};
+
+function legacyCheckpoints(
+  items: AgentInputItem[],
+  cut: number,
+): LegacyCheckpoint[] {
+  const checkpoints: LegacyCheckpoint[] = [];
+  let seen = 0;
+  for (const item of items) {
+    if (isLegacyCompaction(item)) {
+      checkpoints.push({
+        afterEvicted: Math.min(seen, cut),
+        input: legacyCompactionItem(item),
+      });
+    } else if (!isSummary(item)) {
+      seen += 1;
+    }
+  }
+  return checkpoints;
+}
+
 type HistorySplit = {
   previousSummary: string | undefined;
-  legacy: ResponseCompactionItemParam[];
+  legacy: LegacyCheckpoint[];
   head: AgentInputItem[];
   turnPrefix: AgentInputItem[];
   tail: AgentInputItem[];
@@ -157,7 +181,7 @@ export function splitCompactionHistory(
     (item) => !isSummary(item) && !isLegacyCompaction(item),
   );
   const cut = tailStart(conversation, keepRecentTokens);
-  const legacy = items.filter(isLegacyCompaction);
+  const legacy = legacyCheckpoints(items, cut);
   if (cut === 0 && legacy.length === 0) return null;
 
   // For a split turn the model summarizes the in-progress prefix separately
@@ -168,7 +192,7 @@ export function splitCompactionHistory(
     : Math.max(0, lastUserIndex(prefix));
   return {
     previousSummary: historySummary(items),
-    legacy: legacy.map(legacyCompactionItem),
+    legacy,
     head: prefix.slice(0, openTurn),
     turnPrefix: prefix.slice(openTurn),
     tail: conversation.slice(cut),

@@ -216,6 +216,26 @@ describe("DurableCompactionSession", () => {
     );
   });
 
+  it("preserves chronology around legacy ciphertext without sending the kept tail", async () => {
+    const opaque = {
+      type: "compaction",
+      encrypted_content: "LEGACY_CIPHERTEXT",
+    } as unknown as AgentInputItem;
+    const { session, parse } = setup(
+      [
+        user("OLDER. ".repeat(400)),
+        opaque,
+        user("CORRECTION. ".repeat(20)),
+        user("KEPT NOTE"),
+      ],
+      { threshold: 1, keep: 50 },
+    );
+    await runCompaction(session);
+    const wire = JSON.stringify(parse.mock.calls[0]?.[0].input);
+    expect(wire).toMatch(/OLDER[\s\S]*LEGACY_CIPHERTEXT[\s\S]*CORRECTION/);
+    expect(wire).not.toContain("KEPT NOTE");
+  });
+
   it.each(["incomplete", "empty", "malformed", "too large", "unavailable"])(
     "keeps all items and memory untouched when the summary is %s",
     async (failure) => {
