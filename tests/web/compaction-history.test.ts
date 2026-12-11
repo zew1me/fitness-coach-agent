@@ -2,6 +2,7 @@ import type { AgentInputItem } from "@openai/agents";
 import { describe, expect, it } from "vitest";
 
 import {
+  estimateStoredContext,
   historyLine,
   historySummaryItem,
   recentPlannerHistory,
@@ -67,6 +68,25 @@ describe("splitCompactionHistory", () => {
     expect(split?.tail).toEqual(tail);
   });
 
+  it("keeps reasoning coupled to a retained assistant preamble and its completed tool work", () => {
+    const old = user("Large question. ".repeat(250));
+    const reasoning: AgentInputItem = {
+      type: "reasoning",
+      content: [],
+      providerData: { encrypted_content: "encrypted" },
+    };
+    const tail = [reasoning, assistant("Checking."), call("a"), result("a")];
+    expect(splitCompactionHistory([old, ...tail], 150)).toMatchObject({
+      turnPrefix: [old],
+      tail,
+    });
+    // The preamble fits at this budget, but not the reasoning it depends on.
+    const withoutReasoning = tail
+      .slice(1)
+      .reduce((sum, item) => sum + estimateStoredContext(item), 0);
+    expect(splitCompactionHistory([old, ...tail], withoutReasoning)).toBeNull();
+  });
+
   it("does not split an interleaved pair even across a user boundary", () => {
     const items = [
       user("Before"),
@@ -114,15 +134,17 @@ describe("history serialization", () => {
       output: [{ type: "input_text", text: "x".repeat(2_200) + "HIDDEN" }],
       providerData: { encrypted_content: "ENCRYPTED" },
     } as AgentInputItem;
-    expect(historyLine(call("a"))).toBe("[Coach tool calls]: plan({})");
+    expect(historyLine(call("a"))).toBe("[Coach tool calls]: [a] plan({})");
+    expect(historyLine(result("b"))).toBe("[Tool result]: [b] saved");
     expect(historyLine(toolResult)).toBe(
-      `[Tool result]: ${"x".repeat(2_000)} … [truncated]`,
+      `[Tool result]: [a] ${"x".repeat(2_000)} … [truncated]`,
     );
   });
 
   it("limits planner context to recent text without duplicating the head or leaking opaque items", () => {
     const items = [
       historySummaryItem("OLD SUMMARY"),
+      user("Earlier short note"),
       user("filler ".repeat(1_500)),
       {
         type: "compaction",
@@ -132,6 +154,7 @@ describe("history serialization", () => {
       assistant("Understood"),
     ];
     expect(recentPlannerHistory(items)).toEqual([
+      "[Athlete]: Earlier short note",
       "[Athlete]: Recent correction",
       "[Coach]: Understood",
     ]);

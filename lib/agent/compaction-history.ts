@@ -94,6 +94,28 @@ function lastUserIndex(items: AgentInputItem[], closed?: boolean[]): number {
   return -1;
 }
 
+// Reasoning can come immediately before an assistant preamble in the same
+// provider response. Keep that prefix whenever its tool work is kept.
+function assistantBoundary(items: AgentInputItem[], index: number): number {
+  while (index > 0 && items[index - 1]?.type === "reasoning") index -= 1;
+  return index;
+}
+
+function splitAssistantBoundary(
+  items: AgentInputItem[],
+  budgetStart: number,
+  closed: boolean[],
+): number {
+  const latestUser = lastUserIndex(items);
+  for (let index = budgetStart; index < items.length; index += 1) {
+    if (!roleIs(items[index], "assistant")) continue;
+    const boundary = assistantBoundary(items, index);
+    if (boundary >= budgetStart && boundary > latestUser && closed[boundary])
+      return boundary;
+  }
+  return -1;
+}
+
 function tailStart(items: AgentInputItem[], keepRecentTokens: number): number {
   if (!items.length) return 0;
   let budgetStart = items.length;
@@ -114,14 +136,7 @@ function tailStart(items: AgentInputItem[], keepRecentTokens: number): number {
 
   // Only split the latest user span, and only at a replayable assistant
   // boundary. If no such suffix fits, keep the whole last safe span.
-  const latestUser = lastUserIndex(items);
-  const splitStart = items.findIndex(
-    (item, index) =>
-      index >= budgetStart &&
-      index > latestUser &&
-      closed[index] &&
-      roleIs(item, "assistant"),
-  );
+  const splitStart = splitAssistantBoundary(items, budgetStart, closed);
   if (splitStart !== -1) return splitStart;
   return Math.max(0, lastUserIndex(items, closed));
 }
@@ -148,9 +163,9 @@ export function splitCompactionHistory(
   // For a split turn the model summarizes the in-progress prefix separately
   // from the rolling history, so the tail is not treated as a new athlete turn.
   const prefix = conversation.slice(0, cut);
-  const openTurn = roleIs(conversation[cut], "assistant")
-    ? Math.max(0, lastUserIndex(prefix))
-    : cut;
+  const openTurn = roleIs(conversation[cut], "user")
+    ? cut
+    : Math.max(0, lastUserIndex(prefix));
   return {
     previousSummary: historySummary(items),
     legacy: legacy.map(legacyCompactionItem),
@@ -192,10 +207,10 @@ function toolLine(
   tool: NonNullable<ReturnType<typeof functionItemInfo>>,
 ): string {
   if (tool.kind === "call") {
-    return `[Coach tool calls]: ${tool.name}(${boundedToolText(tool.arguments)})`;
+    return `[Coach tool calls]: [${tool.callId}] ${tool.name}(${boundedToolText(tool.arguments)})`;
   }
   const output = boundedToolText(textParts(tool.output));
-  return output ? `[Tool result]: ${output}` : "";
+  return output ? `[Tool result]: [${tool.callId}] ${output}` : "";
 }
 
 export function historyLine(item: AgentInputItem, source?: string): string {
@@ -225,7 +240,7 @@ export function recentPlannerHistory(items: AgentInputItem[]): string[] {
     const line = historyLine(item);
     if (!line) continue;
     const cost = estimateStoredContext(line);
-    if (cost > remaining) break;
+    if (cost > remaining) continue;
     recent.push(line);
     remaining -= cost;
   }
