@@ -70,6 +70,17 @@ def test_progression_ramps_in_band_until_goal_then_holds() -> None:
     assert max(w.end_ctl for w in weeks) <= 40 + 1e-6
 
 
+def test_recovery_week_cannot_raise_ctl_past_the_goal() -> None:
+    progression = plan_load_progression(
+        current_ctl=10, target_ctl=16, available_hours=6, weeks=4, tss_per_hour=50
+    )
+    recovery = progression.weeks[2]
+    assert recovery.kind == "recovery"
+    assert recovery.weekly_tss == pytest.approx(maintenance_weekly_tss(16))
+    assert recovery.limited_by == "target_reached"
+    assert max(week.end_ctl for week in progression.weeks) == pytest.approx(16)
+
+
 def test_progression_without_goal_keeps_ramping() -> None:
     progression = plan_load_progression(
         current_ctl=50, target_ctl=None, available_hours=15, weeks=3, tss_per_hour=60

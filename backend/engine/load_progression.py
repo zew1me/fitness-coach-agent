@@ -252,7 +252,8 @@ def plan_load_progression(  # noqa: PLR0913
     Build weeks aim for the band's target ramp, capped by availability
     (``available_hours * tss_per_hour``) and by the goal: once the projected CTL
     reaches ``target_ctl`` the plan holds there. Every ``build_weeks + 1``-th week is
-    reduced to ``RECOVERY_WEEK_FACTOR`` of the build week before it. Weeks from
+    reduced to ``RECOVERY_WEEK_FACTOR`` of the build week before it, without
+    raising CTL past the goal. Weeks from
     ``hold_from_week`` on (event peaks) hold the projected CTL instead of ramping.
     """
     density = clamp_tss_per_hour(tss_per_hour)
@@ -270,6 +271,11 @@ def plan_load_progression(  # noqa: PLR0913
         limited_by: LimitReason | None = None
         if kind == "recovery":
             weekly_tss = last_build_tss * RECOVERY_WEEK_FACTOR
+            if target_ctl is not None:
+                goal_tss = weekly_tss_for_ramp(ctl, max(0.0, target_ctl - ctl))
+                if weekly_tss > goal_tss:
+                    weekly_tss = goal_tss
+                    limited_by = "target_reached"
         else:
             ramp = ctl_ramp_band(ctl).target
             if hold_from_week is not None and week >= hold_from_week:
