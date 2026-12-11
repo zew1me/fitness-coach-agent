@@ -305,6 +305,15 @@ describe("DurableCompactionSession", () => {
     expect(store.replaceAfterCompaction).not.toHaveBeenCalled();
   });
 
+  it("does not call the model when even the smallest summary makes replay larger", async () => {
+    const tail = user("Recent. ".repeat(9_900));
+    const { parse, session, store } = setup([user("OK"), tail]);
+    const incoming = [user("Incoming. ".repeat(17_000))];
+    expect(await session.prepare(incoming)).toBeNull();
+    expect(parse).not.toHaveBeenCalled();
+    expect(store.replaceAfterCompaction).not.toHaveBeenCalled();
+  });
+
   it("skips an indivisible oversized latest message rather than dropping it", async () => {
     const { parse, session, store } = setup([
       user("Big request. ".repeat(25_000)),
