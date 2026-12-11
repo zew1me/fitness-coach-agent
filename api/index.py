@@ -46,6 +46,18 @@ from backend.engine.gpx_parser import (
     parse_gpx,
     parse_tcx,
 )
+from backend.engine.hrv_baseline import (
+    DEFAULT_BASELINE_WINDOW_DAYS,
+    DEFAULT_ROLLING_WINDOW_DAYS,
+    MAX_BASELINE_WINDOW_DAYS,
+    MAX_RMSSD_MS,
+    MAX_ROLLING_WINDOW_DAYS,
+    MIN_BASELINE_WINDOW_DAYS,
+    MIN_ROLLING_WINDOW_DAYS,
+    HrvBaselineConfig,
+    HrvReading,
+    analyze_hrv_baseline,
+)
 from backend.logging_config import configure_logging
 from backend.models.athlete import (
     AthleteProfile as _AthleteProfile,
@@ -1423,6 +1435,66 @@ async def estimate_thresholds_endpoint(
         }
 
     raise HTTPException(status_code=400, detail="Insufficient data for threshold estimation.")
+
+
+_HRV_LOOKBACK_BUFFER_DAYS = 7
+_HRV_LIMIT_BUFFER_DAYS = 14
+
+
+class HrvReadingInput(BaseModel):
+    log_date: date
+    # Ceiling matches backend.engine.hrv_baseline.MAX_RMSSD_MS and rejects non-finite values.
+    rmssd_ms: float = Field(gt=0, le=MAX_RMSSD_MS)
+
+
+class AnalyzeHrvBaselineRequest(BaseModel):
+    readings: list[HrvReadingInput] | None = None
+    as_of_date: date | None = None
+    baseline_window_days: int | None = Field(
+        default=None, ge=MIN_BASELINE_WINDOW_DAYS, le=MAX_BASELINE_WINDOW_DAYS
+    )
+    rolling_window_days: int | None = Field(
+        default=None, ge=MIN_ROLLING_WINDOW_DAYS, le=MAX_ROLLING_WINDOW_DAYS
+    )
+
+
+@app.post("/api/engine/analyze-hrv-baseline")
+async def analyze_hrv_baseline_endpoint(
+    payload: AnalyzeHrvBaselineRequest,
+    user_context: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    """Compute personal ln(RMSSD) baseline z-scores, SWC bounds, and time-aware EWMAs."""
+    baseline_days = payload.baseline_window_days or DEFAULT_BASELINE_WINDOW_DAYS
+    rolling_days = payload.rolling_window_days or DEFAULT_ROLLING_WINDOW_DAYS
+
+    if payload.readings:
+        readings = [HrvReading(item.log_date, item.rmssd_ms) for item in payload.readings]
+    else:
+        anchor = payload.as_of_date or datetime.now(UTC).date()
+        since = anchor - timedelta(days=baseline_days + rolling_days + _HRV_LOOKBACK_BUFFER_DAYS)
+        limit = baseline_days + rolling_days + _HRV_LIMIT_BUFFER_DAYS
+        logs = await repo.list_recovery_logs(user_context.user_id, since=since, limit=limit)
+        readings = [HrvReading(log.log_date, log.hrv_ms) for log in logs if log.hrv_ms is not None]
+
+    if not readings:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "No HRV readings found to analyze. Log daily RMSSD values or provide "
+                "readings directly."
+            ),
+        )
+
+    config = HrvBaselineConfig(
+        as_of_date=payload.as_of_date,
+        baseline_window_days=baseline_days,
+        rolling_window_days=rolling_days,
+    )
+    try:
+        analysis = analyze_hrv_baseline(readings, config)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return analysis.to_dict()
 
 
 class RecalibrateThresholdsRequest(BaseModel):
