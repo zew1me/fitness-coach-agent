@@ -141,7 +141,8 @@ def build_plan_skeleton(  # noqa: PLR0913
     ``goal_directed`` plans (performance plans, issue #631) take their weekly TSS
     and reduced-week cadence from ``plan_load_progression`` instead of the fixed
     percentage ramps, so build weeks actually raise CTL toward ``target_ctl``.
-    ``recovery_week_frequency`` is ignored there: block shape follows usual load.
+    For legacy ramps, ``recovery_week_frequency`` is the full block length,
+    including the reduced week. Goal-directed plans ignore it.
     """
     plan_start = start_date or date.today()
 
@@ -207,11 +208,7 @@ def _event_periodization(
         for w in range(weeks):
             actual_week = block_start + w
             # Insert recovery week every N weeks (not in taper/peak)
-            if (
-                name.lower() in ("base", "build")
-                and w > 0
-                and (actual_week - 1) % recovery_week_frequency == 0
-            ):
+            if name.lower() in ("base", "build") and actual_week % recovery_week_frequency == 0:
                 phases.append(
                     PhasePlan(
                         name="Recovery",
@@ -277,7 +274,7 @@ def _rolling_periodization(
     tmpl = PHASE_TEMPLATES[focus]
 
     for w in range(1, total_weeks + 1):
-        if w > 1 and (w - 1) % recovery_week_frequency == 0:
+        if w % recovery_week_frequency == 0:
             phases.append(
                 PhasePlan(
                     name="Recovery",

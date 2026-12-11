@@ -3311,8 +3311,8 @@ def _build_composed_training_plan(  # noqa: PLR0913
         available_hours_per_week=load_inputs.available_hours,
         goal_type=target_goal.goal_type if target_goal else "maintenance",
         # Block shape follows usual load, not age (#610 decision 14): 3:1, or 2:1 for
-        # very low load. The legacy argument counts build weeks before each reduced week.
-        recovery_week_frequency=build_weeks_per_block(load_inputs.current_ctl),
+        # very low load. The legacy interval includes the reduced week.
+        recovery_week_frequency=build_weeks_per_block(load_inputs.current_ctl) + 1,
         goal_directed=training_model == "performance",
         target_ctl=load_inputs.target_ctl,
         tss_per_hour=load_inputs.tss_per_hour,

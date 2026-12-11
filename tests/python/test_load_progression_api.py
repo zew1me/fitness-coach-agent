@@ -170,6 +170,37 @@ async def test_explicit_plan_response_grades_weekly_load(monkeypatch) -> None:
 
 
 @pytest.mark.usefixtures("as_athlete")
+@pytest.mark.parametrize(
+    ("ctl", "event", "expected"),
+    [(42, False, [4, 8, 12]), (10, False, [3, 6, 9, 12]), (10, True, [3, 6, 9])],
+)
+async def test_legacy_plan_repeats_calibrated_recovery_blocks(monkeypatch, ctl, event, expected):
+    class LegacyLoad(LoadRepository):
+        async def get_latest_load(self, user_id: str, sport: str | None = None):
+            load = await super().get_latest_load(user_id, sport)
+            assert load is not None
+            return load.model_copy(update={"ctl": ctl})
+
+        async def list_active_goals(self, user_id: str) -> list[Goal]:
+            goals = await super().list_active_goals(user_id)
+            return [
+                goals[0].model_copy(
+                    update={"target_date": TODAY + timedelta(weeks=13) if event else None},
+                )
+            ]
+
+    monkeypatch.setattr(api_index, "repo", LegacyLoad())
+
+    response = await _post(
+        "/api/engine/generate-plan-structure", {"goal_id": "goal-1", "training_model": "longevity"}
+    )
+
+    assert response.status_code == 200
+    phases = response.json()["phases"]
+    assert [phase["start_week"] for phase in phases if phase["name"] == "Recovery"] == expected
+
+
+@pytest.mark.usefixtures("as_athlete")
 async def test_generated_plan_persists_ramp_and_sizes_sessions_from_it(monkeypatch) -> None:
     class Recording(LoadRepository):
         plan: TrainingPlan | None = None
