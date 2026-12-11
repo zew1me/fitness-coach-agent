@@ -67,9 +67,10 @@ The server discards model-proposed references outside the serialized span.
 
 This compaction slice writes the extracted records into the existing
 `chat_model_states.coaching_memory` list in the **same CAS as the summary**.
-New records use `compaction:<key>`; extraction does not overwrite or reactivate
-existing keys, or copy authoritative plan/profile facts. Existing explicit
-memory operations still go through `update_coaching_memory`. The per-user
+New records use `compaction:<key>`. A later cited span can refresh an active
+automatic record, but extraction cannot overwrite explicit edits or reactivate
+resolved records. Authoritative plan/profile facts are not memory candidates.
+Existing explicit memory operations still go through `update_coaching_memory`. The per-user
 store, progressive disclosure, embeddings, and pruning elsewhere in #563 are
 separate work. Older turns remain in the transcript even when no memory was
 extracted; a general transcript search tool is tracked separately in #292.

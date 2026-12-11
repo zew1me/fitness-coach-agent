@@ -11,6 +11,7 @@ import { modelStateSchema, type ModelState } from "../schemas";
 import {
   applyMemoryOperation,
   coachingMemoryRecordSchema,
+  mergeCompactionMemories,
   type CoachingMemoryOperation,
   type CoachingMemoryRecord,
 } from "./coaching-memory";
@@ -234,17 +235,12 @@ export class SupabaseAgentSession implements SessionHistoryRewriteAwareSession {
           status: 409,
         });
       }
-      const existingIds = new Set(
-        state.coaching_memory.map((record) => record["id"]),
-      );
       return {
         items,
-        // Automatic extraction is additive. Never undo aging, resolution, or
-        // an explicit correction by re-extracting an already known key.
-        coaching_memory: [
-          ...state.coaching_memory,
-          ...memories.filter((record) => !existingIds.has(record.id)),
-        ],
+        coaching_memory: mergeCompactionMemories(
+          state.coaching_memory,
+          memories,
+        ),
         compaction_metadata: { ...state.compaction_metadata, ...metadata },
       };
     }, 0);

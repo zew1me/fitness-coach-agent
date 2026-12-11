@@ -110,6 +110,7 @@ function sourcedMemories(
       confidence: 1,
       sourceMessageIds: ids,
       lifecycle: "active",
+      extractedByCompaction: true,
     });
   }
   return [...found.values()];

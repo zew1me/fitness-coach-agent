@@ -5,10 +5,42 @@ import {
   coachingMemoryRecordSchema,
   coachingMemoryToolSchema,
   dueFollowUpAt,
+  mergeCompactionMemories,
   oldestDueFollowUp,
 } from "../../lib/agent/coaching-memory";
 
 describe("coaching memory lifecycle", () => {
+  it("refreshes an active extracted routine only with a new source and leaves explicit edits alone", () => {
+    const auto = coachingMemoryRecordSchema.parse({
+      id: "compaction:routine:limber-11",
+      category: "preference",
+      confidence: 1,
+      statement: "12 reps.",
+      sourceMessageIds: ["old"],
+      lifecycle: "active",
+      extractedByCompaction: true,
+    });
+    const updated = {
+      ...auto,
+      statement: "10 reps per side.",
+      sourceMessageIds: ["new"],
+    };
+    expect(mergeCompactionMemories([auto], [updated])).toEqual([updated]);
+    expect(
+      mergeCompactionMemories(
+        [auto],
+        [{ ...updated, sourceMessageIds: ["old"] }],
+      ),
+    ).toEqual([auto]);
+    const resolved = { ...auto, lifecycle: "resolved" as const };
+    expect(mergeCompactionMemories([resolved], [updated])).toEqual([resolved]);
+    const explicit = applyMemoryOperation([auto], {
+      action: "upsert",
+      record: { ...auto, statement: "Athlete asked to keep 14 reps." },
+    });
+    expect(explicit[0]).not.toHaveProperty("extractedByCompaction");
+    expect(mergeCompactionMemories(explicit, [updated])).toEqual(explicit);
+  });
   it("normalizes tool-input follow-up offsets when materializing a record", () => {
     const input = coachingMemoryToolSchema.parse({
       operation: {
