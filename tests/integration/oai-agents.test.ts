@@ -445,7 +445,7 @@ describe("OpenAI Agents SDK — Responses API integration", () => {
     };
     let items: AgentInputItem[] = [
       { role: "user", content: "Background notes. ".repeat(300) },
-      ...(prior.output as unknown as AgentInputItem[]),
+      opaque as unknown as AgentInputItem,
       {
         role: "user",
         content:

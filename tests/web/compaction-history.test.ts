@@ -97,22 +97,27 @@ describe("splitCompactionHistory", () => {
     expect(splitCompactionHistory(items, 65)).toBeNull();
   });
 
-  it("passes legacy ciphertext separately, regardless of where OpenAI put it", () => {
+  it("does not retain any items preceding an opaque checkpoint in the tail", () => {
     const opaque = {
       type: "compaction",
       encrypted_content: "opaque",
       id: "legacy",
     } as unknown as AgentInputItem;
-    const tail = [user("Only recent message")];
-    const split = splitCompactionHistory([...tail, opaque], 200);
+    const earlier = user("Before the checkpoint");
+    const later = user("After the checkpoint");
+    const split = splitCompactionHistory([earlier, opaque, later], 200);
     expect(split?.legacy).toEqual([
       {
-        afterEvicted: 0,
+        afterEvicted: 1,
         input: { type: "compaction", encrypted_content: "opaque" },
       },
     ]);
-    expect(split?.head).toEqual([]);
-    expect(split?.tail).toEqual(tail);
+    expect(split?.head).toEqual([earlier]);
+    expect(split?.tail).toEqual([later]);
+    expect(splitCompactionHistory([earlier, opaque], 200)).toMatchObject({
+      head: [earlier],
+      tail: [],
+    });
   });
 });
 

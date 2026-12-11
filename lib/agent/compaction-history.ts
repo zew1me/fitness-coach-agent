@@ -146,16 +146,13 @@ type LegacyCheckpoint = {
   input: ResponseCompactionItemParam;
 };
 
-function legacyCheckpoints(
-  items: AgentInputItem[],
-  cut: number,
-): LegacyCheckpoint[] {
+function legacyCheckpoints(items: AgentInputItem[]): LegacyCheckpoint[] {
   const checkpoints: LegacyCheckpoint[] = [];
   let seen = 0;
   for (const item of items) {
     if (isLegacyCompaction(item)) {
       checkpoints.push({
-        afterEvicted: Math.min(seen, cut),
+        afterEvicted: seen,
         input: legacyCompactionItem(item),
       });
     } else if (!isSummary(item)) {
@@ -163,6 +160,23 @@ function legacyCheckpoints(
     }
   }
   return checkpoints;
+}
+
+function legacyAwareCut(
+  items: AgentInputItem[],
+  preferred: number,
+  afterCheckpoint: number,
+): number {
+  if (preferred >= afterCheckpoint) return preferred;
+  // Nothing before an opaque checkpoint may reappear after the new head.
+  // If the checkpoint divides a turn/pair, advance to the next safe user
+  // boundary, or summarize the old window in full when no suffix is safe.
+  const closed = closedToolBoundaries(items);
+  const safe = items.findIndex(
+    (item, index) =>
+      index >= afterCheckpoint && closed[index] && roleIs(item, "user"),
+  );
+  return safe === -1 ? items.length : safe;
 }
 
 type HistorySplit = {
@@ -180,16 +194,22 @@ export function splitCompactionHistory(
   const conversation = items.filter(
     (item) => !isSummary(item) && !isLegacyCompaction(item),
   );
-  const cut = tailStart(conversation, keepRecentTokens);
-  const legacy = legacyCheckpoints(items, cut);
+  const legacy = legacyCheckpoints(items);
+  const preferred = tailStart(conversation, keepRecentTokens);
+  const cut = legacyAwareCut(
+    conversation,
+    preferred,
+    legacy.at(-1)?.afterEvicted ?? 0,
+  );
   if (cut === 0 && legacy.length === 0) return null;
 
   // For a split turn the model summarizes the in-progress prefix separately
   // from the rolling history, so the tail is not treated as a new athlete turn.
   const prefix = conversation.slice(0, cut);
-  const openTurn = roleIs(conversation[cut], "user")
-    ? cut
-    : Math.max(0, lastUserIndex(prefix));
+  const openTurn =
+    cut === conversation.length || roleIs(conversation[cut], "user")
+      ? cut
+      : Math.max(0, lastUserIndex(prefix));
   return {
     previousSummary: historySummary(items),
     legacy,
