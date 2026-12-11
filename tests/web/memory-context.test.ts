@@ -113,7 +113,7 @@ describe("selectCoachingMemoryForPrompt", () => {
       { today: TODAY, now: NOW },
     );
 
-    expect(view.dueFollowUp?.id).toBe("due");
+    expect(view.dueFollowUp).toMatchObject({ id: "due" });
     expect(view.active.map((entry) => entry.id)).toEqual(["due", "newer"]);
   });
 

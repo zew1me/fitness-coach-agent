@@ -440,7 +440,9 @@ production failure). Statements are never truncated: a truncated routine or
 identity fact is worse than an omitted one. When the budget is exhausted,
 whole records are omitted, oldest first, and the block says how many, so the
 coach says it can't see a saved item instead of reconstructing it. The budget
-is a guard: production threads hold few records today.
+is a guard: production threads hold few records today. If the oldest due
+follow-up does not fit, the prompt distinguishes it from no follow-up being
+due and tells the coach not to guess or ask about it that turn.
 
 The rules that accompany the block tell the coach to use recorded name and
 pronouns for every mention of the athlete (overriding the profile display

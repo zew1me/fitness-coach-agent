@@ -417,6 +417,36 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("No coaching-memory follow-up is due this turn.");
   });
 
+  it("distinguishes a due follow-up omitted by the budget from no due follow-up", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-23T15:30:00Z"));
+
+    const due = memoryRecord({
+      id: "budget-omitted-follow-up",
+      category: "follow_up",
+      followUpAt: "2026-11-22T12:00:00.000Z",
+    });
+    const expired = memoryRecord({
+      id: "large-expired-record",
+      category: "constraint",
+      statement: "x".repeat(7_900),
+      effectiveUntil: "2026-11-21",
+    });
+
+    expect(buildLeadCoachPrompt(context, [], [due])).toContain(
+      'One coaching-memory follow-up is due (id "budget-omitted-follow-up")',
+    );
+    const prompt = buildLeadCoachPrompt(context, [], [due, expired]);
+    expect(prompt).toContain('"id":"large-expired-record"');
+    expect(prompt).not.toContain(due.id);
+    expect(prompt).toContain(
+      "A coaching-memory follow-up is due but was omitted to fit the context budget.",
+    );
+    expect(prompt).not.toContain(
+      "No coaching-memory follow-up is due this turn.",
+    );
+  });
+
   it("lists an expired record separately with its id, and keeps an open-ended one in force", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-23T15:30:00Z"));

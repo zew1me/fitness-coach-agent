@@ -37,8 +37,8 @@ export type CoachingMemoryView = {
   active: MemoryPromptEntry[];
   /** Active records whose effectiveUntil date is before today. */
   expired: MemoryPromptEntry[];
-  /** The oldest due follow-up, which the coach asks about at most once. */
-  dueFollowUp: MemoryPromptEntry | undefined;
+  /** The oldest due follow-up, "omitted" if over budget, or undefined if none is due. */
+  dueFollowUp: MemoryPromptEntry | "omitted" | undefined;
   /** Active records left out because the budget was exhausted. */
   omittedCount: number;
 };
@@ -113,7 +113,7 @@ export function selectCoachingMemoryForPrompt(
     pinned,
     active: activeEntries,
     expired: expiredEntries,
-    dueFollowUp: due && budget.has(due.id) ? toEntry(due) : undefined,
+    dueFollowUp: due && (budget.has(due.id) ? toEntry(due) : "omitted"),
     omittedCount: active.filter((record) => !budget.has(record.id)).length,
   };
 }

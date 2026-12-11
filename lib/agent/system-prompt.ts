@@ -271,10 +271,18 @@ const MEMORY_RULES = [
   "• Writing memory: use the ids shown here; never guess one. Use supersede to change a record and resolve or dismiss to close one. When the athlete tells you their name, how to address them, or their pronouns, always save them with update_coaching_memory as one preference record with pinned=true (the profile has no pronouns field, and profile notes are not shown every turn); you may also set the profile display_name. Also set pinned=true for a standing fact the athlete asks you to always keep in mind. Do not copy other profile, goal, schedule, plan, threshold, load, or recovery data into memory.",
 ].join("\n");
 
+function coachingMemoryFollowUpLine(
+  dueFollowUp: CoachingMemoryView["dueFollowUp"],
+): string {
+  if (dueFollowUp === "omitted") {
+    return "A coaching-memory follow-up is due but was omitted to fit the context budget. Do not guess what it was or ask about it this turn.";
+  }
+  if (!dueFollowUp) return "No coaching-memory follow-up is due this turn.";
+  return `One coaching-memory follow-up is due (id ${promptSafeJson(dueFollowUp.id)}). If the athlete already volunteered the outcome in this turn, call update_coaching_memory to resolve it and do not ask again; otherwise ask at most this one follow-up.`;
+}
+
 function coachingMemorySection(view: CoachingMemoryView): string {
-  const dueLine = view.dueFollowUp
-    ? `One coaching-memory follow-up is due (id ${promptSafeJson(view.dueFollowUp.id)}). If the athlete already volunteered the outcome in this turn, call update_coaching_memory to resolve it and do not ask again; otherwise ask at most this one follow-up.`
-    : "No coaching-memory follow-up is due this turn.";
+  const dueLine = coachingMemoryFollowUpLine(view.dueFollowUp);
   const total = view.pinned.length + view.active.length + view.expired.length;
   if (total === 0 && view.omittedCount === 0) {
     return [
