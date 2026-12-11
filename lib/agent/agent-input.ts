@@ -134,7 +134,7 @@ function assistantItems(message: UIMessage): AgentInputItem[] {
 
 export function toAgentInputItems(
   messages: UIMessage[],
-  transcriptMessageIds?: ReadonlySet<string>,
+  transcriptMessageIds?: ReadonlyMap<string, string>,
 ): AgentInputItem[] {
   // Replace unsupported (non-image) file parts — e.g. .fit/.gpx activity files —
   // with text descriptions before building model items.  The live route already
@@ -170,9 +170,7 @@ export function toAgentInputItems(
       const sourcedItem: typeof item & { transcriptMessageId: string | null } =
         {
           ...item,
-          transcriptMessageId: transcriptMessageIds.has(message.id)
-            ? message.id
-            : null,
+          transcriptMessageId: transcriptMessageIds.get(message.id) ?? null,
         };
       return [sourcedItem];
     },

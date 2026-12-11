@@ -224,79 +224,103 @@ describe("app/api/chat route", () => {
     );
   });
 
-  it("persists the latest user turn to the backend before streaming", async () => {
-    const messages = [
-      {
-        id: "older-message",
-        parts: [{ text: "Earlier reply", type: "text" as const }],
-        role: "assistant" as const,
-      },
-      {
-        id: "63ff9606-9158-43d7-a82b-d31ef9788b7d",
-        parts: [{ text: "I train ~8 hours/week", type: "text" as const }],
-        role: "user" as const,
-      },
-    ];
-    const persistRequests: {
-      url: string;
-      body: unknown;
-      headers: Record<string, string>;
-    }[] = [];
-    const fetchMock = vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
-      const urlStr = String(url);
-      if (urlStr.endsWith("/api/oauth/browser-token")) {
+  it.each([false, true])(
+    "persists the latest user turn before streaming and rejects unrelated receipts (collision=%s)",
+    async (collision) => {
+      const canonicalId = "63ff9606-9158-43d7-a82b-d31ef9788b7d";
+      const clientId = canonicalId.toUpperCase();
+      const messages = [
+        {
+          id: "older-message",
+          parts: [{ text: "Earlier reply", type: "text" as const }],
+          role: "assistant" as const,
+        },
+        {
+          id: clientId,
+          parts: [{ text: "I train ~8 hours/week", type: "text" as const }],
+          role: "user" as const,
+        },
+      ];
+      const persistRequests: {
+        url: string;
+        body: unknown;
+        headers: Record<string, string>;
+      }[] = [];
+      const fetchMock = vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
+        const urlStr = String(url);
+        if (urlStr.endsWith("/api/oauth/browser-token")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ access_token: "token-1", user_id: "athlete-1" }),
+              {
+                headers: { "content-type": "application/json" },
+                status: 200,
+              },
+            ),
+          );
+        }
+        if (urlStr.endsWith("/api/chat/messages")) {
+          persistRequests.push({
+            url: urlStr,
+            body: JSON.parse(String(init?.body ?? "{}")),
+            headers: Object.fromEntries(new Headers(init?.headers).entries()),
+          });
+          return Promise.resolve(
+            Response.json({
+              attachments: [],
+              created_at: "2026-12-11T12:00:00Z",
+              id: canonicalId,
+              metadata: {},
+              role: "user",
+              thread_id: "thread-1",
+              user_id: "athlete-1",
+              parts: [
+                {
+                  type: "text",
+                  text: collision
+                    ? "An old message with the same ID"
+                    : "I train ~8 hours/week",
+                },
+              ],
+            }),
+          );
+        }
         return Promise.resolve(
-          new Response(
-            JSON.stringify({ access_token: "token-1", user_id: "athlete-1" }),
-            {
-              headers: { "content-type": "application/json" },
-              status: 200,
-            },
-          ),
-        );
-      }
-      if (urlStr.endsWith("/api/chat/messages")) {
-        persistRequests.push({
-          url: urlStr,
-          body: JSON.parse(String(init?.body ?? "{}")),
-          headers: Object.fromEntries(new Headers(init?.headers).entries()),
-        });
-        return Promise.resolve(
-          new Response(JSON.stringify({ id: "message-1" }), {
+          new Response(JSON.stringify(athleteContextFixture), {
             headers: { "content-type": "application/json" },
             status: 200,
           }),
         );
-      }
-      return Promise.resolve(
-        new Response(JSON.stringify(athleteContextFixture), {
-          headers: { "content-type": "application/json" },
-          status: 200,
+      });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      await POST(
+        new Request("http://localhost/api/chat", {
+          body: JSON.stringify({ messages }),
+          headers: { cookie: "coach_browser_session=session-token" },
+          method: "POST",
         }),
       );
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-    await POST(
-      new Request("http://localhost/api/chat", {
-        body: JSON.stringify({ messages }),
-        headers: { cookie: "coach_browser_session=session-token" },
-        method: "POST",
-      }),
-    );
-
-    expect(persistRequests).toHaveLength(1);
-    expect(persistRequests[0]?.body).toEqual({
-      id: "63ff9606-9158-43d7-a82b-d31ef9788b7d",
-      role: "user",
-      parts: [{ text: "I train ~8 hours/week", type: "text" }],
-      metadata: {
-        message_kind: "user_turn",
-        client_message_id: "63ff9606-9158-43d7-a82b-d31ef9788b7d",
-      },
-    });
-    expect(persistRequests[0]?.headers["authorization"]).toBe("Bearer token-1");
-  });
+      expect(persistRequests).toHaveLength(1);
+      expect(persistRequests[0]?.body).toEqual({
+        id: clientId,
+        role: "user",
+        parts: [{ text: "I train ~8 hours/week", type: "text" }],
+        metadata: {
+          message_kind: "user_turn",
+          client_message_id: clientId,
+        },
+      });
+      expect(persistRequests[0]?.headers["authorization"]).toBe(
+        "Bearer token-1",
+      );
+      expect(
+        vi.mocked(streamCoachTurn).mock.calls.at(-1)?.[0]
+          .persistedUserMessageId,
+      ).toBe(collision ? undefined : canonicalId);
+    },
+  );
 
   it("forwards file parts verbatim on the persisted user turn", async () => {
     const messages = [

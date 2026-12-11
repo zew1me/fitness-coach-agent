@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import * as Sentry from "@sentry/nextjs";
 import { type UIMessage } from "ai";
 import { after } from "next/server";
@@ -18,6 +20,7 @@ import { streamCoachTurn } from "../../../lib/agent/orchestrator";
 import type { AthleteContextBundle } from "../../../lib/agent/types";
 import { createLogger, type Logger } from "../../../lib/logger";
 import {
+  chatMessageSchema,
   chatRequestBodySchema,
   coachDataChangesSchema,
   type ChatRequestBody,
@@ -194,8 +197,18 @@ async function persistUserMessage(
       logger.error("chat: persist user message failed", {
         status: response.status,
       });
+      return undefined;
     }
-    return response.ok ? turn.id : undefined;
+    // An idempotent insert can return an older row for the same UUID. Cite
+    // only a receipt for these exact parts, using the server's canonical ID.
+    const saved = chatMessageSchema.parse(await response.json());
+    if (saved.role !== "user" || !isDeepStrictEqual(saved.parts, turn.parts)) {
+      logger.warn(
+        "chat: saved transcript row does not match the submitted turn",
+      );
+      return undefined;
+    }
+    return saved.id;
   } catch (error) {
     logger.error("chat: persist user message error", {
       error: safeErrorMessage(error),

@@ -256,8 +256,11 @@ describe("SupabaseAgentSession", () => {
         parts: [{ type: "text" as const, text: "Latest" }],
       },
     ];
-    const sourced = toAgentInputItems(messages, new Set(["local-uuid"]));
-    expect(sourced[0]).toMatchObject({ transcriptMessageId: "local-uuid" });
+    const sourced = toAgentInputItems(
+      messages,
+      new Map([["local-uuid", "saved-uuid"]]),
+    );
+    expect(sourced[0]).toMatchObject({ transcriptMessageId: "saved-uuid" });
     const model = new InspectableResponsesModel({} as never, "gpt-6-luna");
     const wire = JSON.stringify(
       model.buildInput([historySummaryItem("History"), ...sourced]),
@@ -265,7 +268,7 @@ describe("SupabaseAgentSession", () => {
     expect(wire).toContain("History");
     expect(wire).toContain("Latest");
     expect(wire).not.toMatch(
-      /local-uuid|coachHistorySummary|transcriptMessageId/,
+      /local-uuid|saved-uuid|coachHistorySummary|transcriptMessageId/,
     );
   });
 

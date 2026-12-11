@@ -90,7 +90,7 @@ type StreamCoachTurnBaseOptions = {
   logger?: Logger;
   messages: UIMessage[];
   messagesAreModelSelected?: boolean;
-  /** Set only after this athlete message was successfully persisted. */
+  /** Canonical transcript ID of the successfully persisted latest athlete turn. */
   persistedUserMessageId?: string;
   signal?: AbortSignal;
   streamErrorMessage?: string;
@@ -127,6 +127,7 @@ type PrepareDurableSessionOptions = {
   leaseState?: ChatTurnLeaseState;
   logger: Logger;
   markLeaseAcquired: () => void;
+  persistedUserMessageId: string | undefined;
   selectedMessages: UIMessage[];
   incoming: AgentInputItem[];
   signal?: AbortSignal;
@@ -148,7 +149,7 @@ function prepareBootstrapItems(
 ): AgentInputItem[] {
   return toAgentInputItems(
     messages,
-    new Set(messages.map((message) => message.id)),
+    new Map(messages.map((message) => [message.id, message.id])),
   ).map((item) => session.prepareHistoryItemForModelInput(item));
 }
 
@@ -333,14 +334,17 @@ async function buildDurableSession(
   const traceGroupId = leaseState.thread_id ?? options.context.profile.user_id;
   const underlyingSession = createUnderlyingSession(options);
   progress.step = "seed";
+  const currentMessageIds = new Set(
+    options.selectedMessages.map((message) => message.id),
+  );
+  if (options.persistedUserMessageId)
+    currentMessageIds.add(options.persistedUserMessageId);
   await initializeSessionFromTranscript({
     session: underlyingSession,
     accessToken: options.accessToken,
     baseUrl: options.baseUrl,
     ...(options.extraHeaders ? { extraHeaders: options.extraHeaders } : {}),
-    currentMessageIds: new Set(
-      options.selectedMessages.map((message) => message.id),
-    ),
+    currentMessageIds,
     logger: options.logger,
     ...(options.signal ? { signal: options.signal } : {}),
   });
@@ -551,6 +555,7 @@ type CoachTurnRequest = {
   extraHeaders: Record<string, string> | undefined;
   incoming: AgentInputItem[];
   logger: Logger;
+  persistedUserMessageId: string | undefined;
   providedLeaseId: string | undefined;
   runContext: CoachAgentRunContext;
   selectedMessages: UIMessage[];
@@ -678,6 +683,7 @@ async function prepareTurnSession(
     markLeaseAcquired: () => markLeaseAcquired(request, lifecycle),
     selectedMessages: request.selectedMessages,
     incoming: request.incoming,
+    persistedUserMessageId: request.persistedUserMessageId,
     signal: lifecycle.effectiveSignal,
   });
   return prepared ?? stateless;
@@ -1048,6 +1054,10 @@ export function streamCoachTurn({
     ? messages
     : selectMessagesForModel(messages);
   const latestUserTurn = latestUserTurnMessages(selectedMessages);
+  const latestUser = latestUserTurn.at(-1);
+  const transcriptIds = new Map<string, string>();
+  if (persistedUserMessageId && latestUser)
+    transcriptIds.set(latestUser.id, persistedUserMessageId);
   const request: CoachTurnRequest = {
     accessToken,
     acquiredLease,
@@ -1057,11 +1067,10 @@ export function streamCoachTurn({
     extraHeaders,
     incoming: toAgentInputItems(
       selectedMessages,
-      useDurableSession
-        ? new Set(persistedUserMessageId ? [persistedUserMessageId] : [])
-        : undefined,
+      useDurableSession ? transcriptIds : undefined,
     ),
     logger,
+    persistedUserMessageId,
     providedLeaseId,
     runContext: {
       hasActivityFileAttachment: hasActivityFileAttachment(latestUserTurn),
