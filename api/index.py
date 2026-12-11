@@ -1425,6 +1425,80 @@ async def estimate_thresholds_endpoint(
     raise HTTPException(status_code=400, detail="Insufficient data for threshold estimation.")
 
 
+class PowerSegmentInput(BaseModel):
+    duration_seconds: float = Field(gt=0)
+    power_watts: float = Field(ge=0, le=3000)
+    label: str | None = None
+
+
+class AnalyzeWPrimeBalanceRequest(BaseModel):
+    # Wider request ceilings than the engine's physiological plausibility bounds so values
+    # outside realistic CP/W' ranges get the engine's athlete-readable 422 message.
+    cp_watts: float = Field(gt=0, le=3000)
+    w_prime_joules: float = Field(gt=0, le=200_000)
+    segments: list[PowerSegmentInput] | None = None
+    power_stream: list[float] | None = None
+    sample_interval_seconds: float | None = Field(default=None, gt=0, le=60)
+
+
+@app.post("/api/engine/analyze-w-prime-balance")
+async def analyze_w_prime_balance_endpoint(
+    payload: AnalyzeWPrimeBalanceRequest,
+    _: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    """Simulate Skiba W' balance over workout segments or a uniformly sampled power stream."""
+    from backend.engine.w_prime_balance import (
+        DEFAULT_SAMPLE_INTERVAL_SECONDS,
+        PowerSegment,
+        compute_w_prime_stream,
+        simulate_w_prime_segments,
+    )
+
+    has_segments = bool(payload.segments)
+    has_stream = bool(payload.power_stream)
+    if has_segments == has_stream:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide either non-empty segments or power_stream, not both.",
+        )
+
+    logger.info(
+        "analyze w_prime_balance mode=%s cp_watts=%s",
+        "segments" if has_segments else "stream",
+        payload.cp_watts,
+    )
+    try:
+        if payload.segments:
+            simulation = simulate_w_prime_segments(
+                [
+                    PowerSegment(
+                        duration_seconds=segment.duration_seconds,
+                        power_watts=segment.power_watts,
+                        label=segment.label,
+                    )
+                    for segment in payload.segments
+                ],
+                payload.cp_watts,
+                payload.w_prime_joules,
+            )
+            return simulation.to_dict()
+
+        interval = (
+            DEFAULT_SAMPLE_INTERVAL_SECONDS
+            if payload.sample_interval_seconds is None
+            else payload.sample_interval_seconds
+        )
+        analysis = compute_w_prime_stream(
+            payload.power_stream or [],
+            payload.cp_watts,
+            payload.w_prime_joules,
+            sample_interval_seconds=interval,
+        )
+        return analysis.to_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 class RecalibrateThresholdsRequest(BaseModel):
     pass
 
