@@ -71,7 +71,9 @@ describe("planSpecialistDelegation", () => {
       agentsMocks.constructedAgents[0]?.["instructions"],
     );
     expect(instructions).toContain('<data-block name="recentHistory">');
-    expect(instructions).toContain('<data-block name="historySummary">');
+    expect(instructions).toMatch(
+      /<data-block name="historySummary">[^<]*Athlete correction from old context[^<]*<\/data-block>/,
+    );
     expect(instructions).toContain('<data-block name="coachingMemory">');
     expect(instructions).toContain('<data-block name="athleteContext">');
     expect(instructions).toContain("\\`\\`\\`");

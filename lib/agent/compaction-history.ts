@@ -257,9 +257,7 @@ function toolLine(
   return output ? `[Tool result]: [${tool.callId}] ${output}` : "";
 }
 
-export function historyLine(item: AgentInputItem, source?: string): string {
-  const tool = functionItemInfo(item);
-  if (tool) return toolLine(tool);
+function visibleHistoryLine(item: AgentInputItem, source?: string): string {
   const role = roleIs(item, "user")
     ? "Athlete"
     : roleIs(item, "assistant")
@@ -269,10 +267,32 @@ export function historyLine(item: AgentInputItem, source?: string): string {
   return text ? `[${role}]: ${source ? `[source ${source}] ` : ""}${text}` : "";
 }
 
+export function historyLine(item: AgentInputItem, source?: string): string {
+  const tool = functionItemInfo(item);
+  return tool ? toolLine(tool) : visibleHistoryLine(item, source);
+}
+
 export function transcriptText(item: AgentInputItem): string {
   // Legacy provenance lookup only uses exact user text, never provider IDs or
   // model-inferred references. It deliberately ignores unmatchable items.
   return roleIs(item, "user") ? messageText(item) : "";
+}
+
+function plannerExcerpt(line: string, budget: number): string | undefined {
+  const labelEnd = line.indexOf(": ") + 2;
+  const prefix = `${line.slice(0, labelEnd)}[earlier text omitted] `;
+  if (estimateStoredContext(prefix) >= budget) return undefined;
+  // Keep the end where athletes often append a correction. Bound by the
+  // same UTF-8/JSON estimate as the rest of the planner tail.
+  let low = 1;
+  let high = line.length - labelEnd;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    if (estimateStoredContext(prefix + line.slice(-middle)) <= budget)
+      low = middle + 1;
+    else high = middle - 1;
+  }
+  return high > 0 ? prefix + line.slice(-high).trimStart() : undefined;
 }
 
 export function recentPlannerHistory(items: AgentInputItem[]): string[] {
@@ -281,10 +301,14 @@ export function recentPlannerHistory(items: AgentInputItem[]): string[] {
   for (let index = items.length - 1; index >= 0 && remaining > 0; index -= 1) {
     const item = items[index];
     if (!item || isSummary(item)) continue;
-    const line = historyLine(item);
+    const line = visibleHistoryLine(item);
     if (!line) continue;
     const cost = estimateStoredContext(line);
-    if (cost > remaining) continue;
+    if (cost > remaining) {
+      const excerpt = plannerExcerpt(line, remaining);
+      if (excerpt) recent.push(excerpt);
+      break;
+    }
     recent.push(line);
     remaining -= cost;
   }

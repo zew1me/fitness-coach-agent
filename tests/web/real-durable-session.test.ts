@@ -82,7 +82,9 @@ liveDescribe("real OpenAI durable-session continuity", () => {
       athleteContext: athleteContextFixture,
       tier,
     });
-    expect(plan.delegations.map((item) => item.role)).toContain("recovery");
+    const recovery = plan.delegations.find((item) => item.role === "recovery");
+    expect(recovery).toBeDefined();
+    expect(JSON.stringify(recovery)).toMatch(/right knee|downhill running/i);
 
     const lead = new Agent({
       name: "Continuity verifier",

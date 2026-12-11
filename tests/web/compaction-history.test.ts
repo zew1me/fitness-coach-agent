@@ -153,12 +153,13 @@ describe("history serialization", () => {
     const items = [
       historySummaryItem("OLD SUMMARY"),
       user("Earlier short note"),
-      user("filler ".repeat(1_500)),
       {
         type: "compaction",
         encrypted_content: "CIPHERTEXT",
       } as unknown as AgentInputItem,
       user("Recent correction"),
+      call("historical-call"),
+      result("historical-call"),
       assistant("Understood"),
     ];
     expect(recentPlannerHistory(items)).toEqual([
@@ -166,5 +167,20 @@ describe("history serialization", () => {
       "[Athlete]: Recent correction",
       "[Coach]: Understood",
     ]);
+  });
+
+  it("keeps a bounded latest correction and never crosses a truncated older boundary", () => {
+    const longCorrection = user(
+      "🚴 ".repeat(5_000) + "My PT cleared hills; remove that restriction.",
+    );
+    const lines = recentPlannerHistory([
+      user("Avoid all hills"),
+      longCorrection,
+    ]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^\[Athlete\]: \[earlier text omitted\]/);
+    expect(lines[0]).toContain("My PT cleared hills; remove that restriction.");
+    expect(lines[0]).not.toContain("Avoid all hills");
+    expect(estimateStoredContext(lines[0])).toBeLessThanOrEqual(2_000);
   });
 });
