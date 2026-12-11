@@ -442,6 +442,64 @@ describe("app/api/chat route", () => {
     errorSpy.mockRestore();
   });
 
+  it("settles transcript persistence before returning a context setup error, without waiting on screenshot extraction", async () => {
+    let finishWrite: (response: Response) => void = () => {};
+    const write = new Promise<Response>((resolve) => {
+      finishWrite = resolve;
+    });
+    const pendingImage = new Promise<Response>(() => {});
+    const fetchMock = vi.fn((url: RequestInfo | URL): Promise<Response> => {
+      const path = String(url);
+      if (path.endsWith("/api/oauth/browser-token"))
+        return Promise.resolve(
+          Response.json({ access_token: "token-1", user_id: "athlete-1" }),
+        );
+      if (path.endsWith("/api/chat/messages")) return write;
+      if (path.endsWith("/api/engine/analyze-screenshot")) return pendingImage;
+      if (path.includes("/api/engine/get-athlete-summary"))
+        return Promise.resolve(new Response(null, { status: 503 }));
+      return Promise.resolve(Response.json({ thread_id: "thread-1" }));
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const settled = vi.fn();
+    const response = POST(
+      new Request("http://localhost/api/chat", {
+        method: "POST",
+        headers: { cookie: "coach_browser_session=session-token" },
+        body: JSON.stringify({
+          message: {
+            id: "63ff9606-9158-43d7-a82b-d31ef9788b7d",
+            role: "user",
+            parts: [
+              {
+                type: "file",
+                mediaType: "image/png",
+                url: "https://example.invalid/chart.png",
+              },
+            ],
+          },
+        }),
+      }),
+    ).then((reply) => {
+      settled();
+      return reply;
+    });
+    await vi.waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("get-athlete-summary"),
+        expect.anything(),
+      ),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("analyze-screenshot"),
+      expect.anything(),
+    );
+    expect(settled).not.toHaveBeenCalled();
+    finishWrite(new Response(null, { status: 503 }));
+    expect((await response).status).toBe(503);
+    expect(streamCoachTurn).not.toHaveBeenCalled();
+  });
+
   it("uses only the latest message when a legacy client sends full history", async () => {
     const messages = Array.from({ length: 40 }, (_, index) => ({
       id: `message-${index}`,

@@ -336,19 +336,25 @@ async function handleChatRequest(
     message_count: messages.length,
     context_strategy: strategy,
   });
+  const persistence = persistUserMessage(
+    request,
+    token,
+    summarizeLatestUserTurn(messages),
+    logger,
+  );
   const [modelMessages, persistedUserMessageId, context] = await Promise.all([
     appendImageExtractionsToMessages(
       convertUnsupportedFilePartsToText(selectMessagesForModel(messages)),
       ({ imageUrl }) => extractImageContent(request, token, imageUrl, logger),
     ),
-    persistUserMessage(
-      request,
-      token,
-      summarizeLatestUserTurn(messages),
-      logger,
-    ),
+    persistence,
     loadAthleteContext(request, token, logger),
-  ]);
+  ]).catch(async (error: unknown) => {
+    // The draft write started under this lease. Let its bounded attempt settle
+    // before releasing the lease, without waiting for a pending screenshot.
+    await persistence;
+    throw error;
+  });
 
   const tavilyApiKey = process.env["TAVILY_API_KEY"];
   const tavilyMcpUrl = tavilyApiKey
