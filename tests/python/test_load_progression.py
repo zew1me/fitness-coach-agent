@@ -159,10 +159,23 @@ def test_assessment_accepts_an_in_band_or_availability_capped_plan() -> None:
     assert in_band["assessment"] == "building_in_band"
 
     capped = assess_planned_weeks(
-        [300, 300, 300, 200], current_ctl=35.7, target_ctl=45, available_hours=5, tss_per_hour=60
+        [330, 330, 330, 215], current_ctl=35.7, target_ctl=45, available_hours=5.5, tss_per_hour=60
     )
     assert capped["assessment"] == "building_in_band"
     assert capped["availability_limited"] is True
+
+
+@pytest.mark.parametrize(("cap", "expected"), [(180, "below_maintenance"), (250, "maintenance")])
+def test_availability_cap_does_not_turn_holding_or_decline_into_building(cap, expected) -> None:
+    check = assess_planned_weeks(
+        [cap, cap, cap, cap * 0.65],
+        current_ctl=35.7,
+        target_ctl=45,
+        available_hours=cap / 60,
+        tss_per_hour=60,
+    )
+    assert check["assessment"] == expected
+    assert check["availability_limited"] is True
 
 
 def test_assessment_flags_the_baseline_replay_plan() -> None:

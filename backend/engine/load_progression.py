@@ -345,12 +345,12 @@ def _assessment_for(
     mean_ramp = sum(build_ramps) / len(build_ramps)
     if max(build_ramps) > band.high + 1:
         return "above_band"
-    if mean_ramp >= band.low * _ON_BAND_TOLERANCE or availability_capped:
-        return "building_in_band"
     if mean_ramp < -_MAINTENANCE_RAMP:
         return "below_maintenance"
     if mean_ramp < _MAINTENANCE_RAMP:
         return "maintenance"
+    if mean_ramp >= band.low * _ON_BAND_TOLERANCE or availability_capped:
+        return "building_in_band"
     return "below_band"
 
 
@@ -369,7 +369,8 @@ def assess_planned_weeks(  # noqa: PLR0913
     Used on plans the coach writes by hand, so the coach sees in the same turn
     whether the plan actually builds, holds (maintenance), or overshoots. Reduced
     weeks are excluded from the ramp average; a plan whose build weeks are capped by
-    stated availability is reported as building in band, with that limit named.
+    stated availability can be reported as building in band, but only if it builds.
+    The availability limit is reported even if the plan only holds or loses CTL.
     """
     band = ctl_ramp_band(max(0.0, current_ctl))
     cap = max(0.0, available_hours) * clamp_tss_per_hour(tss_per_hour)
@@ -410,7 +411,9 @@ def assess_planned_weeks(  # noqa: PLR0913
         "maintenance_weekly_tss": round(maintenance_weekly_tss(current_ctl)),
         "band_weekly_tss_low": round(weekly_tss_for_ramp(current_ctl, band.low)),
         "availability_cap_weekly_tss": round(cap),
-        "availability_limited": availability_capped and assessment == "building_in_band",
+        "availability_limited": availability_capped
+        and not goal_reached
+        and assessment in {"building_in_band", "maintenance", "below_maintenance"},
         "projected_end_ctl": round(ctl, 1),
         "target_ctl": target_ctl,
         "weeks": [check.to_dict() for check in checks],
