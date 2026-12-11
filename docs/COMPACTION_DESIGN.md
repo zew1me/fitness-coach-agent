@@ -81,8 +81,9 @@ memory, and the incoming turn. Only the lead uses the verbatim replay tail.
 
 ## Ownership, timing, and failure
 
-The turn acquires a 300-second lease, renews it while it owns the session, and
-writes only with both the expected row version and the unexpired lease ID.
+The coach requests a 60-second lease on acquisition and renewal (every 20
+seconds). The backend defaults to 300 seconds only if a caller omits the TTL.
+Writes require the expected row version and the active, unexpired lease ID.
 Ordinary CRUD operations can retry CAS conflicts under the same lease.
 Compaction cannot retry a conflict against a new version: its summary
 covers the exact input window it read. The rollback on a lead-tier fallback
