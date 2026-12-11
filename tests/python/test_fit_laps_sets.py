@@ -328,6 +328,7 @@ class _InMemoryActivityRepo:
         sport: str | None = None,
         since: Any = None,
         limit: int = 50,
+        exclude_sources=None,
     ) -> list[Activity]:
         del since
         rows = [a for a in self.activities if a.user_id == user_id]
@@ -771,7 +772,13 @@ class _BulkActivityRepo:
         self.activities = activities
 
     async def list_activities(
-        self, user_id: str, *, sport: str | None = None, since: Any = None, limit: int = 50
+        self,
+        user_id: str,
+        *,
+        sport: str | None = None,
+        since: Any = None,
+        limit: int = 50,
+        exclude_sources=None,
     ) -> list[Activity]:
         del user_id, sport, since
         return self.activities[:limit]

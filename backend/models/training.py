@@ -79,7 +79,15 @@ ActivitySourceProvider = Literal[
     "garmin", "intervals", "strava", "wahoo", "coros", "polar", "suunto", "athlete", "unknown"
 ]
 ActivityIngestFormat = Literal[
-    "athlete_override", "fit", "tcx", "gpx", "intervals_api", "text", "screenshot", "manual"
+    "athlete_override",
+    "fit",
+    "tcx",
+    "gpx",
+    "intervals_api",
+    "strava_api",
+    "text",
+    "screenshot",
+    "manual",
 ]
 
 

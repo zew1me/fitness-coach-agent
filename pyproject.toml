@@ -198,3 +198,8 @@ markers = [
   "db: integration tests that require a live Supabase connection (run with: uv run pytest -m db)",
   "oai: live OpenAI API calls; excluded by default, run with `uv run pytest -m oai`",
 ]
+
+[[tool.reachability-check.allow]]
+kind = "endpoint"
+target = "/api/strava/callback"
+reason = "Strava redirects the browser here after OAuth consent; no frontend code calls it."

@@ -298,7 +298,7 @@ async def test_unmapped_legacy_source_raises_instead_of_defaulting(
 ) -> None:
     client = repo._require_client()
 
-    for unmapped in ("file_upload", "strava_sync", ""):
+    for unmapped in ("file_upload", "unknown_source", ""):
         with pytest.raises(PostgRESTAPIError) as error:
             await client.rpc("activity_legacy_source_mapping", {"p_source": unmapped}).execute()
         assert _error_code(error) == "22023"
@@ -626,6 +626,7 @@ async def test_ingest_formats_are_seeded_with_unique_ranks(repo: SupabaseReposit
         "tcx": 2,
         "gpx": 3,
         "intervals_api": 4,
+        "strava_api": 8,
         "text": 5,
         "screenshot": 6,
         "manual": 7,
@@ -650,7 +651,7 @@ def test_ingest_formats_are_selectable_by_signed_in_roles_but_not_anon() -> None
     for role in ("authenticated", "service_role"):
         with direct_session(role=role) as session:
             session.cursor.execute("select count(*) from public.activity_ingest_formats")
-            assert session.cursor.fetchone() == (8,)
+            assert session.cursor.fetchone() == (9,)
     with direct_session(role="anon") as session, pytest.raises(pg_errors.InsufficientPrivilege):
         session.cursor.execute("select 1 from public.activity_ingest_formats")
 
@@ -752,3 +753,116 @@ async def test_load_rebuild_pending_treats_null_sport_as_one_key(
         ).execute()
 
     assert _error_code(error) == "23505"
+
+
+@pytest.mark.asyncio
+async def test_strava_sync_deduplicates_and_cannot_write_after_disconnect(
+    repo: SupabaseRepository, athletes: tuple[str, str]
+) -> None:
+    owner, other = athletes
+    connections = repo._require_client().table("strava_connections")
+    response = await connections.insert(
+        {
+            "user_id": owner,
+            "strava_athlete_id": 123,
+            "access_token_ciphertext": "test",
+            "refresh_token_ciphertext": "test",
+            "expires_at": STARTED_AT.isoformat(),
+        }
+    ).execute()
+    connection_id = response.data[0]["id"]
+    activity = _ride(owner, source="strava_sync", source_file_key="strava:123:456")
+    results = await asyncio.gather(
+        *(repo.create_strava_activity(activity, connection_id=connection_id) for _ in range(2))
+    )
+    [created] = [item for item in results if item is not None]
+    assert created.id is not None
+    [source] = await repo.list_live_activity_sources(owner, created.id)
+    assert (source.provider, source.ingest_format, source.external_id) == (
+        "strava",
+        "strava_api",
+        "123:456",
+    )
+
+    async def finish(user: str, connection: str) -> int | None:
+        result = (
+            await repo._require_client()
+            .rpc("finish_strava_disconnect", {"p_user_id": user, "p_connection_id": connection})
+            .execute()
+        )
+        return result.data
+
+    assert await finish(owner, connection_id) is None  # Never purge before revocation.
+    await connections.update({"disconnect_pending": True}).eq("id", connection_id).execute()
+    with pytest.raises(PostgRESTAPIError) as pending:
+        await repo.create_strava_activity(activity, connection_id=connection_id)
+    assert pending.value.code == "PT409"
+    replacement = {
+        "p_user_id": owner,
+        "p_strava_athlete_id": 234,
+        "p_strava_athlete_name": None,
+        "p_scopes": ["activity:read"],
+        "p_access_token_ciphertext": "new",
+        "p_refresh_token_ciphertext": "new",
+        "p_token_type": "Bearer",
+        "p_expires_at": STARTED_AT.isoformat(),
+        "p_authorization_version": None,
+    }
+    with pytest.raises(PostgRESTAPIError) as blocked:
+        await repo._require_client().rpc("replace_strava_connection", replacement).execute()
+    assert blocked.value.code == "PT409"
+    await (
+        connections.update({"remote_revoked_at": STARTED_AT.isoformat()})
+        .eq("id", connection_id)
+        .execute()
+    )
+    assert await finish(other, connection_id) is None
+    assert await finish(owner, connection_id) == 1
+    with pytest.raises(PostgRESTAPIError) as excinfo:
+        await repo.create_strava_activity(activity, connection_id=connection_id)
+    assert excinfo.value.code == "PT409"
+    assert await repo.list_activities(owner) == []
+    assert await repo.list_live_activity_sources(owner, created.id) == []
+    later = await repo._require_client().rpc("replace_strava_connection", replacement).execute()
+    later_id = later.data["id"]
+    saved = await repo.create_strava_activity(
+        _ride(owner, source="strava_sync", source_file_key="strava:234:567"),
+        connection_id=later_id,
+    )
+    assert saved is not None
+    assert await finish(owner, connection_id) is None
+    assert [item.id for item in await repo.list_activities(owner)] == [saved.id]
+
+
+@pytest.mark.asyncio
+async def test_strava_activity_does_not_generate_coach_notice(
+    repo: SupabaseRepository, athletes: tuple[str, str]
+) -> None:
+    owner, _ = athletes
+    client = repo._require_client()
+    connection = (
+        await client.table("strava_connections")
+        .insert(
+            {
+                "user_id": owner,
+                "strava_athlete_id": 123,
+                "access_token_ciphertext": "test",
+                "refresh_token_ciphertext": "test",
+                "expires_at": STARTED_AT.isoformat(),
+            }
+        )
+        .execute()
+    )
+    strava = await repo.create_strava_activity(
+        _ride(owner, source="strava_sync", source_file_key="strava:123:456"),
+        connection_id=connection.data[0]["id"],
+    )
+    assert strava is not None
+    await repo.create_activity(_ride(owner, source="manual"))
+    await repo.create_intervals_activity(
+        _ride(owner, source="intervals_sync", source_file_key="intervals:notice")
+    )
+    notices = (
+        await client.table("coach_data_changes").select("source").eq("user_id", owner).execute()
+    )
+    assert sorted(notice["source"] for notice in notices.data) == ["intervals_sync", "manual"]

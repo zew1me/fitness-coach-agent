@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, TypeVar
 from uuid import UUID, uuid4
@@ -56,6 +56,7 @@ class RecordNotFoundError(LookupError):
 _DROP_FIELD = object()
 SUMMARY_SCHEMA_VERSION = 1
 SUMMARY_SCHEMA_NAME = "activity_summary_v1"
+
 
 # After a deploy/migration, PostgREST briefly serves a stale schema cache and rejects
 # requests with PGRST205 ("Could not find the table ... in the schema cache") even
@@ -339,7 +340,15 @@ def _activity_source_payload(activity: Activity) -> dict[str, Any]:
     external_id: str | None = None
     if activity.source == "intervals_sync" and activity.source_file_key is not None:
         external_id = activity.source_file_key.removeprefix(_INTERVALS_KEY_PREFIX) or None
+    elif activity.source == "strava_sync" and activity.source_file_key is not None:
+        external_id = activity.source_file_key.removeprefix("strava:")
     return {"object_key": activity.source_file_key, "external_id": external_id}
+
+
+def _exclude_activity_sources(query: Any, sources: Collection[str]) -> Any:
+    for source in sources:
+        query = query.neq("source", source)
+    return query
 
 
 class SupabaseRepository:
@@ -583,8 +592,27 @@ class SupabaseRepository:
         """Insert an Intervals activity, returning ``None`` when it was already synced."""
         return await self._create_activity_with_source(activity)
 
+    async def create_strava_activity(
+        self, activity: Activity, *, connection_id: str
+    ) -> Activity | None:
+        """Atomically create the activity and source; suppress only Strava key duplicates."""
+        try:
+            return await self._create_activity_with_source(
+                activity, strava_connection_id=connection_id
+            )
+        except PostgRESTAPIError as exc:
+            if exc.code == "23505" and (exc.message or "").endswith(
+                '"activities_strava_source_file_key_unique"'
+            ):
+                return None
+            raise
+
     async def _create_activity_with_source(
-        self, activity: Activity, *, content_hash: str | None = None
+        self,
+        activity: Activity,
+        *,
+        content_hash: str | None = None,
+        strava_connection_id: str | None = None,
     ) -> Activity | None:
         """Insert an activity and its bootstrap source atomically via the shadow-writer RPC.
 
@@ -598,16 +626,12 @@ class SupabaseRepository:
         source = _activity_source_payload(activity)
         if content_hash is not None:
             source["content_hash"] = content_hash
-        response = await (
-            client.rpc(
-                "create_activity_with_source",
-                {
-                    "p_user_id": activity.user_id,
-                    "p_activity": payload,
-                    "p_source": source,
-                },
-            )
-        ).execute()
+        args = {"p_user_id": activity.user_id, "p_activity": payload, "p_source": source}
+        rpc = "create_activity_with_source"
+        if strava_connection_id is not None:
+            rpc = "create_strava_activity_with_source"
+            args["p_connection_id"] = strava_connection_id
+        response = await client.rpc(rpc, args).execute()
         row = response.data
         # A function declared `returns public.activities` that returns SQL NULL reaches us as
         # an object whose columns are all null (PostgREST does not emit JSON null for it), so
@@ -648,6 +672,22 @@ class SupabaseRepository:
             )
         return Activity.model_validate(rows[0])
 
+    async def get_activities_by_ids(
+        self, user_id: str, activity_ids: Collection[str]
+    ) -> list[Activity]:
+        """Load the requested activities in one query; missing ids are omitted."""
+        if not activity_ids:
+            return []
+        client = self._require_client()
+        response = await (
+            client.table("activities")
+            .select("*")
+            .eq("user_id", user_id)
+            .in_("id", list(activity_ids))
+            .execute()
+        )
+        return [Activity.model_validate(r) for r in (response.data or [])]
+
     async def update_activity(self, activity: Activity) -> Activity:
         if activity.id is None:
             raise ValueError("Activity id is required for update.")
@@ -671,6 +711,7 @@ class SupabaseRepository:
         sport: str | None = None,
         since: date | None = None,
         limit: int = 50,
+        exclude_sources: Collection[str] | None = None,
     ) -> list[Activity]:
         client = self._require_client()
         query = client.table("activities").select("*").eq("user_id", user_id)
@@ -678,6 +719,7 @@ class SupabaseRepository:
             query = query.eq("sport", sport)
         if since:
             query = query.gte("activity_date", since.isoformat())
+        query = _exclude_activity_sources(query, exclude_sources or ())
         response = await query.order("activity_date", desc=True).limit(limit).execute()
         return [Activity.model_validate(r) for r in (response.data or [])]
 
@@ -702,6 +744,7 @@ class SupabaseRepository:
         since: date,
         through: date,
         sport: str | None = None,
+        exclude_sources: Collection[str] = (),
     ) -> dict[date, float]:
         """Read all load inputs before returning totals; never return a partial history.
 
@@ -714,11 +757,13 @@ class SupabaseRepository:
             raise ValueError("Load window start must not be after its end.")
         client = self._require_client()
         daily_tss: dict[date, float] = {}
+
         cursor: UUID | None = None
         while True:
             query = (
-                client.table("activities")
-                .select("id,activity_date,tss")
+                _exclude_activity_sources(
+                    client.table("activities").select("id,activity_date,tss"), exclude_sources
+                )
                 .eq("user_id", user_id)
                 .gte("activity_date", since.isoformat())
                 .lte("activity_date", through.isoformat())

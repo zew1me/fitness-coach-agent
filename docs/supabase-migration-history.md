@@ -1096,3 +1096,25 @@ the direct-insert count to confirm they still match. Deploy no application code 
 inserts into `activities` directly; none exists. Rollback is to re-grant INSERT to
 `service_role` and re-create the trigger from `20261027190000`. The backfill objects are not
 needed again: shadow-written rows always have a source.
+
+## 20261209193000 — Strava connections
+
+**File:** `supabase/migrations/20261209193000_strava_connections.sql`
+
+Adds service-only `strava_connections`, encrypted token storage, and the
+connection replacement and token rotation RPCs. Disconnect tracks pending
+revocation and confirmed remote revocation on the active row. No data backfill is needed.
+
+## 20261209193100 — Strava activity sources
+
+**File:** `supabase/migrations/20261209193100_strava_activity_source.sql`
+
+Adds the `strava_sync` activity source and unique per-athlete provider key,
+registers `strava_api`, and extends bootstrap provenance. The service-only
+`create_strava_activity_with_source` RPC locks the active connection and calls
+the canonical `create_activity_with_source` writer. After remote revocation,
+`finish_strava_disconnect` atomically revokes the expected connection and
+purges Strava imports under the replacement lock; evidence rows cascade.
+The activity change-notice trigger skips Strava rows so their dates and counts
+never enter coach context.
+These migrations must be applied before enabling Strava in any environment.

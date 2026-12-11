@@ -1193,6 +1193,71 @@ describe("coachToolDefinitions upload handling", () => {
     });
   });
 
+  it("fails closed before Strava-provenance tool data can reach durable state", async () => {
+    const canary = "STRAVA_TOOL_AI_CANARY_998877";
+    const { fetchImpl } = createRecordingFetch({
+      activities: [
+        {
+          athlete_notes: canary,
+          id: canary,
+          raw_extraction: { strava_summary: { name: canary } },
+          source: "strava_sync",
+        },
+      ],
+    });
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+
+    const execution = (
+      tools["get_recent_activities"] as {
+        execute: (input: unknown) => Promise<unknown>;
+      }
+    ).execute({ limit: 20 });
+
+    await expect(execution).rejects.toThrow(
+      "Engine returned data excluded from AI processing",
+    );
+  });
+
+  it("passes through athlete-authored recovery sources that match the Strava activity source", async () => {
+    const recovery = {
+      log_date: "2026-07-20",
+      source: "strava_sync",
+      hrv_ms: 45,
+    };
+    const { fetchImpl } = createRecordingFetch({ saved: [recovery], count: 1 });
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const tool = tools["save_recovery_data"] as {
+      execute: (input: unknown) => Promise<unknown>;
+    };
+    await expect(
+      tool.execute({ entries: [{ ...recovery, source: "Strava Sync" }] }),
+    ).resolves.toEqual({
+      saved: [recovery],
+      count: 1,
+    });
+
+    const context = createRecordingFetch({ recent_recovery: [recovery] });
+    const contextTools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl: context.fetchImpl,
+    });
+    const summary = contextTools["get_athlete_context"] as {
+      execute: (input: unknown) => Promise<unknown>;
+    };
+    await expect(summary.execute({})).resolves.toEqual({
+      recent_recovery: [recovery],
+    });
+  });
+
   it("forwards extra internal headers to engine tool calls", async () => {
     const requests: Array<{ headers: Headers; url: string }> = [];
     const fetchImpl = (
