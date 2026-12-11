@@ -8,7 +8,7 @@ from httpx import ASGITransport, AsyncClient, ConnectError, ReadTimeout
 
 import api.index as api_index
 from backend.models.auth import UserContext
-from backend.models.training import Goal, TrainingPlan
+from backend.models.training import Goal, PlanWorkout, TrainingPlan
 from tests.python.test_api import EngineRepository
 
 TODAY = date.today()
@@ -219,10 +219,15 @@ async def test_legacy_plan_repeats_calibrated_recovery_blocks(monkeypatch, ctl, 
 async def test_generated_plan_persists_ramp_and_sizes_sessions_from_it(monkeypatch) -> None:
     class Recording(LoadRepository):
         plan: TrainingPlan | None = None
+        workouts: list[PlanWorkout]
 
         async def create_training_plan(self, plan: TrainingPlan) -> TrainingPlan:
             self.plan = plan
             return plan.model_copy(update={"id": "plan-1"})
+
+        async def create_plan_workouts(self, workouts: list[PlanWorkout]) -> list[PlanWorkout]:
+            self.workouts = await super().create_plan_workouts(workouts)
+            return self.workouts
 
     repo = Recording()
     monkeypatch.setattr(api_index, "repo", repo)
@@ -235,3 +240,11 @@ async def test_generated_plan_persists_ramp_and_sizes_sessions_from_it(monkeypat
     assert stored["tss_per_hour"] == 60.0
     assert stored["block_shape"] == "3:1"
     assert response.json()["load_progression"] == stored
+
+    # Above the composer's minimum duration, 60 TSS/hour gives one minute per TSS.
+    easy = next(
+        workout
+        for workout in repo.workouts
+        if workout.workout_type == "endurance" and (workout.target_tss or 0) > 20
+    )
+    assert easy.target_duration_minutes == pytest.approx(easy.target_tss, abs=0.55)
