@@ -138,6 +138,8 @@ function buildToolAcknowledgement(toolName: string | undefined): string {
   const acknowledgements: Record<string, string> = {
     adjust_plan:
       "I've adjusted your plan. Want to review the changes or tune anything else?",
+    analyze_aerobic_decoupling:
+      "I've analyzed the aerobic decoupling data and noted the cardiac drift and LT1 implications.",
     calculate_zones: "Ok I've made some tweaks to your targets.",
     estimate_thresholds:
       "Thanks, I've factored the data you've shared into my notes.",
