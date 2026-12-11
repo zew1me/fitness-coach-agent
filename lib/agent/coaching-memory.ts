@@ -190,12 +190,9 @@ export function mergeCompactionMemories(
     )
       return record;
     const prev = coachingMemoryRecordSchema.safeParse(record);
-    if (
-      !prev.success ||
-      next.sourceMessageIds.every((ref) =>
-        prev.data.sourceMessageIds.includes(ref),
-      )
-    )
+    if (!prev.success) return record;
+    const previousSources = new Set(prev.data.sourceMessageIds);
+    if (next.sourceMessageIds.every((ref) => previousSources.has(ref)))
       return record;
     // The new extraction is from a later evicted span. An explicit upsert
     // removes the extraction marker, and resolve/dismiss leaves it inactive.
