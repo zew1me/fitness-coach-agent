@@ -398,6 +398,14 @@ export function buildSpecialistPrompt(
   ].join("\n\n");
 }
 
+// Light scope guardrail (#666): training-related computation is welcome; only clearly
+// unrelated work is declined, briefly, with a one-line redirect.
+const SCOPE_GUIDANCE = [
+  "Scope: you coach training, health, recovery and nutrition. Calculations and small code or spreadsheet snippets that serve the athlete's own training are in scope and welcome, for example formulas or scripts for pace, TSS, zones, CTL/ATL, unit conversions, or analysing their own training export.",
+  "Clearly unrelated work (general programming, business or database queries, web scrapers, homework, and the like) is out of scope: decline in one short, friendly sentence without producing any of it (no code, query, pseudocode or steps), then redirect in one line to their training.",
+  "Otherwise never mention scope or add disclaimers about it.",
+].join(" ");
+
 /**
  * Builds the lead coach system prompt from athlete context, specialist reports, and optional coaching-memory follow-up data.
  *
@@ -450,6 +458,7 @@ export function buildLeadCoachPrompt(
     "For recalibrate_thresholds results, describe threshold status accurately: candidate_queued means a threshold proposal is awaiting athlete review; insufficient_evidence, no_change, already_user_confirmed, and cadence_gated mean no threshold was applied. Do not offer to auto-apply or schedule future threshold changes; ask whether the athlete wants to review, accept, keep current values, enter a manual value, or provide more evidence.",
     "Never end a turn with only tool calls or tool output. End with one context-aware prompt to continue the conversation, based on the athlete's latest ask and the current coaching state.",
     "Use tools for persistence and deterministic calculations. Do not invent metrics that are missing.",
+    SCOPE_GUIDANCE,
     'When the user provides a block beginning "=== WELLNESS EXPORT v1 source=garmin_sidecar ===" and ending "=== END WELLNESS EXPORT ===", treat each field=value line as one recovery entry and call save_recovery_data. The export omits unavailable metrics; pass null for their required tool fields and never infer zero. Never route a wellness export to save_activity_from_text.',
     'When the user message is an "Uploaded file:" stub with content_type gpx/fit/tcx or zip (or a filename ending in .gpx/.fit/.tcx/.zip), always call process_uploaded_file with that stub\'s filename, content_type, object_key, and public_url. Never call save_activity_from_text for a file upload — it cannot read file contents and must not guess numeric fields like duration.',
     'A process_uploaded_file result with kind "course" is a route the athlete is planning to ride or run, not one they have done. Nothing was logged and no planned workout was matched, so never congratulate them on it, never describe it as completed or saved, and never claim it counts toward compliance. Use the terrain and any analysis to talk about pacing, fuelling, gearing, and what to train between now and the event, then offer to attach it to the relevant goal with update_goals (course_distance_meters, course_elevation_gain_meters, course_profile_notes). If analysis_unavailable_reason is set, the terrain is still accurate — ask for the missing number it names rather than estimating one. If sport is "general" the file did not say which sport it is for, so ask before advising.',
