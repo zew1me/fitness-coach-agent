@@ -90,10 +90,65 @@ describe("coachToolDefinitions", () => {
       "update_athlete_profile",
       "calculate_zones",
       "estimate_thresholds",
+      "analyze_w_prime_balance",
       "generate_training_plan",
       "adjust_plan",
       "recalibrate_thresholds",
     ]);
+  });
+
+  it("validates analyze_w_prime_balance segment payloads", () => {
+    const schema = coachToolDefinitions.analyze_w_prime_balance.inputSchema;
+    const validPayload = {
+      cp_watts: 250,
+      segments: [
+        { duration_seconds: 120, label: "interval-1", power_watts: 350 },
+        { duration_seconds: 300, label: null, power_watts: 0 },
+      ],
+      w_prime_joules: 20_000,
+    };
+
+    expect(schema.parse(validPayload)).toEqual(validPayload);
+    // Nullable, not optional: OpenAI rejects nested objects with incomplete `required`.
+    expect(
+      schema.safeParse({
+        ...validPayload,
+        segments: [{ duration_seconds: 120, power_watts: 350 }],
+      }).success,
+    ).toBe(false);
+    expect(schema.safeParse({ ...validPayload, segments: [] }).success).toBe(
+      false,
+    );
+    expect(
+      schema.safeParse({
+        ...validPayload,
+        segments: [{ duration_seconds: 120, label: null, power_watts: 3000 }],
+      }).success,
+    ).toBe(true);
+    expect(
+      schema.safeParse({
+        ...validPayload,
+        segments: [{ duration_seconds: 120, label: null, power_watts: 3001 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...validPayload,
+        segments: [{ duration_seconds: 120, label: null, power_watts: -1 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...validPayload,
+        segments: [{ duration_seconds: 0, label: null, power_watts: 300 }],
+      }).success,
+    ).toBe(false);
+    expect(schema.safeParse({ ...validPayload, cp_watts: 0 }).success).toBe(
+      false,
+    );
+    expect(
+      schema.safeParse({ ...validPayload, w_prime_joules: 200_001 }).success,
+    ).toBe(false);
   });
 
   it("accepts maximal efforts for estimate_thresholds", () => {
@@ -681,6 +736,48 @@ describe("coachToolDefinitions engine routing", () => {
       {
         body: { text: stub },
         url: "https://coach.test/api/engine/save-activity-from-text",
+      },
+    ]);
+  });
+
+  it("routes analyze_w_prime_balance to the engine endpoint and strips client user_id", async () => {
+    const engineResponse = {
+      cp_watts: 250,
+      segments: [],
+      summary: { exhausted: false, feasible: true, min_w_prime_joules: 8000 },
+      w_prime_joules: 20_000,
+    };
+    const { fetchImpl, requests } = createRecordingFetch(engineResponse);
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const segments = [
+      { duration_seconds: 120, label: "hard", power_watts: 350 },
+      { duration_seconds: 300, label: null, power_watts: 100 },
+    ];
+
+    const result = await (
+      tools["analyze_w_prime_balance"] as {
+        execute: (input: unknown) => Promise<unknown>;
+      }
+    ).execute({
+      cp_watts: 250,
+      segments,
+      user_id: "ignored-client-user",
+      w_prime_joules: 20_000,
+    });
+
+    expect(result).toEqual(engineResponse);
+    expect(requests).toEqual([
+      {
+        body: {
+          cp_watts: 250,
+          segments,
+          w_prime_joules: 20_000,
+        },
+        url: "https://coach.test/api/engine/analyze-w-prime-balance",
       },
     ]);
   });

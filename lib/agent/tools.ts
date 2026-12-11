@@ -111,6 +111,18 @@ const thresholdInputSchema = z.object({
   test_power_watts: z.number().int().positive().nullable(),
 });
 
+const wPrimeSegmentSchema = z.object({
+  duration_seconds: z.number().positive(),
+  label: z.string().min(1).nullable(),
+  power_watts: z.number().nonnegative().max(3000),
+});
+
+const wPrimeBalanceInputSchema = z.object({
+  cp_watts: z.number().positive().max(3000),
+  segments: z.array(wPrimeSegmentSchema).min(1).max(500),
+  w_prime_joules: z.number().positive().max(200_000),
+});
+
 const zonesInputSchema = z.object({
   ftp_watts: z.number().int().positive().nullable(),
   lt1_hr: z.number().int().positive().nullable(),
@@ -399,6 +411,10 @@ export const coachToolDefinitions = {
   estimate_thresholds: defineTool(
     "Estimate LT1/LT2 thresholds from tests or races. For cycling, prefer efforts: 2+ true maximal efforts of 3-20 minutes at different durations, ideally including one of 12+ minutes, which fits critical power and W'. A rejected fit says why; relay that rather than estimating by hand.",
     thresholdInputSchema,
+  ),
+  analyze_w_prime_balance: defineTool(
+    "Simulate Skiba W' balance across constant-power workout segments to check interval feasibility, depletion, and exponential recovery below critical power. Provide cp_watts, w_prime_joules, and ordered segments (with duration_seconds, power_watts, and label or null).",
+    wPrimeBalanceInputSchema,
   ),
   generate_training_plan: defineTool(
     "Generate and persist a training plan. When saving a dated schedule already agreed with the athlete, pass title and every exact workout so their dates, sports, and intent are preserved. Omit workouts only when a generic generated plan is intended. Optional training_model: auto, longevity, performance, or recovery_return.",
