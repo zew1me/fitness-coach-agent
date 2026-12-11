@@ -111,6 +111,24 @@ const thresholdInputSchema = z.object({
   test_power_watts: z.number().int().positive().nullable(),
 });
 
+const banisterDailyLoadSchema = z.object({
+  load_date: z.iso.date(),
+  tss: z.number().min(0).max(2000),
+});
+
+const banisterModelInputSchema = z.object({
+  as_of_date: z.iso.date().nullable(),
+  baseline_performance: z.number().nullable(),
+  daily_loads: z.array(banisterDailyLoadSchema).nullable(),
+  k_fatigue: z.number().positive().max(10).nullable(),
+  k_fitness: z.number().positive().max(10).nullable(),
+  planned_loads: z.array(banisterDailyLoadSchema).nullable(),
+  projection_days: z.number().int().min(0).max(42).nullable(),
+  sport: z.string().min(1).nullable(),
+  tau_fatigue_days: z.number().min(3).max(30).nullable(),
+  tau_fitness_days: z.number().min(20).max(90).nullable(),
+});
+
 const zonesInputSchema = z.object({
   ftp_watts: z.number().int().positive().nullable(),
   lt1_hr: z.number().int().positive().nullable(),
@@ -399,6 +417,10 @@ export const coachToolDefinitions = {
   estimate_thresholds: defineTool(
     "Estimate LT1/LT2 thresholds from tests or races. For cycling, prefer efforts: 2+ true maximal efforts of 3-20 minutes at different durations, ideally including one of 12+ minutes, which fits critical power and W'. A rejected fit says why; relay that rather than estimating by hand.",
     thresholdInputSchema,
+  ),
+  model_banister_performance: defineTool(
+    "Model fitness, fatigue, relative performance index, and taper peak timing using the Banister impulse-response model. Pass null for daily_loads to pull the athlete's stored daily TSS history (optionally filtered by sport), or pass explicit daily_loads and optional planned_loads to simulate a taper. Parameters are population priors, so treat outputs as a relative taper-timing index rather than absolute watts or pace.",
+    banisterModelInputSchema,
   ),
   generate_training_plan: defineTool(
     "Generate and persist a training plan. When saving a dated schedule already agreed with the athlete, pass title and every exact workout so their dates, sports, and intent are preserved. Omit workouts only when a generic generated plan is intended. Optional training_model: auto, longevity, performance, or recovery_return.",

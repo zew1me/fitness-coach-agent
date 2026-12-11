@@ -142,6 +142,8 @@ function buildToolAcknowledgement(toolName: string | undefined): string {
     estimate_thresholds:
       "Thanks, I've factored the data you've shared into my notes.",
     generate_training_plan: "I've got a fresh training for you.",
+    model_banister_performance:
+      "I modeled your fitness, fatigue, and taper trajectory from your training load.",
     process_uploaded_file: "I've processed that file.",
     recalibrate_thresholds:
       "I checked your thresholds against recent efforts and noted the result.",
