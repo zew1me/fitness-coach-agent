@@ -148,13 +148,20 @@ reset; retry with the same continuation.
 
 ## Rotating secrets / responding to a leak
 
-On a suspected token leak, first disable new connections and pulls
+On a suspected Strava credential leak, first disable new connections and pulls
 (`STRAVA_INTEGRATION_ENABLED=false`). Confirm the disabled configuration is
 serving all traffic to the affected database and let any OAuth callbacks
 started under the enabled configuration finish or time out. Revoke affected
 connections and confirm their local cleanup. The authenticated
 `DELETE /api/strava/connection` endpoint still works while sync is disabled,
 as long as the application credentials and encryption key are configured.
+
+Keep working credentials for the same Strava application configured until
+remote revocation and local cleanup are complete. If `STRAVA_CLIENT_SECRET`
+was compromised, rotate it in Strava and configure the replacement before
+re-enabling the integration. If you rotate it before cleanup finishes,
+configure the replacement before retrying revocation. Rotating the application
+secret does not replace the disconnect flow.
 
 The encryption key is shared by all connection rows written by that environment;
 replacing it makes every remaining token encrypted with the old key unreadable.
