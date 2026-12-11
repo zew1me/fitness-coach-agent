@@ -173,6 +173,22 @@ async def test_model_banister_rejects_explicit_empty_history_without_reading_sto
 
 
 @pytest.mark.asyncio
+async def test_model_banister_rejects_lookback_before_minimum_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored_loads = AsyncMock()
+    monkeypatch.setattr(api_index.repo, "get_daily_activity_tss", stored_loads)
+
+    response = await _post_model_banister({"daily_loads": None, "as_of_date": date.min.isoformat()})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "as_of_date is too early for the 180-day training load lookback."
+    )
+    stored_loads.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_model_banister_allows_zero_projection_days() -> None:
     response = await _post_model_banister(
         {

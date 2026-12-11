@@ -1507,6 +1507,11 @@ async def _resolve_banister_loads(
         _BANISTER_MAX_REPO_LOOKBACK_DAYS,
         round(params.tau_fitness_days * _BANISTER_LOOKBACK_TAU_MULTIPLIER),
     )
+    if lookback_days > (as_of - date.min).days:
+        raise HTTPException(
+            status_code=422,
+            detail=f"as_of_date is too early for the {lookback_days}-day training load lookback.",
+        )
     since = as_of - timedelta(days=lookback_days)
     sport = payload.sport.strip() if payload.sport else None
     try:
