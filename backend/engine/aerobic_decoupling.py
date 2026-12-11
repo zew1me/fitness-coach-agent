@@ -43,6 +43,8 @@ _SECONDS_PER_MINUTE = 60
 _PERCENT = 100.0
 _HALF_DIVISOR = 2.0
 _VARIANCE_EPSILON = 1e-12
+# Absorb roundoff from dividing the two HR-per-watt values and converting to percent.
+_DRIFT_THRESHOLD_TOLERANCE_PCT = 1e-12
 _MIN_DECOUPLING_PCT = -100.0
 _MAX_DECOUPLING_PCT = 500.0
 _HIGH_CONFIDENCE_LT1_SESSIONS = 4
@@ -196,9 +198,9 @@ def _validate_duration(total_duration_seconds: float | None, *, label: str = "to
 
 
 def _classify(decoupling_pct: float) -> Classification:
-    if decoupling_pct >= HIGH_DRIFT_THRESHOLD_PCT:
+    if decoupling_pct >= HIGH_DRIFT_THRESHOLD_PCT - _DRIFT_THRESHOLD_TOLERANCE_PCT:
         return "high_drift"
-    if decoupling_pct >= LT1_DECOUPLING_THRESHOLD_PCT:
+    if decoupling_pct >= LT1_DECOUPLING_THRESHOLD_PCT - _DRIFT_THRESHOLD_TOLERANCE_PCT:
         return "moderate_drift"
     return "coupled"
 
@@ -280,6 +282,7 @@ def analyze_half_decoupling(
     ) * _PERCENT
     if not (math.isfinite(decoupling_pct) and math.isfinite(power_change_pct)):
         raise ValueError("The decoupling calculation exceeded the supported numeric range.")
+    classification = _classify(decoupling_pct)
     return SessionDecoupling(
         ef_early=ef_early,
         ef_late=ef_late,
@@ -287,8 +290,8 @@ def analyze_half_decoupling(
         power_change_pct=power_change_pct,
         hr_change_pct=hr_change_pct,
         steady_state=steady_state,
-        below_lt1_indicator=steady_state and decoupling_pct < LT1_DECOUPLING_THRESHOLD_PCT,
-        classification=_classify(decoupling_pct),
+        below_lt1_indicator=steady_state and classification == "coupled",
+        classification=classification,
         confidence=_confidence(total_duration_seconds, steady_state=steady_state),
         total_duration_seconds=total_duration_seconds,
         caveats=_caveats(total_duration_seconds, power_change_pct, steady_state=steady_state),

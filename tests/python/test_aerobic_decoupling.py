@@ -37,23 +37,26 @@ def test_decoupling_matches_the_pa_hr_formula() -> None:
 
 
 @pytest.mark.parametrize(
-    ("late_hr", "classification"),
+    ("early_hr", "late_hr", "classification"),
     [
-        (140, "coupled"),
-        (135, "coupled"),
-        (146.9, "coupled"),
-        (147, "moderate_drift"),
-        (153.9, "moderate_drift"),
-        (154, "high_drift"),
-        (180, "high_drift"),
+        (140, 140, "coupled"),
+        (140, 135, "coupled"),
+        (140, 146.9, "coupled"),
+        (140, 147, "moderate_drift"),
+        (140, 153.9, "moderate_drift"),
+        (140, 154, "high_drift"),
+        (140, 180, "high_drift"),
+        (160, 168, "moderate_drift"),
+        (150, 165, "high_drift"),
     ],
 )
 def test_classifies_decoupling_at_the_five_and_ten_percent_boundaries(
-    late_hr: float, classification: str
+    early_hr: float, late_hr: float, classification: str
 ) -> None:
-    result = analyze_half_decoupling(_half(200, 140), _half(200, late_hr), ONE_HOUR_SECONDS)
+    result = analyze_half_decoupling(_half(200, early_hr), _half(200, late_hr), ONE_HOUR_SECONDS)
 
     assert result.classification == classification
+    assert result.below_lt1_indicator == (classification == "coupled")
 
 
 @pytest.mark.parametrize(
