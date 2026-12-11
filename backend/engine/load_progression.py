@@ -392,13 +392,11 @@ def assess_planned_weeks(  # noqa: PLR0913
     availability_capped = bool(build_weeks) and all(
         check.planned_tss >= cap * 0.95 for check in build_weeks
     )
-    assessment: PlanAssessment = (
-        "unscored"
-        if not weekly_tss or all(value <= 0 for value in weekly_tss)
-        else "building_in_band"
-        if goal_reached
-        else _assessment_for(build_ramps, band, availability_capped=availability_capped)
-    )
+    assessment = _assessment_for(build_ramps, band, availability_capped=availability_capped)
+    if not weekly_tss or all(value <= 0 for value in weekly_tss):
+        assessment = "unscored"
+    elif goal_reached and assessment != "above_band":
+        assessment = "building_in_band"
 
     longest_run = run = 0
     for check in checks:

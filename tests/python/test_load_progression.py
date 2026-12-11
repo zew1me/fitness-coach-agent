@@ -199,12 +199,15 @@ def test_assessment_separates_a_small_ramp_from_maintenance() -> None:
     assert check["assessment"] == "below_band"
 
 
-def test_assessment_flags_overshoot_and_missing_reduced_weeks() -> None:
+@pytest.mark.parametrize("target_ctl", [None, 40])
+def test_assessment_flags_overshoot_even_if_goal_reached(target_ctl) -> None:
     overshoot = assess_planned_weeks(
-        [700, 720], current_ctl=35.7, target_ctl=None, available_hours=15, tss_per_hour=60
+        [700, 720], current_ctl=35.7, target_ctl=target_ctl, available_hours=15, tss_per_hour=60
     )
     assert overshoot["assessment"] == "above_band"
 
+
+def test_assessment_flags_missing_reduced_weeks() -> None:
     endless = assess_planned_weeks(
         [300, 320, 340, 360, 380], current_ctl=35.7, target_ctl=None, available_hours=10
     )
