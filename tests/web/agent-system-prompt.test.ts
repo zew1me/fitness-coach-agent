@@ -482,6 +482,17 @@ describe("buildCoachSystemPrompt", () => {
     );
   });
 
+  it("allows new memory ids even when no existing records are shown", () => {
+    const prompt = buildLeadCoachPrompt(context);
+
+    expect(prompt).toContain(
+      "Use only the ids shown here to target existing records",
+    );
+    expect(prompt).toContain(
+      "Use a fresh, unique id when creating a record with upsert or supplying a replacement for supersede.",
+    );
+  });
+
   it("states that no memory is saved when there are no active records", () => {
     const prompt = buildLeadCoachPrompt(
       context,
