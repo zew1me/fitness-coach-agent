@@ -262,6 +262,8 @@ def _validate_history_window(history: Mapping[date, float], as_of_date: date) ->
 def _validate_planned_window(
     planned: Mapping[date, float], as_of_date: date, projection_days: int
 ) -> None:
+    if projection_days > (date.max - as_of_date).days:
+        raise ValueError("The projection window extends beyond the maximum supported date.")
     if not planned:
         return
     projection_end = as_of_date + timedelta(days=projection_days)

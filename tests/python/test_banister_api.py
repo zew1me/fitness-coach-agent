@@ -189,11 +189,21 @@ async def test_model_banister_rejects_lookback_before_minimum_date(
 
 
 @pytest.mark.asyncio
+async def test_model_banister_rejects_default_projection_past_maximum_date() -> None:
+    response = await _post_model_banister(
+        {"daily_loads": [{"load_date": date.max.isoformat(), "tss": 50.0}]}
+    )
+
+    assert response.status_code == 422
+    assert "maximum supported date" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
 async def test_model_banister_allows_zero_projection_days() -> None:
     response = await _post_model_banister(
         {
-            "daily_loads": [{"load_date": _AS_OF.isoformat(), "tss": 65.0}],
-            "as_of_date": _AS_OF.isoformat(),
+            "daily_loads": [{"load_date": date.max.isoformat(), "tss": 65.0}],
+            "as_of_date": date.max.isoformat(),
             "projection_days": 0,
         }
     )

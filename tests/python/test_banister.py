@@ -210,6 +210,18 @@ def test_projection_reports_day_zero_peak_when_already_past_peak() -> None:
     assert analysis.projection.performance_gain_over_current == pytest.approx(0.0)
 
 
+def test_projection_rejects_horizon_past_maximum_date_without_planned_loads() -> None:
+    as_of = date.max - timedelta(days=1)
+    loads = [DailyLoad(as_of, 50.0)]
+
+    with pytest.raises(ValueError, match="maximum supported date"):
+        model_banister(loads, projection_days=2)
+
+    analysis = model_banister(loads, projection_days=1)
+    assert analysis.projection is not None
+    assert analysis.projection.series[-1].point_date == date.max
+
+
 def test_defaults_and_zero_projection_and_to_dict() -> None:
     loads = [DailyLoad(START, 75.0), DailyLoad(START + timedelta(days=2), 100.0)]
 
