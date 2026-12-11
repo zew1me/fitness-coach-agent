@@ -82,7 +82,11 @@ type LegacySourceLookup = (
   evicted: AgentInputItem[],
 ) => Promise<Map<AgentInputItem, string>>;
 
-type CompactionSnapshot = { items: AgentInputItem[]; version: number };
+type CompactionSnapshot = {
+  items: AgentInputItem[];
+  version: number;
+  originalIndex: ReadonlyMap<AgentInputItem, number>;
+};
 
 type CompactionSessionOptions = {
   underlyingSession: {
@@ -235,18 +239,18 @@ function summaryCallFailure(error: unknown): Error {
 }
 
 type KeptBoundary = {
-  previousIndex: number;
+  previousIndex: number | null;
   itemId: string | null;
   messageId: string | null;
 };
 
 function keptBoundary(
-  items: AgentInputItem[],
+  originalIndex: CompactionSnapshot["originalIndex"],
   firstKept: AgentInputItem | undefined,
 ): KeptBoundary | null {
   return firstKept
     ? {
-        previousIndex: items.indexOf(firstKept),
+        previousIndex: originalIndex.get(firstKept) ?? null,
         itemId: firstKept.id ?? null,
         messageId: transcriptMessageId(firstKept) ?? null,
       }
@@ -320,7 +324,7 @@ export class DurableCompactionSession {
   }
 
   private async compact(
-    { items, version }: CompactionSnapshot,
+    { items, version, originalIndex }: CompactionSnapshot,
     split: HistorySplit,
     tokensBefore: number,
     trigger: "pre_turn" | "post_turn",
@@ -351,7 +355,7 @@ export class DurableCompactionSession {
       format: "head_tail_v1",
       trigger,
       compacted_at: new Date().toISOString(),
-      firstKeptItem: keptBoundary(items, split.tail[0]),
+      firstKeptItem: keptBoundary(originalIndex, split.tail[0]),
       tokensBefore,
       before_items: items.length,
       after_items: next.length,

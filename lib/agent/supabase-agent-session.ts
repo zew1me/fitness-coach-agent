@@ -138,10 +138,13 @@ export class SupabaseAgentSession implements SessionHistoryRewriteAwareSession {
   }
 
   async getCompactionSnapshot(): Promise<
-    Pick<ModelState, "items" | "version">
+    Pick<ModelState, "items" | "version"> & {
+      originalIndex: ReadonlyMap<AgentInputItem, number>;
+    }
   > {
     const { items, version } = await this.load();
-    return { items: dedupeItemsById(items), version };
+    const originalIndex = new Map(items.map((item, index) => [item, index]));
+    return { items: dedupeItemsById(items), version, originalIndex };
   }
 
   async getCoachingMemory(): Promise<CoachingMemoryRecord[]> {

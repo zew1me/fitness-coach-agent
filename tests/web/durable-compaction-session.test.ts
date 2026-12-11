@@ -39,7 +39,11 @@ type Replace = (
 type Harness = {
   store: {
     getCompactionSnapshot: Mock<
-      () => Promise<{ items: AgentInputItem[]; version: number }>
+      () => Promise<{
+        items: AgentInputItem[];
+        version: number;
+        originalIndex: ReadonlyMap<AgentInputItem, number>;
+      }>
     >;
     replaceAfterCompaction: Mock<Replace>;
   };
@@ -53,7 +57,13 @@ function setup(
   options?: { threshold?: number; keep?: number; signal?: AbortSignal },
 ): Harness {
   const store = {
-    getCompactionSnapshot: vi.fn(() => Promise.resolve({ items, version: 3 })),
+    getCompactionSnapshot: vi.fn(() =>
+      Promise.resolve({
+        items,
+        version: 3,
+        originalIndex: new Map(items.map((item, index) => [item, index])),
+      }),
+    ),
     replaceAfterCompaction: vi
       .fn<Replace>()
       .mockImplementation((_version, next) => {
@@ -130,6 +140,15 @@ describe("DurableCompactionSession", () => {
       },
       usage: use,
     });
+    // A deduped legacy row can have had another item before the kept one.
+    store.getCompactionSnapshot.mockResolvedValueOnce({
+      items: original,
+      version: 3,
+      originalIndex: new Map([
+        [old, 0],
+        [tail, 2],
+      ]),
+    });
     const task = await session.prepare();
     expect(parse).not.toHaveBeenCalled();
     expect(task).not.toBeNull();
@@ -151,7 +170,7 @@ describe("DurableCompactionSession", () => {
       format: "head_tail_v1",
       trigger: "post_turn",
       tokensBefore: estimateStoredContext(original),
-      firstKeptItem: { previousIndex: 1, messageId: "source-2" },
+      firstKeptItem: { previousIndex: 2, messageId: "source-2" },
       usage: use,
     });
     expect(memories).toEqual([
@@ -200,6 +219,7 @@ describe("DurableCompactionSession", () => {
     store.getCompactionSnapshot.mockResolvedValueOnce({
       version: 4,
       items: [...compacted, newTail, user("Most recent. ".repeat(290))],
+      originalIndex: new Map(),
     });
     await runCompaction(session);
     const browserIndependentInput = JSON.stringify(

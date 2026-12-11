@@ -294,6 +294,28 @@ describe("SupabaseAgentSession", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("reports original positions for the deduped compaction snapshot", async () => {
+    const duplicated = { ...userItem("Old"), id: "duplicate" };
+    const fetchMock = vi.fn().mockResolvedValue(
+      response({
+        thread_id: "thread-1",
+        version: 1,
+        items: [duplicated, duplicated, userItem("Kept")],
+        coaching_memory: [],
+        compaction_metadata: {},
+      }),
+    );
+    const session = new SupabaseAgentSession({
+      accessToken: "token",
+      baseUrl: "http://localhost",
+      leaseId: "lease-1",
+      fetch: fetchMock,
+    });
+    const { items, originalIndex } = await session.getCompactionSnapshot();
+    expect(items).toEqual([duplicated, userItem("Kept")]);
+    expect(items.map((item) => originalIndex.get(item))).toEqual([0, 2]);
+  });
+
   it("self-heals a row poisoned with duplicate item ids by keeping the first occurrence", async () => {
     const first = { ...userItem("a"), id: "msg_dup" };
     const second = { ...userItem("b"), id: "msg_dup" };

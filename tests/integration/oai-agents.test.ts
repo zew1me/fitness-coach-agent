@@ -458,7 +458,13 @@ describe("OpenAI Agents SDK — Responses API integration", () => {
         getCompactionSnapshot: (): Promise<{
           items: AgentInputItem[];
           version: number;
-        }> => Promise.resolve({ items, version: 1 }),
+          originalIndex: ReadonlyMap<AgentInputItem, number>;
+        }> =>
+          Promise.resolve({
+            items,
+            version: 1,
+            originalIndex: new Map(items.map((item, index) => [item, index])),
+          }),
         replaceAfterCompaction: (_version, next): Promise<void> => {
           items = structuredClone(next);
           return Promise.resolve();
