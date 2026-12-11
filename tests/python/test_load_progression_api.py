@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from typing import Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, ConnectError, ReadTimeout
 
 import api.index as api_index
 from backend.models.auth import UserContext
@@ -167,6 +167,21 @@ async def test_explicit_plan_response_grades_weekly_load(monkeypatch) -> None:
     assert [week["planned_tss"] for week in check["weeks"]] == [50, 50, 50]
     assert check["unscored_sessions"] == 1
     assert check["maintenance_weekly_tss"] == 294
+
+
+@pytest.mark.usefixtures("as_athlete")
+@pytest.mark.parametrize("error_type", [ConnectError, ReadTimeout])
+async def test_generate_plan_maps_schedule_transport_errors_to_503(monkeypatch, error_type):
+    class FailingSchedule(LoadRepository):
+        async def get_schedule(self, user_id: str):
+            raise error_type("schedule unavailable")
+
+    monkeypatch.setattr(api_index, "repo", FailingSchedule())
+
+    response = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Failed to persist training plan."}
 
 
 @pytest.mark.usefixtures("as_athlete")

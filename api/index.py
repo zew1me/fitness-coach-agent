@@ -3388,6 +3388,9 @@ async def generate_plan_structure(  # noqa: C901
         schedule = await repo.get_schedule(user_id)
     except RepositoryNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        logger.exception("generate_plan: failed to load schedule user_id=%s", user_id)
+        raise HTTPException(status_code=503, detail="Failed to persist training plan.") from exc
     load_inputs = await _load_inputs(
         user_id,
         profile=profile,
