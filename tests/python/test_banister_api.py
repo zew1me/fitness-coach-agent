@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -151,10 +152,24 @@ async def test_model_banister_returns_422_when_stored_history_is_empty(
 
     monkeypatch.setattr(api_index.repo, "get_daily_activity_tss", fake_empty_tss)
 
+    response = await _post_model_banister({"daily_loads": None, "as_of_date": _AS_OF.isoformat()})
+
+    assert response.status_code == 422
+    assert "No recorded training load" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_model_banister_rejects_explicit_empty_history_without_reading_stored_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored_loads = AsyncMock(return_value={_AS_OF: 90.0})
+    monkeypatch.setattr(api_index.repo, "get_daily_activity_tss", stored_loads)
+
     response = await _post_model_banister({"daily_loads": [], "as_of_date": _AS_OF.isoformat()})
 
     assert response.status_code == 422
-    assert "training load" in response.json()["detail"].lower()
+    assert response.json()["detail"] == "At least one daily training load is required."
+    stored_loads.assert_not_called()
 
 
 @pytest.mark.asyncio

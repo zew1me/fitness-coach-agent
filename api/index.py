@@ -1497,7 +1497,7 @@ async def _resolve_banister_loads(
     user_id: str,
     params: BanisterParams,
 ) -> tuple[list[DailyLoad], date | None]:
-    if payload.daily_loads:
+    if payload.daily_loads is not None:
         return [
             DailyLoad(item.load_date, item.tss) for item in payload.daily_loads
         ], payload.as_of_date
