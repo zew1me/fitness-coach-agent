@@ -201,9 +201,11 @@ async def test_analyze_hrv_baseline_historical_as_of_not_truncated_by_newer_logs
 
 
 @pytest.mark.asyncio
-async def test_analyze_hrv_baseline_all_nulls_uses_stored_logs(
+async def test_analyze_hrv_baseline_all_nulls_uses_stored_logs_even_after_long_gap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Stored logs end far before today (2026-03-31) to verify that omitting as_of_date does not
+    # impose a today-anchored `since` floor that clips the prior baseline window.
     logs = [
         RecoveryLog(
             user_id="athlete-1",
@@ -212,11 +214,7 @@ async def test_analyze_hrv_baseline_all_nulls_uses_stored_logs(
         )
         for item in _reading_dicts(acute_ms=60.0)
     ]
-    # Shift dates near today so the open-ended default query window includes them.
-    today_anchor = date.today()
-    shift = today_anchor - AS_OF
-    shifted_logs = [log.model_copy(update={"log_date": log.log_date + shift}) for log in logs]
-    fake_repo = _FakeRecoveryRepo(shifted_logs)
+    fake_repo = _FakeRecoveryRepo(logs)
     monkeypatch.setattr(api_index, "repo", fake_repo)
 
     response = await _post_hrv_baseline(
@@ -229,10 +227,19 @@ async def test_analyze_hrv_baseline_all_nulls_uses_stored_logs(
     )
 
     assert response.status_code == 200
-    assert response.json()["status"] == "ready"
-    assert len(fake_repo.calls) == 1
-    assert fake_repo.calls[0]["through"] is None
-    assert fake_repo.calls[0]["limit"] == 28 + 7 + 14
+    body = response.json()
+    assert body["status"] == "ready"
+    assert body["as_of_date"] == AS_OF.isoformat()
+    assert body["baseline_count"] == 28
+    assert body["rolling_count"] == 7
+    assert fake_repo.calls == [
+        {
+            "user_id": "athlete-1",
+            "since": None,
+            "through": None,
+            "limit": 28 + 7 + 14,
+        }
+    ]
 
 
 @pytest.mark.asyncio
