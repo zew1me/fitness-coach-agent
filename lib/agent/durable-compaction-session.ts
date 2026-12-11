@@ -66,10 +66,13 @@ type LegacySourceLookup = (
   items: AgentInputItem[],
 ) => Promise<Map<AgentInputItem, string>>;
 
+type CompactionSnapshot = { items: AgentInputItem[]; version: number };
+
 type CompactionSessionOptions = {
   underlyingSession: {
-    getItems(): Promise<AgentInputItem[]>;
+    getCompactionSnapshot(): Promise<CompactionSnapshot>;
     replaceAfterCompaction(
+      expectedVersion: number,
       items: AgentInputItem[],
       metadata: Record<string, unknown>,
       memories: CoachingMemoryRecord[],
@@ -224,7 +227,9 @@ export class DurableCompactionSession {
   constructor(private readonly options: CompactionSessionOptions) {}
 
   async prepare(incoming?: AgentInputItem[]): Promise<CompactionTask | null> {
-    const items = await this.options.underlyingSession.getItems();
+    const snapshot =
+      await this.options.underlyingSession.getCompactionSnapshot();
+    const { items } = snapshot;
     const before = estimateStoredContext(items);
     const projected = incoming
       ? estimateStoredContext([...items, ...incoming])
@@ -240,7 +245,12 @@ export class DurableCompactionSession {
     );
     if (!split) return null;
     return () =>
-      this.compact(items, split, before, incoming ? "pre_turn" : "post_turn");
+      this.compact(
+        snapshot,
+        split,
+        before,
+        incoming ? "pre_turn" : "post_turn",
+      );
   }
 
   private async summarize(
@@ -278,7 +288,7 @@ export class DurableCompactionSession {
   }
 
   private async compact(
-    items: AgentInputItem[],
+    { items, version }: CompactionSnapshot,
     split: HistorySplit,
     tokensBefore: number,
     trigger: "pre_turn" | "post_turn",
@@ -316,7 +326,12 @@ export class DurableCompactionSession {
       after_tokens: after,
       usage: usage ?? null,
     };
-    await underlyingSession.replaceAfterCompaction(next, metadata, memories);
+    await underlyingSession.replaceAfterCompaction(
+      version,
+      next,
+      metadata,
+      memories,
+    );
     logger.info("coach compaction complete", {
       trigger,
       before_items: items.length,

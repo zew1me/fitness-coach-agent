@@ -31,13 +31,16 @@ type Parse = (
   options?: { signal: AbortSignal },
 ) => Promise<unknown>;
 type Replace = (
+  expectedVersion: number,
   next: AgentInputItem[],
   metadata: unknown,
   memories: unknown[],
 ) => Promise<void>;
 type Harness = {
   store: {
-    getItems: Mock<() => Promise<AgentInputItem[]>>;
+    getCompactionSnapshot: Mock<
+      () => Promise<{ items: AgentInputItem[]; version: number }>
+    >;
     replaceAfterCompaction: Mock<Replace>;
   };
   parse: Mock<Parse>;
@@ -50,11 +53,13 @@ function setup(
   options?: { threshold?: number; keep?: number; signal?: AbortSignal },
 ): Harness {
   const store = {
-    getItems: vi.fn().mockImplementation(() => Promise.resolve(items)),
-    replaceAfterCompaction: vi.fn<Replace>().mockImplementation((next) => {
-      items = next;
-      return Promise.resolve();
-    }),
+    getCompactionSnapshot: vi.fn(() => Promise.resolve({ items, version: 3 })),
+    replaceAfterCompaction: vi
+      .fn<Replace>()
+      .mockImplementation((_version, next) => {
+        items = next;
+        return Promise.resolve();
+      }),
   };
   const parse = vi.fn<Parse>().mockResolvedValue({
     status: "completed",
@@ -136,8 +141,9 @@ describe("DurableCompactionSession", () => {
     expect(wire).toContain("[Athlete]: [source s1]");
     expect(wire).not.toContain("source-1");
     expect(wire).not.toContain("Tail-only text");
-    const [next, metadata, memories] =
+    const [version, next, metadata, memories] =
       store.replaceAfterCompaction.mock.calls[0]!;
+    expect(version).toBe(3);
     expect(next[1]).toBe(tail);
     expect(historySummary(next)).toContain("Limber 11 before lifting");
     expect(estimateStoredContext(next)).toBeLessThan(30_000);
@@ -176,7 +182,7 @@ describe("DurableCompactionSession", () => {
     expect(JSON.stringify(parse.mock.calls[0]?.[0].input)).not.toContain(
       "NEW TURN",
     );
-    expect(store.replaceAfterCompaction.mock.calls[0]?.[1]).toMatchObject({
+    expect(store.replaceAfterCompaction.mock.calls[0]?.[2]).toMatchObject({
       trigger: "pre_turn",
     });
   });
@@ -190,12 +196,11 @@ describe("DurableCompactionSession", () => {
       keep: 1_000,
     });
     await runCompaction(session);
-    const [compacted] = store.replaceAfterCompaction.mock.calls[0]!;
-    store.getItems.mockResolvedValueOnce([
-      ...compacted,
-      newTail,
-      user("Most recent. ".repeat(290)),
-    ]);
+    const [, compacted] = store.replaceAfterCompaction.mock.calls[0]!;
+    store.getCompactionSnapshot.mockResolvedValueOnce({
+      version: 4,
+      items: [...compacted, newTail, user("Most recent. ".repeat(290))],
+    });
     await runCompaction(session);
     const browserIndependentInput = JSON.stringify(
       parse.mock.calls[1]?.[0].input,
@@ -205,7 +210,7 @@ describe("DurableCompactionSession", () => {
     expect(browserIndependentInput).toContain("Recent at first");
     expect(browserIndependentInput).not.toContain("First label");
     expect(browserIndependentInput).not.toContain("Most recent");
-    const [next] = store.replaceAfterCompaction.mock.calls[1]!;
+    const [, next] = store.replaceAfterCompaction.mock.calls[1]!;
     expect(next.filter((item) => "coachHistorySummary" in item)).toHaveLength(
       1,
     );

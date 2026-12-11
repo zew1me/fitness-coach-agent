@@ -136,6 +136,13 @@ export class SupabaseAgentSession implements SessionHistoryRewriteAwareSession {
     return limit === undefined ? items : items.slice(-limit);
   }
 
+  async getCompactionSnapshot(): Promise<
+    Pick<ModelState, "items" | "version">
+  > {
+    const { items, version } = await this.load();
+    return { items: dedupeItemsById(items), version };
+  }
+
   async getCoachingMemory(): Promise<CoachingMemoryRecord[]> {
     return (await this.load()).coaching_memory.map((record) =>
       coachingMemoryRecordSchema.parse(record),
@@ -214,6 +221,7 @@ export class SupabaseAgentSession implements SessionHistoryRewriteAwareSession {
   }
 
   async replaceAfterCompaction(
+    expectedVersion: number,
     items: AgentInputItem[],
     metadata: Record<string, unknown>,
     memories: CoachingMemoryRecord[],
@@ -221,6 +229,11 @@ export class SupabaseAgentSession implements SessionHistoryRewriteAwareSession {
     // The summary covers a specific version of the evicted span. Retrying a
     // conflict with a new version would let a stale summary erase newer items.
     await this.mutate((state) => {
+      if (state.version !== expectedVersion) {
+        throw new ModelStateError("Compaction snapshot was superseded", {
+          status: 409,
+        });
+      }
       const existingIds = new Set(
         state.coaching_memory.map((record) => record["id"]),
       );

@@ -172,7 +172,7 @@ describe("SupabaseAgentSession", () => {
       leaseId: "lease-1",
       fetch: fetchMock,
     });
-    await session.replaceAfterCompaction(next, { format: "head_tail_v1" }, [
+    await session.replaceAfterCompaction(7, next, { format: "head_tail_v1" }, [
       { ...prior, lifecycle: "active" },
       newMemory,
     ]);
@@ -208,9 +208,44 @@ describe("SupabaseAgentSession", () => {
       fetch: fetchMock,
     });
     await expect(
-      session.replaceAfterCompaction([historySummaryItem("Stale")], {}, []),
+      session.replaceAfterCompaction(3, [historySummaryItem("Stale")], {}, []),
     ).rejects.toMatchObject({ status: 409 });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects deferred compaction if a same-session append already advanced the cached version", async () => {
+    const earlier = {
+      thread_id: "thread-1",
+      version: 3,
+      items: [userItem("Old")],
+      coaching_memory: [],
+      compaction_metadata: {},
+    };
+    const kept = userItem("Appended after preparation");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(response(earlier))
+      .mockResolvedValueOnce(
+        response({ ...earlier, version: 4, items: [...earlier.items, kept] }),
+      );
+    const session = new SupabaseAgentSession({
+      accessToken: "token",
+      baseUrl: "http://localhost",
+      leaseId: "lease-1",
+      fetch: fetchMock,
+    });
+    const snapshot = await session.getCompactionSnapshot();
+    await session.addItems([kept]);
+    await expect(
+      session.replaceAfterCompaction(
+        snapshot.version,
+        [historySummaryItem("Stale")],
+        {},
+        [],
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await session.getItems()).toEqual([...earlier.items, kept]);
   });
 
   it("keeps transcript IDs and the head marker out of Responses wire messages", () => {

@@ -450,8 +450,11 @@ describe("OpenAI Agents SDK — Responses API integration", () => {
     ];
     const compacting = new DurableCompactionSession({
       underlyingSession: {
-        getItems: (): Promise<AgentInputItem[]> => Promise.resolve(items),
-        replaceAfterCompaction: (next): Promise<void> => {
+        getCompactionSnapshot: (): Promise<{
+          items: AgentInputItem[];
+          version: number;
+        }> => Promise.resolve({ items, version: 1 }),
+        replaceAfterCompaction: (_version, next): Promise<void> => {
           items = structuredClone(next);
           return Promise.resolve();
         },
