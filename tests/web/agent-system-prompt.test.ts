@@ -534,13 +534,13 @@ describe("buildCoachSystemPrompt", () => {
       "When a reputable source covers the question, give brief general, evidence-based context",
     );
     expect(prompt).toContain(
+      "cite at least one identifiable source by name (organization or authors, title, year) in the reply",
+    );
+    expect(prompt).toContain(
       "when they do not and no other applicable source is in context, use web search if available to find a reputable clinical source. Never fabricate or guess a citation",
     );
     expect(prompt).toContain(
       "Never tell the athlete to change, split, skip or re-time a prescribed dose themselves, and never give a personal supplement amount",
-    );
-    expect(prompt).toContain(
-      "Do not skip this context or the citation even when most of the answer is a training schedule.",
     );
     expect(prompt).toContain("frame HRT-related changes positively");
     for (const doi of [
