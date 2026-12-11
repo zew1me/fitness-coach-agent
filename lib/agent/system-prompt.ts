@@ -53,7 +53,7 @@ function loadProgressionLine(
     `Band +${band.low} to +${band.high} CTL/week (default +${band.target}).`,
     `Maintenance ≈ ${progression.maintenance_weekly_tss} TSS/week; band ≈ ${progression.band_weekly_tss.low}–${progression.band_weekly_tss.high} TSS/week.`,
     `Availability ${progression.available_hours} h × ~${progression.tss_per_hour} TSS/h ≈ ${progression.availability_cap_weekly_tss} TSS/week cap${progression.availability_limited ? " (limits the ramp)" : ""}.`,
-    `Block ${progression.block_shape}. Next weeks: ${weeks}.${activePlan}`,
+    `Block ${progression.block_shape}. Next weeks (a guide, not a limit on plan length; continue the same block pattern for longer plans): ${weeks}.${activePlan}`,
   ].join(" ");
 }
 

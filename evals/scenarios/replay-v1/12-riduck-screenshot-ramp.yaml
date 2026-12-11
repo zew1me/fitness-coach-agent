@@ -6,12 +6,6 @@ title: Read Riduck training-load screenshot and set an in-band CTL ramp toward ~
 golden_set: replay-v1
 status: draft # expected outcomes pending the athlete's review (#613)
 pattern: "Screenshot load reading & CTL ramp calibration (#613)"
-known_gap:
-  issue: 631
-  reason: >-
-    Screenshot extraction reads CTL 35.7 and TSB -12.1 accurately, but the coach
-    recommends +0.5-1 CTL/week instead of progressing within the +3 to +5 CTL/week
-    band toward CTL ~40 (first run).
 persona:
   archetype: data-heavy-competitor
   modifiers:

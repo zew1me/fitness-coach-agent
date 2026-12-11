@@ -2461,8 +2461,9 @@ _LOAD_DENSITY_LOOKBACK_DAYS = 42
 _LOAD_DENSITY_ACTIVITY_LIMIT = 60
 # Weekly hours assumed when the athlete has stated none (the long-standing default).
 _DEFAULT_WEEKLY_HOURS = 6.0
-# Weeks of guide targets surfaced to the coach: one 3:1 block.
-_SUMMARY_PROGRESSION_WEEKS = 4
+# Weeks of guide targets surfaced to the coach: two 3:1 blocks, so a coach asked for a
+# 6-8 week plan sees the pattern repeat instead of treating week 4 as the end.
+_SUMMARY_PROGRESSION_WEEKS = 8
 # Sports and workout types that legitimately carry no endurance TSS target.
 _UNSCORED_OK_SPORTS = frozenset({"strength", "yoga", "mobility"})
 _UNSCORED_OK_WORKOUT_TYPES = frozenset({"rest", "strength", "mobility"})
