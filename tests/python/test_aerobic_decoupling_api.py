@@ -61,6 +61,25 @@ async def test_analyze_aerobic_decoupling_from_halves() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("early_power", "late_power"),
+    [(1e-310, 1e-310), (1e-310, 200), (200, 1e-310), (2000, 1e-305), (1e-305, 2000)],
+)
+async def test_analyze_aerobic_decoupling_rejects_nonfinite_calculations(
+    early_power: float, late_power: float
+) -> None:
+    response = await _post_decoupling(
+        {
+            "first_half": {"avg_power_watts": early_power, "avg_hr_bpm": 140},
+            "second_half": {"avg_power_watts": late_power, "avg_hr_bpm": 140},
+        }
+    )
+
+    assert response.status_code == 422
+    assert "numeric range" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
 async def test_analyze_aerobic_decoupling_from_segments() -> None:
     response = await _post_decoupling(
         {

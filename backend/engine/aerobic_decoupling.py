@@ -267,6 +267,8 @@ def analyze_half_decoupling(
     ef_late = second_half.avg_power_watts / second_half.avg_hr_bpm
     early_hr_per_watt = first_half.avg_hr_bpm / first_half.avg_power_watts
     late_hr_per_watt = second_half.avg_hr_bpm / second_half.avg_power_watts
+    if not (math.isfinite(early_hr_per_watt) and math.isfinite(late_hr_per_watt)):
+        raise ValueError("The decoupling calculation exceeded the supported numeric range.")
     decoupling_pct = (late_hr_per_watt / early_hr_per_watt - 1.0) * _PERCENT
     power_delta_ratio = (
         second_half.avg_power_watts - first_half.avg_power_watts
@@ -276,6 +278,8 @@ def analyze_half_decoupling(
     hr_change_pct = (
         (second_half.avg_hr_bpm - first_half.avg_hr_bpm) / first_half.avg_hr_bpm
     ) * _PERCENT
+    if not (math.isfinite(decoupling_pct) and math.isfinite(power_change_pct)):
+        raise ValueError("The decoupling calculation exceeded the supported numeric range.")
     return SessionDecoupling(
         ef_early=ef_early,
         ef_late=ef_late,
