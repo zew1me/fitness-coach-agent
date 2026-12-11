@@ -78,6 +78,29 @@ async def test_summary_carries_ramp_guidance_and_flags_a_flat_active_plan(monkey
 
 
 @pytest.mark.usefixtures("as_athlete")
+async def test_summary_assesses_only_remaining_plan_weeks(monkeypatch) -> None:
+    plan = TrainingPlan(
+        user_id="athlete-1",
+        title="In progress",
+        plan_type="mesocycle",
+        start_date=TODAY - timedelta(weeks=2),
+        end_date=TODAY + timedelta(weeks=2),
+        phases=[
+            {"start_week": 1, "target_weekly_tss": 200},
+            {"start_week": 2, "end_week": 4, "target_weekly_tss": 430},
+        ],
+    )
+    monkeypatch.setattr(api_index, "repo", LoadRepository(active_plan=plan))
+
+    response = await _post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    check = response.json()["load_progression"]["active_plan_load_check"]
+    assert [week["planned_tss"] for week in check["weeks"]] == [430, 430]
+    assert check["assessment"] == "building_in_band"
+
+
+@pytest.mark.usefixtures("as_athlete")
 async def test_summary_omits_ramp_guidance_without_a_load_snapshot(monkeypatch) -> None:
     class NoLoad(LoadRepository):
         async def get_latest_load(self, user_id: str, sport: str | None = None):

@@ -2533,11 +2533,19 @@ def _summary_load_progression(
         tss_per_hour=inputs.tss_per_hour,
     )
     result = progression.to_dict()
+    today = date.today()
+    if active_plan is None or today > active_plan.end_date:
+        return result
+    first_remaining_week = max(1, (today - active_plan.start_date).days // 7 + 1)
     phase_weeks = sorted(
         (
-            (int(phase["start_week"]), float(phase["target_weekly_tss"]))
-            for phase in (active_plan.phases if active_plan else [])
+            (week, float(phase["target_weekly_tss"]))
+            for phase in active_plan.phases
             if "start_week" in phase and "target_weekly_tss" in phase
+            for week in range(
+                max(first_remaining_week, int(phase["start_week"])),
+                int(phase.get("end_week", phase["start_week"])) + 1,
+            )
         ),
     )
     if phase_weeks:
