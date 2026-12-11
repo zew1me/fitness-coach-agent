@@ -93,7 +93,66 @@ describe("coachToolDefinitions", () => {
       "generate_training_plan",
       "adjust_plan",
       "recalibrate_thresholds",
+      "analyze_hrv_baseline",
     ]);
+  });
+
+  it("validates analyze_hrv_baseline inputs with required nullable fields", () => {
+    const schema = coachToolDefinitions.analyze_hrv_baseline.inputSchema;
+    const allNulls = {
+      as_of_date: null,
+      baseline_window_days: null,
+      readings: null,
+      rolling_window_days: null,
+    };
+    const readings = [
+      { log_date: "2026-03-30", rmssd_ms: 58.5 },
+      { log_date: "2026-03-31", rmssd_ms: 500 },
+    ];
+
+    expect(schema.parse(allNulls)).toEqual(allNulls);
+    expect(
+      schema.parse({
+        as_of_date: "2026-03-31",
+        baseline_window_days: 14,
+        readings,
+        rolling_window_days: 3,
+      }),
+    ).toEqual({
+      as_of_date: "2026-03-31",
+      baseline_window_days: 14,
+      readings,
+      rolling_window_days: 3,
+    });
+    // Nullable, not optional: OpenAI strict schemas require every key in `required`.
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(
+      schema.safeParse({ ...allNulls, as_of_date: "03/31/2026" }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...allNulls,
+        readings: [{ log_date: "2026-03-31", rmssd_ms: 0 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...allNulls,
+        readings: [{ log_date: "2026-03-31", rmssd_ms: 501 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({ ...allNulls, baseline_window_days: 13 }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({ ...allNulls, baseline_window_days: 91 }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({ ...allNulls, rolling_window_days: 2 }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({ ...allNulls, rolling_window_days: 15 }).success,
+    ).toBe(false);
   });
 
   it("accepts maximal efforts for estimate_thresholds", () => {
@@ -681,6 +740,45 @@ describe("coachToolDefinitions engine routing", () => {
       {
         body: { text: stub },
         url: "https://coach.test/api/engine/save-activity-from-text",
+      },
+    ]);
+  });
+
+  it("routes analyze_hrv_baseline to the engine HRV baseline endpoint", async () => {
+    const responseBody = {
+      autonomic_state: "normal",
+      rolling_z_score: 0.1,
+      status: "ready",
+    };
+    const { fetchImpl, requests } = createRecordingFetch(responseBody);
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+
+    const result = await (
+      tools["analyze_hrv_baseline"] as {
+        execute: (input: unknown) => Promise<unknown>;
+      }
+    ).execute({
+      as_of_date: "2026-03-31",
+      baseline_window_days: null,
+      readings: null,
+      rolling_window_days: null,
+      user_id: "ignored-client-user",
+    });
+
+    expect(result).toEqual(responseBody);
+    expect(requests).toEqual([
+      {
+        body: {
+          as_of_date: "2026-03-31",
+          baseline_window_days: null,
+          readings: null,
+          rolling_window_days: null,
+        },
+        url: "https://coach.test/api/engine/analyze-hrv-baseline",
       },
     ]);
   });

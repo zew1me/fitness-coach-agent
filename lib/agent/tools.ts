@@ -111,6 +111,18 @@ const thresholdInputSchema = z.object({
   test_power_watts: z.number().int().positive().nullable(),
 });
 
+const hrvReadingSchema = z.object({
+  log_date: z.iso.date(),
+  rmssd_ms: z.number().positive().max(500),
+});
+
+const hrvBaselineInputSchema = z.object({
+  as_of_date: z.iso.date().nullable(),
+  baseline_window_days: z.number().int().min(14).max(90).nullable(),
+  readings: z.array(hrvReadingSchema).nullable(),
+  rolling_window_days: z.number().int().min(3).max(14).nullable(),
+});
+
 const zonesInputSchema = z.object({
   ftp_watts: z.number().int().positive().nullable(),
   lt1_hr: z.number().int().positive().nullable(),
@@ -411,5 +423,9 @@ export const coachToolDefinitions = {
   recalibrate_thresholds: defineTool(
     "Re-estimate thresholds from recent activities, non-overwriting.",
     userInputSchema,
+  ),
+  analyze_hrv_baseline: defineTool(
+    "Analyze personal HRV baseline z-scores, smallest worthwhile change (SWC) bounds, and time-aware EWMAs from daily RMSSD readings. Pass readings: null to load the athlete's stored recovery logs, and null for window fields to use the 28-day baseline and 7-day rolling defaults. Interpret HRV alongside sleep, resting HR, soreness, and mood rather than cutting load on HRV alone.",
+    hrvBaselineInputSchema,
   ),
 } as const;
