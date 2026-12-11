@@ -90,10 +90,62 @@ describe("coachToolDefinitions", () => {
       "update_athlete_profile",
       "calculate_zones",
       "estimate_thresholds",
+      "model_banister_performance",
       "generate_training_plan",
       "adjust_plan",
       "recalibrate_thresholds",
     ]);
+  });
+
+  it("validates model_banister_performance inputs as required-but-nullable", () => {
+    const schema = coachToolDefinitions.model_banister_performance.inputSchema;
+    const allNulls = {
+      as_of_date: null,
+      baseline_performance: null,
+      daily_loads: null,
+      k_fatigue: null,
+      k_fitness: null,
+      planned_loads: null,
+      projection_days: null,
+      sport: null,
+      tau_fatigue_days: null,
+      tau_fitness_days: null,
+    };
+
+    expect(schema.parse(allNulls)).toEqual(allNulls);
+    expect(
+      schema.parse({
+        ...allNulls,
+        as_of_date: "2026-06-15",
+        daily_loads: [{ load_date: "2026-06-15", tss: 85 }],
+        planned_loads: [{ load_date: "2026-06-17", tss: 40 }],
+        projection_days: 14,
+        sport: "cycling",
+        tau_fatigue_days: 15,
+        tau_fitness_days: 45,
+      }).projection_days,
+    ).toBe(14);
+
+    // Nullable, not optional: OpenAI strict tool schemas require every field key.
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(
+      schema.safeParse({
+        ...allNulls,
+        daily_loads: [{ load_date: "2026-06-15", tss: 2001 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...allNulls,
+        projection_days: 43,
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...allNulls,
+        as_of_date: "not-a-date",
+      }).success,
+    ).toBe(false);
   });
 
   it("accepts maximal efforts for estimate_thresholds", () => {
@@ -875,6 +927,51 @@ describe("coachToolDefinitions plan and profile routing", () => {
       {
         body: {},
         url: "https://coach.test/api/engine/recalibrate-thresholds",
+      },
+    ]);
+  });
+
+  it("routes model_banister_performance to the engine Banister endpoint", async () => {
+    const responseBody = {
+      as_of_date: "2026-06-15",
+      current: {
+        daily_tss: 80,
+        date: "2026-06-15",
+        fatigue: 80,
+        fitness: 80,
+        performance: -80,
+      },
+    };
+    const { fetchImpl, requests } = createRecordingFetch(responseBody);
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const input = {
+      as_of_date: "2026-06-15",
+      baseline_performance: null,
+      daily_loads: null,
+      k_fatigue: null,
+      k_fitness: null,
+      planned_loads: null,
+      projection_days: 14,
+      sport: "cycling",
+      tau_fatigue_days: null,
+      tau_fitness_days: null,
+    };
+
+    const result = await (
+      tools["model_banister_performance"] as {
+        execute: (payload: unknown) => Promise<unknown>;
+      }
+    ).execute(input);
+
+    expect(result).toEqual(responseBody);
+    expect(requests).toEqual([
+      {
+        body: input,
+        url: "https://coach.test/api/engine/model-banister",
       },
     ]);
   });

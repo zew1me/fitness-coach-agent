@@ -13,7 +13,7 @@ import type { UIMessage, UIMessageStreamWriter } from "ai";
 import type { Logger } from "../logger";
 
 import { toAgentInputItems } from "./agent-input";
-import { writeAgentStreamEvent } from "./agent-stream";
+import { writeAgentStreamEvent, type StreamTextState } from "./agent-stream";
 import {
   createAgentCoachTools,
   type CoachAgentRunContext,
@@ -50,12 +50,6 @@ import { recordStageUsage } from "./usage-metrics";
 const ACKNOWLEDGEMENT_PROMPT =
   "You just completed an action for the athlete. Use the prior tool result in the conversation to write a brief 1-2 sentence acknowledgement of what changed, then end with one short question or prompt to continue. Do not call tools. Be warm and concise.";
 const EMPTY_MODEL_RESPONSE = "Hey, can you remind me of where we are at?";
-
-export type StreamTextState = {
-  lastToolName?: string;
-  textId: string;
-  textStarted: boolean;
-};
 
 type TurnRateLimit = { error: unknown; retryAfterMs?: number; tier: ModelTier };
 
@@ -142,6 +136,8 @@ function buildToolAcknowledgement(toolName: string | undefined): string {
     estimate_thresholds:
       "Thanks, I've factored the data you've shared into my notes.",
     generate_training_plan: "I've got a fresh training for you.",
+    model_banister_performance:
+      "I modeled your fitness, fatigue, and taper trajectory from your training load.",
     process_uploaded_file: "I've processed that file.",
     recalibrate_thresholds:
       "I checked your thresholds against recent efforts and noted the result.",
@@ -157,11 +153,25 @@ function buildToolAcknowledgement(toolName: string | undefined): string {
   );
 }
 
+function hasBanisterResult(output: unknown): boolean {
+  // The engine returns a history_days field on success; coach tool errors are text.
+  return (
+    typeof output === "object" &&
+    output !== null &&
+    "history_days" in output &&
+    typeof output.history_days === "number"
+  );
+}
+
 function buildRateLimitedToolAcknowledgement(
-  toolName: string | undefined,
+  toolCall: StreamTextState["lastToolCall"],
   error: unknown,
 ): string {
-  const acknowledgement = buildToolAcknowledgement(toolName);
+  const acknowledgement =
+    toolCall?.name === "model_banister_performance" &&
+    !hasBanisterResult(toolCall.output)
+      ? "I couldn't confirm a fitness, fatigue, and taper projection."
+      : buildToolAcknowledgement(toolCall?.name);
   const waitMessage = rateLimitStreamErrorMessage(error, "");
   return waitMessage ? `${acknowledgement} ${waitMessage}` : acknowledgement;
 }
@@ -245,7 +255,7 @@ export function tierSpanAttributes(
 function ranTool(turn: LeadTurn): boolean {
   return (
     turn.runContext.toolCalled ||
-    turn.lifecycle.textState.lastToolName !== undefined
+    turn.lifecycle.textState.lastToolCall !== undefined
   );
 }
 
@@ -423,7 +433,7 @@ function writeFallbackIfSilent(
     textState,
     leadRanTool
       ? buildRateLimitedToolAcknowledgement(
-          textState.lastToolName,
+          textState.lastToolCall,
           acknowledgementError,
         )
       : EMPTY_MODEL_RESPONSE,
@@ -634,7 +644,7 @@ async function recoverFromTierFailure(
     writeDeterministicText(
       turn.writer,
       textState,
-      buildRateLimitedToolAcknowledgement(textState.lastToolName, error),
+      buildRateLimitedToolAcknowledgement(textState.lastToolCall, error),
     );
     return undefined;
   }
