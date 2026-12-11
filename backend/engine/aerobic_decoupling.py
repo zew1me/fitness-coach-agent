@@ -499,8 +499,13 @@ def _estimate_bracketed_lt1(
 def estimate_lt1_from_decoupling(sessions: list[DecouplingSession]) -> Lt1Estimate:
     """Estimate LT1 power from multiple steady sessions' aerobic decoupling percentages."""
     _validate_lt1_sessions(sessions)
-    coupled = [s for s in sessions if s.decoupling_pct < LT1_DECOUPLING_THRESHOLD_PCT]
-    drifted = [s for s in sessions if s.decoupling_pct >= LT1_DECOUPLING_THRESHOLD_PCT]
+    coupled: list[DecouplingSession] = []
+    drifted: list[DecouplingSession] = []
+    for session in sessions:
+        if _classify(session.decoupling_pct) == "coupled":
+            coupled.append(session)
+        else:
+            drifted.append(session)
     total_count = len(sessions)
 
     if not drifted:

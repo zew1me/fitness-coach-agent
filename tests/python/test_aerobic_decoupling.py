@@ -286,6 +286,28 @@ def test_segment_decoupling_rejects_invalid_segments(segments: list[PowerHrSegme
         analyze_segment_decoupling(segments)
 
 
+def test_estimate_lt1_groups_calculated_five_percent_drift_consistently() -> None:
+    # This mathematically exact 5% drift is computed just below 5% in floating point.
+    boundary = analyze_half_decoupling(_half(200, 160), _half(200, 168), ONE_HOUR_SECONDS)
+    sessions = [
+        DecouplingSession(avg_power_watts=180, decoupling_pct=4.9, duration_seconds=3600),
+        DecouplingSession(
+            avg_power_watts=200,
+            decoupling_pct=boundary.decoupling_pct,
+            duration_seconds=3600,
+        ),
+    ]
+
+    estimate = estimate_lt1_from_decoupling(sessions)
+
+    assert boundary.classification == "moderate_drift"
+    assert estimate.coupled_session_count == 1
+    assert estimate.drifted_session_count == 1
+    assert estimate.lower_bound_watts == pytest.approx(180.0)
+    assert estimate.upper_bound_watts == pytest.approx(200.0)
+    assert estimate.estimated_lt1_watts == pytest.approx(200.0)
+
+
 def test_estimate_lt1_solves_linear_crossing_with_high_confidence() -> None:
     # Exact linear relationship: decoupling_pct = 0.1 * power - 16 -> 5% at 210 W
     sessions = [
