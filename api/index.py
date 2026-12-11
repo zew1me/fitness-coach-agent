@@ -1473,7 +1473,15 @@ async def analyze_hrv_baseline_endpoint(
         anchor = payload.as_of_date or datetime.now(UTC).date()
         since = anchor - timedelta(days=baseline_days + rolling_days + _HRV_LOOKBACK_BUFFER_DAYS)
         limit = baseline_days + rolling_days + _HRV_LIMIT_BUFFER_DAYS
-        logs = await repo.list_recovery_logs(user_context.user_id, since=since, limit=limit)
+        # Cap the upper date only for explicit historical as_of_date queries so newest-first
+        # limit truncation cannot push the target window out; leave open when as_of_date is
+        # omitted so UTC+ athletes' same-day local logs are never clipped.
+        logs = await repo.list_recovery_logs(
+            user_context.user_id,
+            since=since,
+            through=payload.as_of_date,
+            limit=limit,
+        )
         readings = [HrvReading(log.log_date, log.hrv_ms) for log in logs if log.hrv_ms is not None]
 
     if not readings:

@@ -10,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 import api.index as api_index
 from backend.models.athlete import RecoveryLog
 from backend.models.auth import UserContext
+from backend.repos.supabase_repo import SupabaseRepository
 
 AS_OF = date(2026, 3, 31)
 WOBBLE = (-1.0, 1.0, -0.5, 0.5)
@@ -51,10 +52,22 @@ class _FakeRecoveryRepo:
         self.calls: list[dict[str, object]] = []
 
     async def list_recovery_logs(
-        self, user_id: str, *, since: date | None = None, limit: int = 14
+        self,
+        user_id: str,
+        *,
+        since: date | None = None,
+        through: date | None = None,
+        limit: int = 14,
     ) -> list[RecoveryLog]:
-        self.calls.append({"user_id": user_id, "since": since, "limit": limit})
-        return list(self._logs)
+        self.calls.append({"user_id": user_id, "since": since, "through": through, "limit": limit})
+        filtered = [
+            log
+            for log in self._logs
+            if (since is None or log.log_date >= since)
+            and (through is None or log.log_date <= through)
+        ]
+        filtered.sort(key=lambda log: log.log_date, reverse=True)
+        return filtered[:limit]
 
 
 @pytest.mark.asyncio
@@ -137,9 +150,54 @@ async def test_analyze_hrv_baseline_falls_back_to_stored_recovery_logs(
         {
             "user_id": "athlete-1",
             "since": AS_OF - timedelta(days=28 + 7 + 7),
+            "through": AS_OF,
             "limit": 28 + 7 + 14,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_analyze_hrv_baseline_historical_as_of_not_truncated_by_newer_logs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    historical_logs = [
+        RecoveryLog(
+            user_id="athlete-1",
+            log_date=date.fromisoformat(str(item["log_date"])),
+            hrv_ms=float(str(item["rmssd_ms"])),
+        )
+        for item in _reading_dicts(acute_ms=60.0)
+    ]
+    # Add 60 newer daily logs after AS_OF — more than the query limit (49) — to verify
+    # the upper date bound prevents newest-first truncation from discarding the window.
+    newer_logs = [
+        RecoveryLog(
+            user_id="athlete-1",
+            log_date=AS_OF + timedelta(days=offset),
+            hrv_ms=70.0,
+        )
+        for offset in range(1, 61)
+    ]
+    fake_repo = _FakeRecoveryRepo([*historical_logs, *newer_logs])
+    monkeypatch.setattr(api_index, "repo", fake_repo)
+
+    response = await _post_hrv_baseline(
+        {
+            "readings": None,
+            "as_of_date": AS_OF.isoformat(),
+            "baseline_window_days": 28,
+            "rolling_window_days": 7,
+        }
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ready"
+    assert body["as_of_date"] == AS_OF.isoformat()
+    assert body["latest_date"] == AS_OF.isoformat()
+    assert body["baseline_count"] == 28
+    assert body["rolling_count"] == 7
+    assert fake_repo.calls[0]["through"] == AS_OF
 
 
 @pytest.mark.asyncio
@@ -154,7 +212,11 @@ async def test_analyze_hrv_baseline_all_nulls_uses_stored_logs(
         )
         for item in _reading_dicts(acute_ms=60.0)
     ]
-    fake_repo = _FakeRecoveryRepo(logs)
+    # Shift dates near today so the open-ended default query window includes them.
+    today_anchor = date.today()
+    shift = today_anchor - AS_OF
+    shifted_logs = [log.model_copy(update={"log_date": log.log_date + shift}) for log in logs]
+    fake_repo = _FakeRecoveryRepo(shifted_logs)
     monkeypatch.setattr(api_index, "repo", fake_repo)
 
     response = await _post_hrv_baseline(
@@ -169,6 +231,7 @@ async def test_analyze_hrv_baseline_all_nulls_uses_stored_logs(
     assert response.status_code == 200
     assert response.json()["status"] == "ready"
     assert len(fake_repo.calls) == 1
+    assert fake_repo.calls[0]["through"] is None
     assert fake_repo.calls[0]["limit"] == 28 + 7 + 14
 
 
@@ -213,6 +276,67 @@ async def test_analyze_hrv_baseline_returns_422_for_engine_value_error(
 
     assert response.status_code == 422
     assert "No valid HRV readings" in response.json()["detail"]
+
+
+class _RecordingQuery:
+    def __init__(self, calls: list[tuple[str, object]]) -> None:
+        self._calls = calls
+
+    def select(self, columns: str) -> _RecordingQuery:
+        self._calls.append(("select", columns))
+        return self
+
+    def eq(self, column: str, value: object) -> _RecordingQuery:
+        self._calls.append(("eq", (column, value)))
+        return self
+
+    def gte(self, column: str, value: object) -> _RecordingQuery:
+        self._calls.append(("gte", (column, value)))
+        return self
+
+    def lte(self, column: str, value: object) -> _RecordingQuery:
+        self._calls.append(("lte", (column, value)))
+        return self
+
+    def order(self, column: str, *, desc: bool = False) -> _RecordingQuery:
+        self._calls.append(("order", (column, desc)))
+        return self
+
+    def limit(self, count: int) -> _RecordingQuery:
+        self._calls.append(("limit", count))
+        return self
+
+    async def execute(self) -> object:
+        row = {"user_id": "athlete-1", "log_date": AS_OF.isoformat(), "hrv_ms": 62.0}
+        return type("_Resp", (), {"data": [row]})()
+
+
+class _RecordingClient:
+    def __init__(self, calls: list[tuple[str, object]]) -> None:
+        self._calls = calls
+
+    def table(self, name: str) -> _RecordingQuery:
+        self._calls.append(("table", name))
+        return _RecordingQuery(self._calls)
+
+
+@pytest.mark.asyncio
+async def test_supabase_repo_list_recovery_logs_applies_through_bound() -> None:
+    calls: list[tuple[str, object]] = []
+    repo = SupabaseRepository(client=_RecordingClient(calls))
+    rows = await repo.list_recovery_logs(
+        "athlete-1",
+        since=date(2026, 2, 17),
+        through=AS_OF,
+        limit=49,
+    )
+
+    assert len(rows) == 1
+    assert rows[0].log_date == AS_OF
+    assert ("gte", ("log_date", "2026-02-17")) in calls
+    assert ("lte", ("log_date", "2026-03-31")) in calls
+    assert ("order", ("log_date", True)) in calls
+    assert ("limit", 49) in calls
 
 
 @pytest.mark.asyncio

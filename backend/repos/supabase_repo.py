@@ -915,12 +915,19 @@ class SupabaseRepository:
         return RecoveryLog.model_validate(rows[0])
 
     async def list_recovery_logs(
-        self, user_id: str, *, since: date | None = None, limit: int = 14
+        self,
+        user_id: str,
+        *,
+        since: date | None = None,
+        through: date | None = None,
+        limit: int = 14,
     ) -> list[RecoveryLog]:
         client = self._require_client()
         query = client.table("recovery_logs").select("*").eq("user_id", user_id)
         if since:
             query = query.gte("log_date", since.isoformat())
+        if through:
+            query = query.lte("log_date", through.isoformat())
         response = await query.order("log_date", desc=True).limit(limit).execute()
         return [RecoveryLog.model_validate(r) for r in (response.data or [])]
 
