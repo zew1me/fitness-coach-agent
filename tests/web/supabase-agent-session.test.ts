@@ -5,6 +5,9 @@ import {
 } from "@openai/agents";
 import { describe, expect, it, vi } from "vitest";
 
+import { toAgentInputItems } from "../../lib/agent/agent-input";
+import type { CoachingMemoryRecord } from "../../lib/agent/coaching-memory";
+import { historySummaryItem } from "../../lib/agent/compaction-history";
 import { SupabaseAgentSession } from "../../lib/agent/supabase-agent-session";
 
 const userItem = (text: string): AgentInputItem => ({
@@ -128,6 +131,107 @@ describe("SupabaseAgentSession", () => {
     });
 
     await expect(session.addItems([userItem("b")])).rejects.toThrow(/409/);
+  });
+
+  it("commits the summary and new memories in a single CAS without overwriting resolved records", async () => {
+    const prior: CoachingMemoryRecord = {
+      id: "compaction:known",
+      category: "preference",
+      statement: "An old routine",
+      sourceMessageIds: ["source-1"],
+      confidence: 1,
+      lifecycle: "resolved",
+    };
+    const newMemory: CoachingMemoryRecord = {
+      ...prior,
+      id: "compaction:new",
+      lifecycle: "active",
+    };
+    const previous = {
+      thread_id: "thread-1",
+      version: 7,
+      items: [userItem("old")],
+      coaching_memory: [prior],
+      compaction_metadata: {},
+    };
+    const next = [historySummaryItem("Summary")];
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(response(previous))
+      .mockResolvedValueOnce(
+        response({
+          ...previous,
+          version: 8,
+          items: next,
+          coaching_memory: [prior, newMemory],
+        }),
+      );
+    const session = new SupabaseAgentSession({
+      accessToken: "token",
+      baseUrl: "http://localhost",
+      leaseId: "lease-1",
+      fetch: fetchMock,
+    });
+    await session.replaceAfterCompaction(next, { format: "head_tail_v1" }, [
+      { ...prior, lifecycle: "active" },
+      newMemory,
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(
+      JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)),
+    ).toMatchObject({
+      expected_version: 7,
+      lease_id: "lease-1",
+      items: next,
+      coaching_memory: [prior, newMemory],
+      compaction_metadata: { format: "head_tail_v1" },
+    });
+  });
+
+  it("does not retry a stale compaction replacement against a newer version", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response({
+          thread_id: "thread-1",
+          version: 3,
+          items: [userItem("old")],
+          coaching_memory: [],
+          compaction_metadata: {},
+        }),
+      )
+      .mockResolvedValueOnce(response({ detail: "version conflict" }, 409));
+    const session = new SupabaseAgentSession({
+      accessToken: "token",
+      baseUrl: "http://localhost",
+      leaseId: "lease-1",
+      fetch: fetchMock,
+    });
+    await expect(
+      session.replaceAfterCompaction([historySummaryItem("Stale")], {}, []),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps transcript IDs and the head marker out of Responses wire messages", () => {
+    const messages = [
+      {
+        id: "local-uuid",
+        role: "user" as const,
+        parts: [{ type: "text" as const, text: "Latest" }],
+      },
+    ];
+    const sourced = toAgentInputItems(messages, new Set(["local-uuid"]));
+    expect(sourced[0]).toMatchObject({ transcriptMessageId: "local-uuid" });
+    const model = new InspectableResponsesModel({} as never, "gpt-6-luna");
+    const wire = JSON.stringify(
+      model.buildInput([historySummaryItem("History"), ...sourced]),
+    );
+    expect(wire).toContain("History");
+    expect(wire).toContain("Latest");
+    expect(wire).not.toMatch(
+      /local-uuid|coachHistorySummary|transcriptMessageId/,
+    );
   });
 
   it("returns no items when a non-positive limit is requested", async () => {

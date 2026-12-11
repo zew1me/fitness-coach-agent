@@ -412,6 +412,9 @@ describe("app/api/chat route", () => {
     );
 
     expect(response.status).toBe(200);
+    expect(
+      vi.mocked(streamCoachTurn).mock.calls.at(-1)?.[0].persistedUserMessageId,
+    ).toBeUndefined();
     errorSpy.mockRestore();
   });
 
@@ -1599,50 +1602,67 @@ describe("app/api/chat route deferred cleanup", () => {
     expect(vi.mocked(after)).toHaveBeenCalledTimes(2);
   });
 
-  it("releases the route lease from the deferred cleanup", async () => {
-    const fetchMock = vi.fn((url: RequestInfo | URL) => {
-      if (String(url).endsWith("/api/oauth/browser-token")) {
+  it.each([false, true])(
+    "runs the fallback release only without a deferred turn task (%s)",
+    async (deferred) => {
+      const fetchMock = vi.fn((url: RequestInfo | URL) => {
+        if (String(url).endsWith("/api/oauth/browser-token")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ access_token: "token-1", user_id: "athlete-1" }),
+              { headers: { "content-type": "application/json" }, status: 200 },
+            ),
+          );
+        }
         return Promise.resolve(
-          new Response(
-            JSON.stringify({ access_token: "token-1", user_id: "athlete-1" }),
-            { headers: { "content-type": "application/json" }, status: 200 },
-          ),
+          new Response(JSON.stringify(athleteContextFixture), {
+            headers: { "content-type": "application/json" },
+            status: 200,
+          }),
         );
-      }
-      return Promise.resolve(
-        new Response(JSON.stringify(athleteContextFixture), {
-          headers: { "content-type": "application/json" },
-          status: 200,
+      });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      await POST(
+        new Request("http://localhost/api/chat", {
+          body: JSON.stringify({ messages: [] }),
+          headers: { cookie: "coach_browser_session=session-token" },
+          method: "POST",
         }),
       );
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-    await POST(
-      new Request("http://localhost/api/chat", {
-        body: JSON.stringify({ messages: [] }),
-        headers: { cookie: "coach_browser_session=session-token" },
-        method: "POST",
-      }),
-    );
+      const options = vi.mocked(streamCoachTurn).mock.calls.at(-1)?.[0];
+      const finish = vi.fn(() => Promise.resolve());
+      if (deferred) options?.deferTurnCompletion?.(finish);
+      const cleanup = vi.mocked(after).mock.calls[1]?.[0];
+      expect(typeof cleanup).toBe("function");
+      await (cleanup as () => Promise<void>)();
 
-    const cleanup = vi.mocked(after).mock.calls[1]?.[0];
-    expect(typeof cleanup).toBe("function");
-    await (cleanup as () => Promise<void>)();
-
-    const routeLeaseId = vi
-      .mocked(streamCoachTurn)
-      .mock.calls.at(-1)?.[0]?.leaseId;
-    expect(routeLeaseId).toEqual(expect.any(String));
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      "http://localhost/api/chat/model-state/lease",
-      expect.objectContaining({
-        body: JSON.stringify({ lease_id: routeLeaseId }),
-        method: "DELETE",
-      }),
-    );
-  });
+      expect(options?.leaseId).toEqual(expect.any(String));
+      const calls = fetchMock.mock.calls as unknown as Array<
+        [RequestInfo | URL, RequestInit?]
+      >;
+      const releases = calls.filter(
+        ([url, init]) =>
+          String(url).endsWith("/api/chat/model-state/lease") &&
+          init?.method === "DELETE",
+      );
+      if (deferred) {
+        expect(releases).toEqual([]);
+        expect(finish).toHaveBeenCalledOnce();
+      } else {
+        expect(releases).toEqual([
+          [
+            expect.anything(),
+            expect.objectContaining({
+              body: JSON.stringify({ lease_id: options?.leaseId }),
+            }),
+          ],
+        ]);
+        expect(finish).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("logs a warning when Sentry.flush times out after streaming", async () => {
     vi.mocked(Sentry.flush).mockResolvedValueOnce(false);

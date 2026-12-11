@@ -17,14 +17,12 @@ import {
   run,
   tool,
   type AgentInputItem,
-  type SessionHistoryRewriteArgs,
-  type SessionHistoryRewriteAwareSession,
   type Tool,
 } from "@openai/agents";
 import OpenAI from "openai";
 import { describe, expect, it } from "vitest";
-import { z } from "zod";
 
+import { historySummary } from "../../lib/agent/compaction-history";
 import { DurableCompactionSession } from "../../lib/agent/durable-compaction-session";
 import {
   buildModelSettings,
@@ -37,7 +35,6 @@ import {
   specialistReportSchema,
   specialistReportWireSchema,
 } from "../../lib/agent/orchestration-types";
-import { SupabaseAgentSession } from "../../lib/agent/supabase-agent-session";
 import { buildLeadCoachPrompt } from "../../lib/agent/system-prompt";
 import { coachToolDefinitions } from "../../lib/agent/tools";
 import { athleteContextFixture } from "../web/agent-fixtures";
@@ -176,43 +173,6 @@ function recalibrationToolWithResult(result: unknown): Tool {
     parameters: definition.inputSchema,
     execute: () => Promise.resolve(JSON.stringify(result)),
   });
-}
-
-class InMemoryCompactionSession implements SessionHistoryRewriteAwareSession {
-  constructor(private items: AgentInputItem[]) {}
-
-  getSessionId(): Promise<string> {
-    return Promise.resolve("oai-compaction-response-id-test");
-  }
-
-  getItems(limit?: number): Promise<AgentInputItem[]> {
-    return Promise.resolve(
-      limit === undefined ? [...this.items] : this.items.slice(-limit),
-    );
-  }
-
-  addItems(items: AgentInputItem[]): Promise<void> {
-    this.items.push(...items);
-    return Promise.resolve();
-  }
-
-  popItem(): Promise<AgentInputItem | undefined> {
-    return Promise.resolve(this.items.pop());
-  }
-
-  clearSession(): Promise<void> {
-    this.items = [];
-    return Promise.resolve();
-  }
-
-  replaceAll(items: AgentInputItem[]): Promise<void> {
-    this.items = structuredClone(items);
-    return Promise.resolve();
-  }
-
-  applyHistoryMutations(_args: SessionHistoryRewriteArgs): Promise<void> {
-    return Promise.resolve();
-  }
 }
 
 const SUPPORTED_MODEL_EFFORT_PAIRS = Object.entries(
@@ -462,247 +422,48 @@ describe("OpenAI Agents SDK — Responses API integration", () => {
     }
   }, 120_000);
 
-  it("compacts in input mode despite an Agents responseId and continues from the canonical output", async () => {
+  it("migrates legacy opaque compaction without losing its coach-only details", async () => {
     const client = new OpenAI();
-    const previous = await client.responses.create({
-      model: MODEL,
-      input: "Reply with exactly READY.",
-      store: true,
-    });
-    const toolCallId = "call_compaction_pair";
-    const store = new InMemoryCompactionSession([
-      ...(MINIMAL_USER_INPUT as AgentInputItem[]),
-      {
-        type: "function_call",
-        callId: toolCallId,
-        name: "update_athlete_profile",
-        arguments: "{}",
-        status: "completed",
-      } as AgentInputItem,
-      {
-        type: "function_call_output",
-        callId: toolCallId,
-        output: JSON.stringify({ status: "updated" }),
-        status: "completed",
-      } as unknown as AgentInputItem,
-    ]);
-    const session = new DurableCompactionSession({
-      underlyingSession: store,
-      client,
-    });
-
-    const result = await session.runCompaction({
-      force: true,
-      compactionMode: "input",
-      responseId: previous.id,
-      store: true,
-    });
-
-    expect(result).not.toBeNull();
-    const compacted = await store.getItems();
-    expect(
-      compacted.some((item) => "type" in item && item.type === "compaction"),
-    ).toBe(true);
-
-    // OpenAI documents compacted.output as the canonical next context window.
-    // It may retain earlier items, but no particular message or tool pair is
-    // guaranteed to survive outside the opaque compaction item. Replay exactly
-    // what the endpoint returned, through the same pure shape preparation used
-    // by the production durable session, and prove a subsequent turn succeeds.
-    const replaySession = new SupabaseAgentSession({
-      accessToken: "unused",
-      baseUrl: "http://unused",
-      leaseId: "unused",
-    });
-    const replayed = compacted.map((item) =>
-      replaySession.prepareHistoryItemForModelInput(item),
-    );
-    const continuationAgent = new Agent({
-      name: "Compaction continuation probe",
-      instructions: "Reply with exactly CONTINUED.",
-      model: MODEL,
-    });
-    const continuation = await run(
-      continuationAgent,
-      [
-        ...replayed,
+    // Only this probe calls the retired endpoint, to mint genuine ciphertext.
+    // The old coach's decision is visible ONLY via that opaque item.
+    const prior = await client.responses.compact({
+      model: "gpt-6-luna",
+      input: [
+        { role: "user", content: "What gym warmup did we agree I'd do?" },
         {
-          role: "user",
-          content: [
-            {
-              type: "input_text",
-              text: "Continue from the compacted conversation.",
-            },
-          ],
+          role: "assistant",
+          content:
+            "We agreed on exactly 17 heel raises as your warmup before lifting, and you confirmed that number earlier.",
         },
       ],
-      { maxTurns: 1 },
-    );
-    expect(continuation.finalOutput).toEqual(expect.any(String));
-    expect(String(continuation.finalOutput)).toMatch(/CONTINUED/i);
-  }, 60_000);
-
-  it("compacts a real reasoning-model run's history, including provider-attached metadata, without a 400", async () => {
-    // The lead model is a reasoning model, so
-    // a real tool-using turn against it produces reasoning items and
-    // function_call/function_call_output items that the SDK stamps with its
-    // own providerData — this is the actual shape stored in
-    // chat_model_states.items, not a hand-built approximation of it.
-    const getWeather = tool({
-      name: "get_weather",
-      description: "Look up the current weather for a city.",
-      parameters: z.object({ city: z.string() }),
-      execute: ({ city }) =>
-        Promise.resolve(`${city}: 18C, light wind, clear skies.`),
     });
-    const agent = new Agent({
-      name: "Lead coach",
-      instructions:
-        "You are an endurance coach. Use the get_weather tool once, then reply in one short sentence.",
-      model: MODEL,
-      tools: [getWeather],
-    });
-
-    const result = await run(
-      agent,
-      [
-        {
-          role: "user",
-          content: [
-            {
-              type: "input_text",
-              text: "Should I run outside in Boulder, CO today?",
-            },
-          ],
-        },
-      ],
-      { maxTurns: 3 },
-    );
-
-    const store = new InMemoryCompactionSession(result.history);
-    const session = new DurableCompactionSession({
-      underlyingSession: store,
-      client: new OpenAI(),
-    });
-
-    const compactionResult = await session
-      .runCompaction({ force: true, compactionMode: "input" })
-      .catch((error: unknown) => {
-        throw new Error(
-          `Compaction of a real run's history threw — full error: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      });
-
-    expect(compactionResult).not.toBeNull();
-    const compacted = await store.getItems();
-    expect(
-      compacted.some((item) => "type" in item && item.type === "compaction"),
-    ).toBe(true);
-    // The real history must have contained a function call/output pair for
-    // this to be a meaningful test of the sanitization path.
-    expect(
-      result.history.some(
-        (item) => "type" in item && item.type === "function_call",
-      ),
-    ).toBe(true);
-  }, 60_000);
-
-  it("accepts a function_call namespace alongside a real reasoning item from a genuine prior response", async () => {
-    // A synthetic reasoning item with a made-up id 404s ("Item ... not found
-    // — items are not persisted when store is set to false"): reasoning item
-    // ids are server-tracked, not client-inventable. So to test `namespace`
-    // (a valid FunctionCallItem field the app doesn't send today, since it
-    // has no MCP tools wired up) against real reasoning history, trigger a
-    // real reasoning-model turn first and append the namespaced item to its
-    // actual history, rather than hand-building the reasoning item too.
-    const echo = tool({
-      name: "echo_note",
-      description: "Record a short note.",
-      parameters: z.object({ note: z.string() }),
-      execute: ({ note }) => Promise.resolve(`recorded: ${note}`),
-    });
-    const agent = new Agent({
-      name: "Lead coach",
-      instructions:
-        "You are an endurance coach. Use the echo_note tool once to record a one-word note, then reply in one short sentence.",
-      model: MODEL,
-      // This fixture needs a real reasoning item. Default/medium effort can
-      // complete this trivial task with zero reasoning tokens on current models.
-      modelSettings: { reasoning: { effort: "high" } },
-      tools: [echo],
-    });
-    // Whether a turn this simple emits a reasoning item is not deterministic —
-    // it varies run to run, and pinning `reasoning.effort` does not control it
-    // (verified against medium and high). A reasoning item is this test's
-    // prerequisite, not its subject, so retry the setup run a bounded number of
-    // times to obtain one. Retrying the prerequisite is not the same as
-    // loosening the assertion: if no attempt produces a reasoning item, the
-    // test still fails rather than silently testing nothing.
-    const REASONING_ATTEMPTS = 3;
-    const runInput = [
-      {
-        role: "user" as const,
-        content: [
-          {
-            type: "input_text" as const,
-            text: "Logging today's easy 5km run.",
-          },
-        ],
-      },
+    const opaque = prior.output.find((item) => item.type === "compaction");
+    expect(opaque).toBeDefined();
+    const tail: AgentInputItem = {
+      role: "user",
+      content: "I lifted yesterday.",
+    };
+    let items: AgentInputItem[] = [
+      { role: "user", content: "Background notes. ".repeat(300) },
+      opaque as unknown as AgentInputItem,
+      tail,
     ];
-    const hasReasoning = (items: AgentInputItem[]): boolean =>
-      items.some((item) => "type" in item && item.type === "reasoning");
-
-    let result = await run(agent, runInput, { maxTurns: 3 });
-    for (
-      let attempt = 1;
-      attempt < REASONING_ATTEMPTS && !hasReasoning(result.history);
-      attempt += 1
-    ) {
-      result = await run(agent, runInput, { maxTurns: 3 });
-    }
-    expect(
-      hasReasoning(result.history),
-      `No reasoning item after ${REASONING_ATTEMPTS} runs of ${MODEL}; cannot test namespace against real reasoning history`,
-    ).toBe(true);
-
-    const toolCallId = "call_namespaced_tool";
-    const store = new InMemoryCompactionSession([
-      ...result.history,
-      {
-        type: "function_call",
-        callId: toolCallId,
-        name: "update_athlete_profile",
-        namespace: "mcp_athlete",
-        arguments: "{}",
-        status: "completed",
-        providerData: { itemId: "fc_test_1" },
-      } as unknown as AgentInputItem,
-      {
-        type: "function_call_output",
-        callId: toolCallId,
-        output: JSON.stringify({ status: "updated" }),
-        status: "completed",
-        providerData: { itemId: "fc_test_1" },
-      } as unknown as AgentInputItem,
-    ]);
-    const session = new DurableCompactionSession({
-      underlyingSession: store,
-      client: new OpenAI(),
+    const compacting = new DurableCompactionSession({
+      underlyingSession: {
+        getItems: (): Promise<AgentInputItem[]> => Promise.resolve(items),
+        replaceAfterCompaction: (next): Promise<void> => {
+          items = structuredClone(next);
+          return Promise.resolve();
+        },
+      },
+      client,
+      autoCompactTokens: 1,
+      keepRecentTokens: 100,
     });
-
-    const compactionResult = await session
-      .runCompaction({ force: true, compactionMode: "input" })
-      .catch((error: unknown) => {
-        throw new Error(
-          `Compaction of a namespaced function_call alongside real reasoning history threw — full error: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      });
-
-    expect(compactionResult).not.toBeNull();
-    const compacted = await store.getItems();
-    expect(
-      compacted.some((item) => "type" in item && item.type === "compaction"),
-    ).toBe(true);
-  }, 60_000);
+    const compact = await compacting.prepare();
+    expect(compact).not.toBeNull();
+    await compact?.();
+    expect(items.slice(1)).toEqual([tail]);
+    expect(historySummary(items)).toMatch(/17\s+heel raises/i);
+  }, 90_000);
 });

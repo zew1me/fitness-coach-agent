@@ -132,7 +132,10 @@ function assistantItems(message: UIMessage): AgentInputItem[] {
   return items;
 }
 
-export function toAgentInputItems(messages: UIMessage[]): AgentInputItem[] {
+export function toAgentInputItems(
+  messages: UIMessage[],
+  transcriptMessageIds?: ReadonlySet<string>,
+): AgentInputItem[] {
   // Replace unsupported (non-image) file parts — e.g. .fit/.gpx activity files —
   // with text descriptions before building model items.  The live route already
   // does this, but the durable-session bootstrap and delegation planner reach
@@ -158,7 +161,16 @@ export function toAgentInputItems(messages: UIMessage[]): AgentInputItem[] {
 
       const content = userContent(message);
       if (content.length === 0) return [];
-      return [{ role: "user", content }];
+      // The SDK persists top-level app fields, but its Responses converter
+      // only forwards the message shape and providerData. This is a transcript
+      // reference, NOT a provider item id (which OpenAI would try to resolve).
+      const item = { role: "user" as const, content };
+      const transcriptMessageId = transcriptMessageIds?.has(message.id)
+        ? message.id
+        : undefined;
+      const sourcedItem: typeof item & { transcriptMessageId?: string } =
+        transcriptMessageId ? { ...item, transcriptMessageId } : item;
+      return [sourcedItem];
     },
   );
 }

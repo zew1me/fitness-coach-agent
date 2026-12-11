@@ -1,6 +1,5 @@
-// CRUD session against /api/chat/model-state — no knowledge of
-// OpenAI.responses.compact. Compaction lives in durable-compaction-session.ts;
-// see docs/COMPACTION_DESIGN.md.
+// CRUD session against /api/chat/model-state. Window policy and summarization
+// live in durable-compaction-session.ts; see docs/COMPACTION_DESIGN.md.
 import type {
   AgentInputItem,
   SessionHistoryRewriteArgs,
@@ -53,7 +52,6 @@ type SessionOptions = {
 export class SupabaseAgentSession implements SessionHistoryRewriteAwareSession {
   private readonly options: SessionOptions;
   private state: ModelState | null = null;
-  private casRetries = 0;
 
   constructor(options: SessionOptions) {
     this.options = options;
@@ -92,8 +90,9 @@ export class SupabaseAgentSession implements SessionHistoryRewriteAwareSession {
     mutation: (
       state: ModelState,
     ) => Pick<ModelState, "items" | "coaching_memory" | "compaction_metadata">,
+    maxRetries = this.options.maxCasRetries ?? 3,
   ): Promise<void> {
-    const attempts = (this.options.maxCasRetries ?? 3) + 1;
+    const attempts = maxRetries + 1;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       const current = await this.load(attempt > 0);
       const next = mutation(current);
@@ -114,7 +113,6 @@ export class SupabaseAgentSession implements SessionHistoryRewriteAwareSession {
         },
       );
       if (response.ok) {
-        this.casRetries = attempt;
         this.state = modelStateSchema.parse(await response.json());
         return;
       }
@@ -129,10 +127,6 @@ export class SupabaseAgentSession implements SessionHistoryRewriteAwareSession {
 
   async getSessionId(): Promise<string> {
     return (await this.load()).thread_id;
-  }
-
-  getLastCasRetries(): number {
-    return this.casRetries;
   }
 
   async getItems(limit?: number): Promise<AgentInputItem[]> {
@@ -217,6 +211,30 @@ export class SupabaseAgentSession implements SessionHistoryRewriteAwareSession {
       coaching_memory: state.coaching_memory,
       compaction_metadata: { ...state.compaction_metadata, ...metadata },
     }));
+  }
+
+  async replaceAfterCompaction(
+    items: AgentInputItem[],
+    metadata: Record<string, unknown>,
+    memories: CoachingMemoryRecord[],
+  ): Promise<void> {
+    // The summary covers a specific version of the evicted span. Retrying a
+    // conflict with a new version would let a stale summary erase newer items.
+    await this.mutate((state) => {
+      const existingIds = new Set(
+        state.coaching_memory.map((record) => record["id"]),
+      );
+      return {
+        items,
+        // Automatic extraction is additive. Never undo aging, resolution, or
+        // an explicit correction by re-extracting an already known key.
+        coaching_memory: [
+          ...state.coaching_memory,
+          ...memories.filter((record) => !existingIds.has(record.id)),
+        ],
+        compaction_metadata: { ...state.compaction_metadata, ...metadata },
+      };
+    }, 0);
   }
 
   async applyHistoryMutations({

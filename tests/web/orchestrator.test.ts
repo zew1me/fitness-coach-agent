@@ -2,17 +2,16 @@ import type { AgentInputItem } from "@openai/agents";
 import type { UIMessage } from "ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { estimateStoredContext } from "../../lib/agent/compaction-history";
 import { planSpecialistDelegation } from "../../lib/agent/delegation-planner";
-import {
-  DEFAULT_AUTO_COMPACT_TOKENS,
-  estimateStoredContext,
-} from "../../lib/agent/durable-compaction-session";
+import { DEFAULT_AUTO_COMPACT_TOKENS } from "../../lib/agent/durable-compaction-session";
 import { modelCircuitBreaker } from "../../lib/agent/model-circuit-breaker";
 import {
   CHAT_TURN_LEASE_RENEW_INTERVAL_MS,
   streamCoachTurn,
 } from "../../lib/agent/orchestrator";
 import { runSpecialists } from "../../lib/agent/specialists";
+import type { SupabaseAgentSession } from "../../lib/agent/supabase-agent-session";
 import { buildLeadCoachPrompt } from "../../lib/agent/system-prompt";
 import {
   FINAL_RESPONSE_INSTRUCTION,
@@ -55,7 +54,13 @@ const orchestratorMocks = vi.hoisted(() => {
   const agentConfigs: Array<Record<string, unknown>> = [];
   const events: AgentEvent[] = [];
   const runEventSequences: AgentEvent[][] = [];
-  const agentsRun = vi.fn(() =>
+  const makeRun = (): Promise<{
+    [Symbol.asyncIterator](): Generator<AgentEvent, void>;
+    completed: Promise<void>;
+    finalOutput: string;
+    output: Array<{ role: string; content: string }>;
+    state: { usage: undefined };
+  }> =>
     Promise.resolve({
       completed: Promise.resolve(),
       finalOutput: "Keep tomorrow easy.",
@@ -65,8 +70,8 @@ const orchestratorMocks = vi.hoisted(() => {
         const runEvents = runEventSequences.shift() ?? events;
         for (const event of runEvents) yield event;
       },
-    }),
-  );
+    });
+  const agentsRun = vi.fn(makeRun);
   const toUIMessageStreamResponse = vi.fn(
     () => new Response("legacy stream", { status: 200 }),
   );
@@ -98,7 +103,7 @@ const orchestratorMocks = vi.hoisted(() => {
   // max-turns catch behaves the same way here as it does in production.
   class MaxTurnsExceededError extends Error {}
 
-  const compact = vi.fn(() =>
+  const compact = vi.fn<() => Promise<unknown>>(() =>
     Promise.reject(new Error("compaction unavailable")),
   );
 
@@ -110,6 +115,7 @@ const orchestratorMocks = vi.hoisted(() => {
     agentsRun,
     compact,
     events,
+    makeRun,
     runEventSequences,
     streamText,
     toUIMessageStreamResponse,
@@ -188,7 +194,7 @@ vi.mock("../../lib/agent/system-prompt", () => ({
 // silently wins, so a second block would make this one dead code.
 vi.mock("openai", () => ({
   default: class OpenAI {
-    responses = { compact: orchestratorMocks.compact };
+    responses = { parse: orchestratorMocks.compact };
   },
 }));
 
@@ -1686,7 +1692,7 @@ describe("streamCoachTurn durable rollback, max turns and cold seeding", () => {
     // that overhead as headroom, or a fresh session compacts on its very first turn.
     const PER_TURN_OVERHEAD_TOKENS = 10_400;
     expect(
-      estimateStoredContext(body.items as AgentInputItem[]).estimatedTokens,
+      estimateStoredContext(body.items as AgentInputItem[]),
     ).toBeLessThanOrEqual(
       DEFAULT_AUTO_COMPACT_TOKENS - PER_TURN_OVERHEAD_TOKENS,
     );
@@ -1770,6 +1776,7 @@ describe("streamCoachTurn durable-session setup degradation", () => {
   type DegradingDurableOptions = {
     modelStateStatus?: number;
     modelStateWriteStatus?: number;
+    acceptWrites?: boolean;
     transcriptStatus?: number;
     storedItems?: unknown[];
     historyMessages?: UIMessage[];
@@ -1784,6 +1791,11 @@ describe("streamCoachTurn durable-session setup degradation", () => {
       return new Response("write rejected", {
         status: options.modelStateWriteStatus,
       });
+    }
+    if (init?.method === "PUT" && options.acceptWrites) {
+      options.storedItems = (
+        JSON.parse(String(init.body)) as { items: unknown[] }
+      ).items;
     }
     options.onModelStateRead?.();
     if (options.modelStateStatus !== undefined) {
@@ -1859,11 +1871,13 @@ describe("streamCoachTurn durable-session setup degradation", () => {
     return response.text();
   }
 
-  it("degrades to stateless when required pre-run auto-compaction fails", async () => {
-    const storedItems = Array.from({ length: 41 }, (_, index) => ({
-      role: "assistant",
-      content: [{ type: "output_text", text: `Historical reply ${index}` }],
-    }));
+  const needsCompaction: AgentInputItem[] = [
+    { role: "user", content: "History ".repeat(32_000) },
+    { role: "user", content: "Recent question" },
+  ];
+
+  it("degrades to stateless when required pre-run compaction fails", async () => {
+    const storedItems = needsCompaction;
     const body = await runDurableTurn(degradingDurableFetch({ storedItems }));
 
     expect(orchestratorMocks.compact).toHaveBeenCalledTimes(1);
@@ -1899,29 +1913,55 @@ describe("streamCoachTurn durable-session setup degradation", () => {
     expect(body).not.toContain("Coach is unavailable");
   });
 
-  it("degrades to a stateless turn when oversized pre-run compaction fails", async () => {
-    // estimateStoredContext is ceil(bytes / 4), so ~1.1 MB of foldable text is
-    // far above the pre-run threshold and must force a compaction attempt.
-    const body = await runDurableTurn(
-      degradingDurableFetch({
-        storedItems: [
-          {
-            role: "assistant",
-            content: [{ type: "output_text", text: "x".repeat(1_100_000) }],
-          },
-        ],
-      }),
+  it("finishes the reply before deferred compaction and releases the lease even if maintenance fails", async () => {
+    const fetchMock = degradingDurableFetch({
+      storedItems: needsCompaction.slice(1),
+      acceptWrites: true,
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    orchestratorMocks.agentsRun.mockImplementationOnce(
+      async (...args: unknown[]) => {
+        const { session } = args[2] as { session: SupabaseAgentSession };
+        await session.addItems(needsCompaction);
+        return orchestratorMocks.makeRun();
+      },
     );
-
-    expect(orchestratorMocks.compact).toHaveBeenCalled();
-    expect(orchestratorMocks.agentsRun).toHaveBeenCalled();
-    expect(body).not.toContain("Coach is unavailable");
+    let finish: (() => Promise<void>) | undefined;
+    const response = streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      messages: messages(),
+      useDurableSession: true,
+      deferTurnCompletion: (task) => {
+        finish = task;
+      },
+    });
+    const body = await response.text();
+    expect(body).toContain('"finishReason":"stop"');
+    expect(finish).toBeDefined();
+    expect(orchestratorMocks.compact).not.toHaveBeenCalled();
+    const leaseUrl = "http://localhost/api/chat/model-state/lease";
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      leaseUrl,
+      expect.objectContaining({ method: "DELETE" }),
+    );
+    await finish?.();
+    expect(orchestratorMocks.compact).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith(
+      leaseUrl,
+      expect.objectContaining({ method: "DELETE" }),
+    );
+    expect(sentryMocks.captureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      {
+        tags: { subsystem: "post-turn-compaction" },
+      },
+    );
   });
 
   it("skips pre-run compaction that cannot shrink an oversized window", async () => {
-    // responses.compact keeps every user message verbatim, so a window of only
-    // user messages and a compaction item cannot get smaller. Before the
-    // progress guard, every turn re-sent it to compaction as a no-op.
+    // One large unfinished turn has no valid cut point.
     const body = await runDurableTurn(
       degradingDurableFetch({
         storedItems: [
@@ -1929,7 +1969,6 @@ describe("streamCoachTurn durable-session setup degradation", () => {
             role: "user",
             content: [{ type: "input_text", text: "x".repeat(1_100_000) }],
           },
-          { type: "compaction", encrypted_content: "opaque" },
         ],
       }),
     );
@@ -1956,7 +1995,6 @@ describe("streamCoachTurn durable-session setup degradation", () => {
       role: "user",
       content: [{ type: "input_text", text: "x".repeat(1_100_000) }],
     },
-    { type: "compaction", encrypted_content: "opaque" },
   ];
 
   it("retries the lead once without stored history when it exceeds the context window", async () => {
@@ -2443,8 +2481,8 @@ describe("streamCoachTurn aborts during delegation and specialists", () => {
     await response.text();
 
     const plannerArgs = vi.mocked(planSpecialistDelegation).mock.calls[0]?.[0];
-    expect(plannerArgs?.durableContext).toBeDefined();
-    const serialized = JSON.stringify(plannerArgs?.durableContext);
+    expect(plannerArgs?.recentHistory).toBeDefined();
+    const serialized = JSON.stringify(plannerArgs?.recentHistory);
     expect(serialized).toContain("Check screenshot");
     expect(serialized).not.toContain("input_image");
     expect(serialized).not.toContain(

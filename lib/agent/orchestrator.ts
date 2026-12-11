@@ -23,14 +23,17 @@ import {
   type CoachAgentRunContext,
 } from "./coach-tools";
 import type { CoachingMemoryRecord } from "./coaching-memory";
+import {
+  estimateStoredContext,
+  historySummary,
+  recentPlannerHistory,
+} from "./compaction-history";
 import { buildContextSlices } from "./context-slices";
 import { planSpecialistDelegation } from "./delegation-planner";
 import {
   DEFAULT_AUTO_COMPACT_TOKENS,
   DurableCompactionSession,
-  estimateStoredContext,
 } from "./durable-compaction-session";
-import { fetchSignalWithTimeout } from "./fetch-signal";
 import {
   createTurnRateLimitLedger,
   rateLimitStreamErrorMessage,
@@ -71,17 +74,24 @@ import {
   SupabaseAgentSession,
 } from "./supabase-agent-session";
 import { listBudgetedMcpTools, ToolRoundBudget } from "./tool-round-budget";
+import {
+  lookupLegacyTranscriptSources,
+  readTranscriptPage,
+} from "./transcript-provenance";
 import type { AthleteContextBundle } from "./types";
 
 type StreamCoachTurnBaseOptions = {
   accessToken: string;
   baseUrl: string;
   context: AthleteContextBundle;
+  deferTurnCompletion?: (finish: () => Promise<void>) => void;
   extraHeaders?: Record<string, string>;
   // Defaults to the Sentry + console fan-out; tests inject a spy or no-op.
   logger?: Logger;
   messages: UIMessage[];
   messagesAreModelSelected?: boolean;
+  /** Set only after this athlete message was successfully persisted. */
+  persistedUserMessageId?: string;
   signal?: AbortSignal;
   streamErrorMessage?: string;
   tavilyMcpUrl?: string;
@@ -101,18 +111,11 @@ export type StreamCoachTurnOptions = StreamCoachTurnBaseOptions &
     | { acquiredLease?: undefined; leaseId?: string }
   );
 
-// Seeding all the way to DEFAULT_AUTO_COMPACT_TOKENS makes a fresh session compact
-// on its very first turn: trimBootstrapToBudget accepts a suffix at exactly the
-// budget, and planCompaction's size trigger fires at >= that same number. The seed is only
-// the stored history — the lead-coach system prompt plus tool definitions add ~10.4k
-// tokens on top of it before the athlete's message and any specialist reports, so a
-// 60k seed lands the first request around 70k and trips the threshold immediately.
-// Keep three quarters of the threshold so a cold seed has room for a turn.
+// Keep room for the first live turn instead of seeding up to the compaction threshold.
 const COLD_SEED_BUDGET_FRACTION = 0.75;
 const COLD_SEED_TOKEN_BUDGET = Math.floor(
   DEFAULT_AUTO_COMPACT_TOKENS * COLD_SEED_BUDGET_FRACTION,
 );
-const PRE_RUN_FETCH_TIMEOUT_MS = 10_000;
 export const CHAT_TURN_LEASE_RENEW_INTERVAL_MS = 20_000;
 
 type PrepareDurableSessionOptions = {
@@ -125,11 +128,12 @@ type PrepareDurableSessionOptions = {
   logger: Logger;
   markLeaseAcquired: () => void;
   selectedMessages: UIMessage[];
+  incoming: AgentInputItem[];
   signal?: AbortSignal;
 };
 
 type PreparedDurableSession = {
-  durableSession: DurableCompactionSession;
+  compaction: DurableCompactionSession;
   traceGroupId: string;
   underlyingSession: SupabaseAgentSession;
 };
@@ -142,9 +146,10 @@ function prepareBootstrapItems(
   session: SupabaseAgentSession,
   messages: UIMessage[],
 ): AgentInputItem[] {
-  return toAgentInputItems(messages).map((item) =>
-    session.prepareHistoryItemForModelInput(item),
-  );
+  return toAgentInputItems(
+    messages,
+    new Set(messages.map((message) => message.id)),
+  ).map((item) => session.prepareHistoryItemForModelInput(item));
 }
 
 function trimBootstrapToBudget(
@@ -155,8 +160,8 @@ function trimBootstrapToBudget(
   for (let start = 0; start < messages.length; start += 1) {
     const candidate = messages.slice(start);
     if (
-      estimateStoredContext(prepareBootstrapItems(session, candidate))
-        .estimatedTokens <= COLD_SEED_TOKEN_BUDGET
+      estimateStoredContext(prepareBootstrapItems(session, candidate)) <=
+      COLD_SEED_TOKEN_BUDGET
     ) {
       return candidate;
     }
@@ -183,31 +188,13 @@ async function initializeSessionFromTranscript(options: {
   let before: string | null = null;
   let selected: UIMessage[] = [];
   do {
-    const url = new URL(`${options.baseUrl}/api/chat/messages`);
-    url.searchParams.set("limit", "100");
-    if (before) url.searchParams.set("before", before);
-    const response = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${options.accessToken}`,
-        ...(options.extraHeaders ?? {}),
-      },
-      signal: fetchSignalWithTimeout(options.signal, PRE_RUN_FETCH_TIMEOUT_MS),
-    });
-    if (!response.ok)
-      throw new Error(`Unable to initialize model state (${response.status})`);
-    const page = (await response.json()) as {
-      messages: UIMessage[];
-      next_cursor: string | null;
-    };
+    const page = await readTranscriptPage(options, before);
     const older = page.messages.filter(
       (message) => !options.currentMessageIds.has(message.id),
     );
     const candidate = [...older, ...selected];
     const candidateItems = prepareBootstrapItems(options.session, candidate);
-    if (
-      estimateStoredContext(candidateItems).estimatedTokens >
-      COLD_SEED_TOKEN_BUDGET
-    ) {
+    if (estimateStoredContext(candidateItems) > COLD_SEED_TOKEN_BUDGET) {
       selected = trimBootstrapToBudget(
         options.session,
         candidate,
@@ -335,22 +322,8 @@ function createUnderlyingSession(
   });
 }
 
-async function compactIfNeeded(
-  durableSession: DurableCompactionSession,
-  estimate: ReturnType<typeof estimateStoredContext>,
-): Promise<void> {
-  // Check the session's triggers before every turn. Post-turn compaction never
-  // runs when a model turn fails, so relying on it alone can strand an
-  // overgrown session in a permanent fail/retry loop. The session skips
-  // compaction that cannot shrink stored history, such as a window that is
-  // already only user messages and a compaction item.
-  await durableSession.runPreTurnCompaction(estimate);
-}
-
-// Which setup step was in flight when a failure degraded the turn. Recorded on
-// the Sentry event so "model state unreachable" and "compaction blew up" stay
-// distinguishable instead of collapsing into one undifferentiated alert.
-type DurableSetupStep = "seed" | "project" | "compact";
+// Keep model state and model-call failures distinguishable in telemetry.
+type DurableSetupStep = "seed" | "compact";
 
 async function buildDurableSession(
   options: PrepareDurableSessionOptions,
@@ -371,19 +344,31 @@ async function buildDurableSession(
     logger: options.logger,
     ...(options.signal ? { signal: options.signal } : {}),
   });
-  progress.step = "project";
-  const projected = [
-    ...(await underlyingSession.getItems()),
-    ...toAgentInputItems(options.selectedMessages),
-  ];
-  const estimate = estimateStoredContext(projected);
   progress.step = "compact";
-  const durableSession = new DurableCompactionSession({
+  const compaction = new DurableCompactionSession({
     underlyingSession,
     logger: options.logger,
+    ...(options.signal ? { signal: options.signal } : {}),
+    lookupLegacySources: async (
+      items,
+    ): Promise<Map<AgentInputItem, string>> => {
+      try {
+        return await lookupLegacyTranscriptSources(options, items);
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        options.logger.warn(
+          "coach: legacy compaction source lookup unavailable",
+        );
+        return new Map<AgentInputItem, string>();
+      }
+    },
   });
-  await compactIfNeeded(durableSession, estimate);
-  return { durableSession, traceGroupId, underlyingSession };
+  // The prior turn may have failed after persisting items, or run out of time
+  // for maintenance. Check the projected request before replaying its history.
+  await (
+    await compaction.prepare(options.incoming)
+  )?.();
+  return { compaction, traceGroupId, underlyingSession };
 }
 
 /**
@@ -562,7 +547,9 @@ type CoachTurnRequest = {
   acquiredLease: ChatTurnLeaseState | undefined;
   baseUrl: string;
   context: AthleteContextBundle;
+  deferTurnCompletion: StreamCoachTurnBaseOptions["deferTurnCompletion"];
   extraHeaders: Record<string, string> | undefined;
+  incoming: AgentInputItem[];
   logger: Logger;
   providedLeaseId: string | undefined;
   runContext: CoachAgentRunContext;
@@ -585,7 +572,7 @@ type TurnLifecycle = LeadTurnState & {
 };
 
 type TurnSession = {
-  durableSession: DurableCompactionSession | undefined;
+  compaction: DurableCompactionSession | undefined;
   traceGroupId: string;
   underlyingSession: SupabaseAgentSession | undefined;
 };
@@ -675,7 +662,7 @@ async function prepareTurnSession(
   lifecycle: TurnLifecycle,
 ): Promise<TurnSession> {
   const stateless: TurnSession = {
-    durableSession: undefined,
+    compaction: undefined,
     traceGroupId: request.context.profile.user_id,
     underlyingSession: undefined,
   };
@@ -690,6 +677,7 @@ async function prepareTurnSession(
     logger: request.logger,
     markLeaseAcquired: () => markLeaseAcquired(request, lifecycle),
     selectedMessages: request.selectedMessages,
+    incoming: request.incoming,
     signal: lifecycle.effectiveSignal,
   });
   return prepared ?? stateless;
@@ -710,13 +698,11 @@ async function planDelegation(
 ): Promise<DelegationPlan> {
   const { underlyingSession } = turn.session;
   try {
+    const items = underlyingSession ? await underlyingSession.getItems() : [];
     return await planSpecialistDelegation({
-      durableContext: underlyingSession
-        ? (await underlyingSession.getItems()).map((item) =>
-            underlyingSession.prepareHistoryItemForModelInput(item),
-          )
-        : [],
-      latestUserTurn: toAgentInputItems(turn.request.selectedMessages),
+      historySummary: historySummary(items),
+      recentHistory: recentPlannerHistory(items),
+      latestUserTurn: turn.request.incoming,
       coachingMemory,
       athleteContext: turn.request.context,
       tier: specialistTier,
@@ -827,13 +813,13 @@ async function runCoachTurn(
         coachingMemory,
         context: request.context,
         durableFallbackBaseline,
-        durableSession: session.durableSession,
+        durableSession: underlyingSession,
         extraHeaders: request.extraHeaders,
+        incoming: request.incoming,
         lifecycle,
         logger: request.logger,
         reports,
         runContext: request.runContext,
-        selectedMessages: request.selectedMessages,
         tavilyTools,
         timeZone: request.timeZone,
         traceGroupId: session.traceGroupId,
@@ -955,6 +941,43 @@ async function cleanUpTurn(
   }
 }
 
+async function prepareTurnMaintenance(
+  turn: CoachTurn,
+): Promise<(() => Promise<void>) | null> {
+  const { lifecycle, request, session } = turn;
+  if (lifecycle.isTurnAborted() || !session.compaction) return null;
+  try {
+    const compact = await session.compaction.prepare();
+    if (!compact) return null;
+    return async () => {
+      try {
+        await compact();
+      } catch (error) {
+        reportMaintenanceFailure(request, lifecycle, error);
+      }
+    };
+  } catch (error) {
+    reportMaintenanceFailure(request, lifecycle, error);
+    return null;
+  }
+}
+
+function reportMaintenanceFailure(
+  request: CoachTurnRequest,
+  lifecycle: TurnLifecycle,
+  error: unknown,
+): void {
+  if (lifecycle.isTurnAborted()) return;
+  // The athlete's reply is already finished. Never replace it with an error
+  // because background maintenance failed; the next turn can try again.
+  Sentry.captureException(error, {
+    tags: { subsystem: "post-turn-compaction" },
+  });
+  request.logger.warn(
+    "coach: post-turn compaction failed; leaving history in place",
+  );
+}
+
 // Lease, compaction, delegation, streaming, and cleanup form one turn
 // transaction; each step below owns one phase of it.
 async function executeCoachTurn(
@@ -964,18 +987,29 @@ async function executeCoachTurn(
   writer.write({ type: "start" });
   writer.write({ type: "start-step" });
   const lifecycle = createTurnLifecycle(request);
+  let deferred = false;
   try {
     const session = await prepareTurnSession(request, lifecycle);
-    const startingAdmission = admitStartingTier(lifecycle);
-    await traceCoachTurn(
-      { lifecycle, request, session, writer },
-      startingAdmission,
-    );
+    const turn = { lifecycle, request, session, writer };
+    await traceCoachTurn(turn, admitStartingTier(lifecycle));
     finishTurnStream(request, writer, lifecycle.textState);
+    const compact = await prepareTurnMaintenance(turn);
+    if (compact && request.deferTurnCompletion) {
+      request.deferTurnCompletion(async () => {
+        try {
+          await compact();
+        } finally {
+          await cleanUpTurn(request, lifecycle);
+        }
+      });
+      deferred = true;
+    } else {
+      await compact?.();
+    }
   } catch (error) {
     failTurnStream(request, writer, lifecycle, error);
   } finally {
-    await cleanUpTurn(request, lifecycle);
+    if (!deferred) await cleanUpTurn(request, lifecycle);
   }
 }
 
@@ -984,11 +1018,13 @@ export function streamCoachTurn({
   acquiredLease,
   baseUrl,
   context,
+  deferTurnCompletion,
   extraHeaders,
   leaseId: providedLeaseId,
   logger = createLogger(),
   messages,
   messagesAreModelSelected = false,
+  persistedUserMessageId,
   signal,
   streamErrorMessage = "Coach is unavailable right now. Please try again.",
   tavilyMcpUrl,
@@ -1004,7 +1040,12 @@ export function streamCoachTurn({
     acquiredLease,
     baseUrl,
     context,
+    deferTurnCompletion,
     extraHeaders,
+    incoming: toAgentInputItems(
+      selectedMessages,
+      new Set(persistedUserMessageId ? [persistedUserMessageId] : []),
+    ),
     logger,
     providedLeaseId,
     runContext: {
