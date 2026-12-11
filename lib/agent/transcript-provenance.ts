@@ -2,7 +2,7 @@ import type { AgentInputItem } from "@openai/agents";
 import type { UIMessage } from "ai";
 
 import { toAgentInputItems } from "./agent-input";
-import { transcriptMessageId, transcriptText } from "./compaction-history";
+import { transcriptText } from "./compaction-history";
 import { fetchSignalWithTimeout } from "./fetch-signal";
 
 const PAGE_TIMEOUT_MS = 10_000;
@@ -69,7 +69,8 @@ export async function lookupLegacyTranscriptSources(
 ): Promise<Map<AgentInputItem, string>> {
   const matches = new Map<AgentInputItem, string>();
   const wanted = items.flatMap((item) => {
-    const text = transcriptMessageId(item) ? "" : transcriptText(item);
+    if ("transcriptMessageId" in item) return [];
+    const text = transcriptText(item);
     return text ? [{ item, text }] : [];
   });
   if (!wanted.length) return matches;

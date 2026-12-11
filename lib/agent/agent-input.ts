@@ -165,11 +165,15 @@ export function toAgentInputItems(
       // only forwards the message shape and providerData. This is a transcript
       // reference, NOT a provider item id (which OpenAI would try to resolve).
       const item = { role: "user" as const, content };
-      const transcriptMessageId = transcriptMessageIds?.has(message.id)
-        ? message.id
-        : undefined;
-      const sourcedItem: typeof item & { transcriptMessageId?: string } =
-        transcriptMessageId ? { ...item, transcriptMessageId } : item;
+      if (!transcriptMessageIds) return [item];
+      // Null is a known-unsourced turn, not old history eligible for lookup.
+      const sourcedItem: typeof item & { transcriptMessageId: string | null } =
+        {
+          ...item,
+          transcriptMessageId: transcriptMessageIds.has(message.id)
+            ? message.id
+            : null,
+        };
       return [sourcedItem];
     },
   );

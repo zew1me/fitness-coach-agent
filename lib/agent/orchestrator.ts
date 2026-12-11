@@ -1044,7 +1044,9 @@ export function streamCoachTurn({
     extraHeaders,
     incoming: toAgentInputItems(
       selectedMessages,
-      new Set(persistedUserMessageId ? [persistedUserMessageId] : []),
+      useDurableSession
+        ? new Set(persistedUserMessageId ? [persistedUserMessageId] : [])
+        : undefined,
     ),
     logger,
     providedLeaseId,

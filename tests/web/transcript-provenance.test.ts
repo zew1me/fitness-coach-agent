@@ -17,6 +17,10 @@ afterEach(() => vi.unstubAllGlobals());
 it("cites only exact, unique matches in the authenticated transcript", async () => {
   const unique = user("Limber 11 before lifting");
   const duplicate = user("Same note");
+  const failedWrite = {
+    ...user("Failed write retried later"),
+    transcriptMessageId: null,
+  };
   const fetch = vi
     .fn()
     .mockResolvedValueOnce(
@@ -24,6 +28,7 @@ it("cites only exact, unique matches in the authenticated transcript", async () 
         messages: [
           row("u1", "Same note"),
           row("u2", "Limber 11 before lifting"),
+          row("u4", "Failed write retried later"),
         ],
         next_cursor: "older",
       }),
@@ -36,6 +41,7 @@ it("cites only exact, unique matches in the authenticated transcript", async () 
     unique,
     duplicate,
     user("Limber 11 after lifting"),
+    failedWrite,
   ]);
   expect([...result]).toEqual([[unique, "u2"]]);
   expect(fetch).toHaveBeenCalledTimes(2);

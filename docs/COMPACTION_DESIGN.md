@@ -57,7 +57,9 @@ The same summary response can extract up to eight sourced memories from the
 newly evicted athlete messages. Live user items carry an app-only
 `transcriptMessageId` once the transcript POST succeeds; seeded items get
 their reference from the saved message. This is not the OpenAI item ID and is
-not sent in the Responses message payload. For legacy items without IDs, a
+not sent in the Responses message payload. A failed transcript write is
+marked explicitly unsourced so a subsequent identical message cannot be
+mistaken for its source. For legacy items without a provenance marker, a
 bounded scan of the authenticated transcript recovers IDs only for exact,
 unique text matches. If the scan cannot finish or a match is ambiguous,
 compaction can still summarize the text but cannot extract a memory from it.

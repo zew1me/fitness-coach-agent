@@ -32,6 +32,10 @@ turns:
                   role: user,
                   content: "Most recent riding note: the north bridge reopened yesterday.",
                 }
+              - role: user
+                transcriptMessageId: { $regex: "^[0-9a-f-]{36}$" }
+                content:
+                  - { type: input_text, text: { $regex: "Gimme a recap" } }
               - $none:
                   {
                     role: user,
