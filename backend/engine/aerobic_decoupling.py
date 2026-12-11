@@ -312,30 +312,43 @@ def _validate_segments(segments: list[PowerHrSegment]) -> float:
     return total_duration
 
 
+def _weighted_average(values: list[float], weights: list[float], duration: float) -> float:
+    average = sum(value * weight for value, weight in zip(values, weights, strict=True)) / duration
+    # Roundoff can otherwise move an average past a validated input bound.
+    return max(min(values), min(max(values), average))
+
+
+def _summarize_half(overlaps: list[tuple[PowerHrSegment, float]], duration: float) -> HalfSummary:
+    weights = [overlap for _, overlap in overlaps]
+    return HalfSummary(
+        avg_power_watts=_weighted_average(
+            [segment.avg_power_watts for segment, _ in overlaps], weights, duration
+        ),
+        avg_hr_bpm=_weighted_average(
+            [segment.avg_hr_bpm for segment, _ in overlaps], weights, duration
+        ),
+    )
+
+
 def _split_segments_at_midpoint(
     segments: list[PowerHrSegment], total_duration: float
 ) -> tuple[HalfSummary, HalfSummary]:
     midpoint = total_duration / _HALF_DIVISOR
-    early_power_sum = 0.0
-    early_hr_sum = 0.0
-    late_power_sum = 0.0
-    late_hr_sum = 0.0
+    early: list[tuple[PowerHrSegment, float]] = []
+    late: list[tuple[PowerHrSegment, float]] = []
     elapsed = 0.0
 
     for segment in segments:
         seg_end = elapsed + segment.duration_seconds
-        early_overlap = max(0.0, min(seg_end, midpoint) - elapsed)
-        late_overlap = max(0.0, seg_end - max(elapsed, midpoint))
-        early_power_sum += early_overlap * segment.avg_power_watts
-        early_hr_sum += early_overlap * segment.avg_hr_bpm
-        late_power_sum += late_overlap * segment.avg_power_watts
-        late_hr_sum += late_overlap * segment.avg_hr_bpm
+        early_overlap = min(seg_end, midpoint) - elapsed
+        late_overlap = seg_end - max(elapsed, midpoint)
+        if early_overlap > 0:
+            early.append((segment, early_overlap))
+        if late_overlap > 0:
+            late.append((segment, late_overlap))
         elapsed = seg_end
 
-    return (
-        HalfSummary(avg_power_watts=early_power_sum / midpoint, avg_hr_bpm=early_hr_sum / midpoint),
-        HalfSummary(avg_power_watts=late_power_sum / midpoint, avg_hr_bpm=late_hr_sum / midpoint),
-    )
+    return _summarize_half(early, midpoint), _summarize_half(late, midpoint)
 
 
 def _fit_hr_power_regression(segments: list[PowerHrSegment]) -> HrPowerRegression | None:

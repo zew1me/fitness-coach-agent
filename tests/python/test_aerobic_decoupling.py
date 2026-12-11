@@ -200,6 +200,17 @@ def test_segment_decoupling_proportionally_splits_a_straddling_segment() -> None
     assert result.session_decoupling == expected
 
 
+@pytest.mark.parametrize("heart_rate", [30, 240])
+def test_segment_decoupling_preserves_constant_hr_at_input_bounds(heart_rate: float) -> None:
+    segments = [PowerHrSegment(duration, 2000, heart_rate) for duration in (1393.2, 1888.4)]
+
+    result = analyze_segment_decoupling(segments).session_decoupling
+
+    assert result.ef_early == pytest.approx(2000 / heart_rate)
+    assert result.ef_late == pytest.approx(result.ef_early)
+    assert result.decoupling_pct == pytest.approx(0.0)
+
+
 def test_segment_decoupling_fits_exact_ols_hr_power_regression() -> None:
     # Exact linear relationship: HR = 0.4 * power + 60
     segments = [
