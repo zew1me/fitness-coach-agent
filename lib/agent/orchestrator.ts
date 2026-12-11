@@ -16,7 +16,7 @@ import {
 import { createLogger, type Logger } from "../logger";
 
 import { toAgentInputItems } from "./agent-input";
-import { finishAgentText } from "./agent-stream";
+import { finishAgentText, type StreamTextState } from "./agent-stream";
 import {
   isActivityFile,
   isZipUpload,
@@ -38,7 +38,6 @@ import {
   tierSpanAttributes,
   writeDeterministicText,
   type LeadTurnState,
-  type StreamTextState,
 } from "./lead-model-ladder";
 import {
   CHAT_TURN_LEASE_TTL_SECONDS,

@@ -985,55 +985,94 @@ describe("streamCoachTurn model ladder and rate limits", () => {
     expect(sentryMocks.captureException).toHaveBeenCalledTimes(1);
   });
 
-  it("uses a deterministic acknowledgement after a wrapped post-tool 429", async () => {
-    orchestratorMocks.agentsRun.mockResolvedValueOnce({
-      completed: Promise.resolve(),
-      finalOutput: null,
-      output: [],
-      state: { usage: undefined },
-      async *[Symbol.asyncIterator]() {
-        await Promise.resolve();
-        yield {
-          type: "run_item_stream_event",
-          name: "tool_called",
-          item: {
-            rawItem: {
-              type: "function_call",
-              callId: "call-1",
-              name: "update_athlete_profile",
-              arguments: "{}",
+  it.each([
+    {
+      scenario: "profile update",
+      tool: "update_athlete_profile",
+      output: { updated: true },
+      outputCallId: "call-1",
+      expected: "Thanks, I'll keep track of that information.",
+    },
+    {
+      scenario: "successful Banister call",
+      tool: "model_banister_performance",
+      output: { history_days: 30 },
+      outputCallId: "call-1",
+      expected: "I modeled your fitness, fatigue, and taper trajectory",
+    },
+    {
+      scenario: "failed Banister call",
+      tool: "model_banister_performance",
+      output: "An error occurred while running the tool. Please try again.",
+      outputCallId: "call-1",
+      expected: "I couldn't confirm a fitness, fatigue, and taper projection.",
+    },
+    {
+      scenario: "result from an earlier Banister call",
+      tool: "model_banister_performance",
+      output: { history_days: 30 },
+      outputCallId: "earlier-call",
+      expected: "I couldn't confirm a fitness, fatigue, and taper projection.",
+    },
+  ])(
+    "acknowledges a $scenario after a wrapped post-tool 429",
+    async ({ tool, output, outputCallId, expected }) => {
+      orchestratorMocks.agentsRun.mockResolvedValueOnce({
+        completed: Promise.resolve(),
+        finalOutput: null,
+        output: [],
+        state: { usage: undefined },
+        async *[Symbol.asyncIterator]() {
+          await Promise.resolve();
+          const callIds =
+            outputCallId === "call-1" ? ["call-1"] : [outputCallId, "call-1"];
+          for (const callId of callIds) {
+            yield {
+              type: "run_item_stream_event",
+              name: "tool_called",
+              item: {
+                rawItem: {
+                  type: "function_call",
+                  callId,
+                  name: tool,
+                  arguments: "{}",
+                },
+              },
+            };
+          }
+          yield {
+            type: "run_item_stream_event",
+            name: "tool_output",
+            item: {
+              rawItem: {
+                type: "function_call_result",
+                callId: outputCallId,
+                name: tool,
+              },
+              output,
             },
-          },
-        };
-        yield {
-          type: "run_item_stream_event",
-          name: "tool_output",
-          item: {
-            rawItem: {
-              type: "function_call_result",
-              callId: "call-1",
-              name: "update_athlete_profile",
-            },
-            output: { updated: true },
-          },
-        };
-        throw new Error("stream failed", { cause: rateLimitError("120") });
-      },
-    } as never);
+          };
+          throw new Error("stream failed", { cause: rateLimitError("120") });
+        },
+      } as never);
 
-    const response = await streamCoachTurn({
-      accessToken: "token-1",
-      baseUrl: "http://localhost",
-      context: athleteContextFixture,
-      messages: messages(),
-    });
-    const text = await response.text();
+      const response = await streamCoachTurn({
+        accessToken: "token-1",
+        baseUrl: "http://localhost",
+        context: athleteContextFixture,
+        messages: messages(),
+      });
+      const text = await response.text();
 
-    expect(text).toContain("Thanks, I'll keep track of that information.");
-    expect(text).toContain("Please try again in about 2 minutes.");
-    expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(1);
-    expect(sentryMocks.captureException).not.toHaveBeenCalled();
-  });
+      expect(text).toContain(expected);
+      if (expected.startsWith("I couldn't")) {
+        expect(text).not.toContain("I modeled your fitness");
+      }
+      expect(text).toContain("Please try again in about 2 minutes.");
+      expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(1);
+      expect(sentryMocks.captureException).not.toHaveBeenCalled();
+    },
+  );
 
   it("handles a status-less Responses stream rate limit after a tool", async () => {
     orchestratorMocks.agentsRun.mockResolvedValueOnce({
