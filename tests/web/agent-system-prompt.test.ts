@@ -191,6 +191,19 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("analysis_unavailable_reason");
   });
 
+  it("welcomes training computation but declines clearly unrelated work (#666)", () => {
+    // The guardrail is deliberately light: code that serves the athlete's own
+    // training stays in scope, and only clearly unrelated work is declined.
+    const prompt = buildCoachSystemPrompt(context);
+
+    expect(prompt).toContain("in scope and welcome");
+    expect(prompt).toContain("analysing their own training export");
+    expect(prompt).toContain("Clearly unrelated work");
+    expect(prompt).toContain("decline in one short, friendly sentence");
+    expect(prompt).toContain("redirect in one line to their training");
+    expect(prompt).toContain("never mention scope or add disclaimers");
+  });
+
   it("includes both training models and age-specific balance note for classification by the LLM", () => {
     const longevityContext: AthleteContextBundle = {
       ...context,
@@ -614,13 +627,13 @@ describe("buildCoachSystemPrompt", () => {
       "When a reputable source covers the question, give brief general, evidence-based context",
     );
     expect(prompt).toContain(
+      "cite at least one identifiable source by name (organization or authors, title, year) in the reply",
+    );
+    expect(prompt).toContain(
       "when they do not and no other applicable source is in context, use web search if available to find a reputable clinical source. Never fabricate or guess a citation",
     );
     expect(prompt).toContain(
       "Never tell the athlete to change, split, skip or re-time a prescribed dose themselves, and never give a personal supplement amount",
-    );
-    expect(prompt).toContain(
-      "Do not skip this context or the citation even when most of the answer is a training schedule.",
     );
     expect(prompt).toContain("frame HRT-related changes positively");
     for (const doi of [
