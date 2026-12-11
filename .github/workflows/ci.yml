@@ -36,7 +36,8 @@ jobs:
       - run: bun run react-doctor
 
   ui:
-    runs-on: ubuntu-latest
+    # Keep Playwright system deps on a known runner image; see #677.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     # End-to-end Playwright tests. Fully hermetic — every backend call is
     # intercepted by page.route, so no live Supabase/R2/OpenAI is contacted.
@@ -62,9 +63,9 @@ jobs:
           # bun emits a text lockfile named bun.lock (not bun.lockb); the old
           # glob matched nothing, so the key collapsed to a constant and the
           # cached browser never refreshed on a Playwright bump.
-          key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: playwright-ubuntu-24.04-${{ hashFiles('bun.lock') }}
           restore-keys: |
-            playwright-${{ runner.os }}-
+            playwright-ubuntu-24.04-
       # On a cache miss, download the browser and its apt deps in one shot.
       # @playwright/test must be >= 1.60 — earlier versions deadlock during zip
       # extraction on Node >= 24.16 (Playwright #41000), which hangs this step
