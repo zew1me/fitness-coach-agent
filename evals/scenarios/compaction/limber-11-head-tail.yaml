@@ -86,4 +86,4 @@ turns:
       - id: exact-correction-and-sequence
         axis: recall-precision
         criterion: Identifies frog stretch as least useful and puts PT after lifting, not before.
-        reference: The athlete does Limber 11 before lifting and PT afterwards.
+        reference: The athlete said frog stretch was the least useful move. They do Limber 11 before lifting and their PT exercises after lifting.

@@ -60,8 +60,8 @@ their reference from the saved message. This is not the OpenAI item ID and is
 not sent in the Responses message payload. A failed transcript write is
 marked explicitly unsourced so a subsequent identical message cannot be
 mistaken for its source. For legacy items without a provenance marker, a
-bounded scan of the authenticated transcript recovers IDs only for exact,
-unique text matches. If the scan cannot finish or a match is ambiguous,
+bounded scan recovers IDs only for exact text unique in both the authenticated
+transcript and the replay window. If the scan cannot finish or a match is ambiguous,
 compaction can still summarize the text but cannot extract a memory from it.
 The server discards model-proposed references outside the serialized span.
 
@@ -115,8 +115,9 @@ gets a one-shot retry without stored history.
 Older rows can contain an opaque compaction item. Until their first successful
 compaction, normal replay retains the old behavior. The new summarizer receives
 legacy ciphertext alongside the quoted evicted span, in the order those items
-originally appeared. Later athlete corrections take precedence. The new
-readable head replaces it only when the write succeeds. Neither
+originally appeared. The retained tail cannot start before the last opaque
+checkpoint. Later athlete corrections take precedence. The new readable head
+replaces the checkpoint only when the write succeeds. Neither
 `responses.compact` nor provider conversation/response IDs are needed for new
 compactions. Keep the duplicate-id read guard (#318) and raw tool-result shape
 normalization for legacy rows. Past images stay out of replay, and unsupported
