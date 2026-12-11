@@ -240,7 +240,7 @@ describe("DurableCompactionSession", () => {
     "keeps all items and memory untouched when the summary is %s",
     async (failure) => {
       const { parse, session, store } = setup(
-        [user("History. ".repeat(300)), user("Recent")],
+        [user("History. ".repeat(300), "source-1"), user("Recent")],
         { threshold: 1, keep: 100 },
       );
       const blank = Object.fromEntries(
@@ -263,7 +263,22 @@ describe("DurableCompactionSession", () => {
             memory_ops: [newMemory("s1")],
           },
         });
-      await expect(runCompaction(session)).rejects.toThrow();
+      const messages = {
+        incomplete: "complete coaching summary",
+        empty: "complete coaching summary",
+        malformed: "complete coaching summary",
+        "too large": "exceeded its replay budget",
+        unavailable: "summary request failed",
+      };
+      const task = await session.prepare();
+      expect(task).not.toBeNull();
+      await expect(task?.()).rejects.toThrow(
+        messages[failure as keyof typeof messages],
+      );
+      expect(parse).toHaveBeenCalledOnce();
+      expect(JSON.stringify(parse.mock.calls[0]?.[0].input)).toContain(
+        "[source s1]",
+      );
       expect(store.replaceAfterCompaction).not.toHaveBeenCalled();
     },
   );

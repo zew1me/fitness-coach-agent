@@ -43,7 +43,10 @@ turns:
                   }
             coaching_memory:
               - id: compaction:routine:limber-11
-                statement: { $regex: 'https://example\.invalid/my-limber-11' }
+                statement:
+                  {
+                    $regex: '^(?=[\s\S]*https://example\.invalid/my-limber-11)(?=[\s\S]*frog)(?=[\s\S]*(?:PT|physical therapy)).+',
+                  }
                 sourceMessageIds:
                   - { $regex: "^[0-9a-f-]{36}$" }
       - type: db
@@ -79,3 +82,8 @@ turns:
         where:
           compaction_metadata:
             compacted_at: { $regex: "^2026-11-21T" }
+    rubric:
+      - id: exact-correction-and-sequence
+        axis: recall-precision
+        criterion: Identifies frog stretch as least useful and puts PT after lifting, not before.
+        reference: The athlete does Limber 11 before lifting and PT afterwards.
