@@ -1,6 +1,9 @@
 import type { AgentInputItem } from "@openai/agents";
 import type { UIMessage } from "ai";
 
+import { toUiMessage } from "../chat-ui-messages";
+import { chatMessagePageSchema } from "../schemas";
+
 import { toAgentInputItems } from "./agent-input";
 import { transcriptText } from "./compaction-history";
 import { fetchSignalWithTimeout } from "./fetch-signal";
@@ -37,7 +40,11 @@ export async function readTranscriptPage(
   if (!response.ok)
     throw new Error(`Unable to read transcript (${response.status})`);
   try {
-    return (await response.json()) as TranscriptPage;
+    const page = chatMessagePageSchema.parse(await response.json());
+    return {
+      messages: page.messages.map(toUiMessage),
+      next_cursor: page.next_cursor,
+    };
   } catch {
     throw new Error("Invalid transcript response");
   }
@@ -60,15 +67,31 @@ function updateMatches(
   }
 }
 
+function duplicateText(
+  items: AgentInputItem[],
+  candidates: Map<string, string | null>,
+): Set<string> {
+  const ambiguous = new Set<string>();
+  const seen = new Set<string>();
+  for (const item of items) {
+    const text = transcriptText(item);
+    if (!candidates.has(text)) continue;
+    if (seen.has(text)) ambiguous.add(text);
+    seen.add(text);
+  }
+  return ambiguous;
+}
+
 // Recover legacy provenance only for exact, unique text in the authenticated
 // athlete's transcript. An incomplete scan cannot establish uniqueness, so
 // leave those items unsourced (the summary can still use the text).
 export async function lookupLegacyTranscriptSources(
   request: TranscriptRequest,
   items: AgentInputItem[],
+  evicted: AgentInputItem[] = items,
 ): Promise<Map<AgentInputItem, string>> {
   const matches = new Map<AgentInputItem, string>();
-  const wanted = items.flatMap((item) => {
+  const wanted = evicted.flatMap((item) => {
     if ("transcriptMessageId" in item) return [];
     const text = transcriptText(item);
     return text ? [{ item, text }] : [];
@@ -78,7 +101,7 @@ export async function lookupLegacyTranscriptSources(
   const candidates = new Map(
     wanted.map(({ text }) => [text, null as string | null]),
   );
-  const ambiguous = new Set<string>();
+  const ambiguous = duplicateText(items, candidates);
   const lookup = {
     ...request,
     signal: fetchSignalWithTimeout(request.signal, LEGACY_LOOKUP_TIMEOUT_MS),

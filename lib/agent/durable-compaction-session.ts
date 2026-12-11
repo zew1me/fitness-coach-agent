@@ -79,6 +79,7 @@ type HistorySplit = NonNullable<ReturnType<typeof splitCompactionHistory>>;
 type CompactionTask = () => Promise<void>;
 type LegacySourceLookup = (
   items: AgentInputItem[],
+  evicted: AgentInputItem[],
 ) => Promise<Map<AgentInputItem, string>>;
 
 type CompactionSnapshot = { items: AgentInputItem[]; version: number };
@@ -332,7 +333,7 @@ export class DurableCompactionSession {
       logger = defaultLogger,
     } = this.options;
     signal?.throwIfAborted();
-    const sources = await lookupLegacySources?.([
+    const sources = await lookupLegacySources?.(items, [
       ...split.head,
       ...split.turnPrefix,
     ]);

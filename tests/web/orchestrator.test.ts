@@ -17,6 +17,7 @@ import {
   FINAL_RESPONSE_INSTRUCTION,
   ToolRoundBudget,
 } from "../../lib/agent/tool-round-budget";
+import type { ChatMessage } from "../../lib/types";
 
 import { athleteContextFixture, dataChangesFixture } from "./agent-fixtures";
 
@@ -1595,6 +1596,11 @@ describe("streamCoachTurn durable rollback, max turns and cold seeding", () => {
 
   it("bounds a partial cold seed to the compaction token threshold", async () => {
     const historyMessages = Array.from({ length: 60 }, (_, index) => ({
+      attachments: [],
+      created_at: "2026-12-11T12:00:00Z",
+      metadata: {},
+      thread_id: "thread-1",
+      user_id: "athlete-1",
       id: `history-${index}`,
       parts: [{ type: "text", text: "x".repeat(20_000) }],
       role: index % 2 === 0 ? "user" : "assistant",
@@ -1779,7 +1785,7 @@ describe("streamCoachTurn durable-session setup degradation", () => {
     acceptWrites?: boolean;
     transcriptStatus?: number;
     storedItems?: unknown[];
-    historyMessages?: UIMessage[];
+    historyMessages?: ChatMessage[];
     onModelStateRead?: () => void;
   };
 
@@ -2071,9 +2077,14 @@ describe("streamCoachTurn durable-session setup degradation", () => {
   // One older message so seeding actually writes (`addItems` → PUT model-state);
   // it must not be in the current turn or `initializeSessionFromTranscript`
   // filters it out and seeds nothing.
-  function priorHistoryMessages(): UIMessage[] {
+  function priorHistoryMessages(): ChatMessage[] {
     return [
       {
+        attachments: [],
+        created_at: "2026-12-11T12:00:00Z",
+        metadata: {},
+        thread_id: "thread-1",
+        user_id: "athlete-1",
         id: "0f1e2d3c-4b5a-4968-8776-655443332211",
         parts: [{ text: "Yesterday's ride felt easy.", type: "text" }],
         role: "user",

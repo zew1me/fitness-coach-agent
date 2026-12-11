@@ -1,13 +1,21 @@
 import type { AgentInputItem } from "@openai/agents";
-import type { UIMessage } from "ai";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { lookupLegacyTranscriptSources } from "../../lib/agent/transcript-provenance";
+import {
+  lookupLegacyTranscriptSources,
+  readTranscriptPage,
+} from "../../lib/agent/transcript-provenance";
+import type { ChatMessage } from "../../lib/types";
 
 const access = { accessToken: "athlete-token", baseUrl: "http://localhost" };
 const user = (content: string): AgentInputItem => ({ role: "user", content });
-const row = (id: string, text: string): UIMessage => ({
+const row = (id: string, text: string): ChatMessage => ({
   id,
+  attachments: [],
+  created_at: "2026-12-11T12:00:00Z",
+  metadata: {},
+  thread_id: "thread-1",
+  user_id: "athlete-1",
   role: "user",
   parts: [{ type: "text", text }],
 });
@@ -49,6 +57,35 @@ it("cites only exact, unique matches in the authenticated transcript", async () 
   expect(fetch.mock.calls[0]?.[1]).toMatchObject({
     headers: { Authorization: "Bearer athlete-token" },
   });
+});
+
+it("does not source an evicted duplicate when the matching occurrence is still in the tail", async () => {
+  const duplicate = user("Repeated note");
+  const tail = { ...user("Repeated note"), transcriptMessageId: "u1" };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(
+      Response.json({
+        messages: [row("u1", "Repeated note")],
+        next_cursor: null,
+      }),
+    ),
+  );
+  expect(
+    await lookupLegacyTranscriptSources(access, [duplicate, tail], [duplicate]),
+  ).toEqual(new Map());
+});
+
+it("rejects a malformed successful transcript response at the boundary", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValue(Response.json({ messages: null, next_cursor: null })),
+  );
+  await expect(readTranscriptPage(access, null)).rejects.toThrow(
+    "Invalid transcript response",
+  );
 });
 
 it("does not scan the transcript when the evicted sources are already known", async () => {

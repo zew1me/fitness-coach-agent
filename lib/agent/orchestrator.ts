@@ -355,9 +355,10 @@ async function buildDurableSession(
     ...(options.signal ? { signal: options.signal } : {}),
     lookupLegacySources: async (
       items,
+      evicted,
     ): Promise<Map<AgentInputItem, string>> => {
       try {
-        return await lookupLegacyTranscriptSources(options, items);
+        return await lookupLegacyTranscriptSources(options, items, evicted);
       } catch (error) {
         if (options.signal?.aborted) throw error;
         options.logger.warn(
