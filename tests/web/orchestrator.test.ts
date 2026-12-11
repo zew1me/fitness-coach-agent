@@ -1913,52 +1913,62 @@ describe("streamCoachTurn durable-session setup degradation", () => {
     expect(body).not.toContain("Coach is unavailable");
   });
 
-  it("finishes the reply before deferred compaction and releases the lease even if maintenance fails", async () => {
-    const fetchMock = degradingDurableFetch({
-      storedItems: needsCompaction.slice(1),
-      acceptWrites: true,
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-    orchestratorMocks.agentsRun.mockImplementationOnce(
-      async (...args: unknown[]) => {
-        const { session } = args[2] as { session: SupabaseAgentSession };
-        await session.addItems(needsCompaction);
-        return orchestratorMocks.makeRun();
-      },
-    );
-    let finish: (() => Promise<void>) | undefined;
-    const response = streamCoachTurn({
-      accessToken: "token-1",
-      baseUrl: "http://localhost",
-      context: athleteContextFixture,
-      messages: messages(),
-      useDurableSession: true,
-      deferTurnCompletion: (task) => {
-        finish = task;
-      },
-    });
-    const body = await response.text();
-    expect(body).toContain('"finishReason":"stop"');
-    expect(finish).toBeDefined();
-    expect(orchestratorMocks.compact).not.toHaveBeenCalled();
-    const leaseUrl = "http://localhost/api/chat/model-state/lease";
-    expect(fetchMock).not.toHaveBeenCalledWith(
-      leaseUrl,
-      expect.objectContaining({ method: "DELETE" }),
-    );
-    await finish?.();
-    expect(orchestratorMocks.compact).toHaveBeenCalledOnce();
-    expect(fetchMock).toHaveBeenCalledWith(
-      leaseUrl,
-      expect.objectContaining({ method: "DELETE" }),
-    );
-    expect(sentryMocks.captureException).toHaveBeenCalledWith(
-      expect.any(Error),
-      {
-        tags: { subsystem: "post-turn-compaction" },
-      },
-    );
-  });
+  it.each(["accepts", "rejects"])(
+    "finishes the reply and releases the lease when the deferred scheduler %s a task",
+    async (scheduling) => {
+      const fetchMock = degradingDurableFetch({
+        storedItems: needsCompaction.slice(1),
+        acceptWrites: true,
+      });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+      orchestratorMocks.agentsRun.mockImplementationOnce(
+        async (...args: unknown[]) => {
+          const { session } = args[2] as { session: SupabaseAgentSession };
+          await session.addItems(needsCompaction);
+          return orchestratorMocks.makeRun();
+        },
+      );
+      let finish: (() => Promise<void>) | undefined;
+      const response = streamCoachTurn({
+        accessToken: "token-1",
+        baseUrl: "http://localhost",
+        context: athleteContextFixture,
+        messages: messages(),
+        useDurableSession: true,
+        deferTurnCompletion: (task) => {
+          if (scheduling === "rejects")
+            throw new Error("Cleanup already started");
+          finish = task;
+        },
+      });
+      const body = await response.text();
+      expect(body).toContain('"finishReason":"stop"');
+      expect(body).not.toContain('"type":"error"');
+      expect(orchestratorMocks.compact).not.toHaveBeenCalled();
+      const leaseUrl = "http://localhost/api/chat/model-state/lease";
+      if (scheduling === "accepts") {
+        expect(finish).toBeDefined();
+        expect(fetchMock).not.toHaveBeenCalledWith(
+          leaseUrl,
+          expect.objectContaining({ method: "DELETE" }),
+        );
+        await finish?.();
+        expect(orchestratorMocks.compact).toHaveBeenCalledOnce();
+      } else {
+        expect(finish).toBeUndefined();
+      }
+      expect(fetchMock).toHaveBeenCalledWith(
+        leaseUrl,
+        expect.objectContaining({ method: "DELETE" }),
+      );
+      expect(sentryMocks.captureException).toHaveBeenCalledWith(
+        expect.any(Error),
+        {
+          tags: { subsystem: "post-turn-compaction" },
+        },
+      );
+    },
+  );
 
   it("skips pre-run compaction that cannot shrink an oversized window", async () => {
     // One large unfinished turn has no valid cut point.

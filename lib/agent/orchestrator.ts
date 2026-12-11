@@ -978,6 +978,31 @@ function reportMaintenanceFailure(
   );
 }
 
+async function finishTurnMaintenance(turn: CoachTurn): Promise<boolean> {
+  const { request, lifecycle } = turn;
+  const compact = await prepareTurnMaintenance(turn);
+  if (!compact || lifecycle.isTurnAborted()) return false;
+  if (!request.deferTurnCompletion) {
+    await compact();
+    return false;
+  }
+  try {
+    request.deferTurnCompletion(async () => {
+      try {
+        await compact();
+      } finally {
+        await cleanUpTurn(request, lifecycle);
+      }
+    });
+    return true;
+  } catch (error) {
+    // If scheduling was refused (for example, response cleanup started on a
+    // disconnect), the caller still owns cleanup and must not emit an error.
+    reportMaintenanceFailure(request, lifecycle, error);
+    return false;
+  }
+}
+
 // Lease, compaction, delegation, streaming, and cleanup form one turn
 // transaction; each step below owns one phase of it.
 async function executeCoachTurn(
@@ -993,19 +1018,7 @@ async function executeCoachTurn(
     const turn = { lifecycle, request, session, writer };
     await traceCoachTurn(turn, admitStartingTier(lifecycle));
     finishTurnStream(request, writer, lifecycle.textState);
-    const compact = await prepareTurnMaintenance(turn);
-    if (compact && request.deferTurnCompletion) {
-      request.deferTurnCompletion(async () => {
-        try {
-          await compact();
-        } finally {
-          await cleanUpTurn(request, lifecycle);
-        }
-      });
-      deferred = true;
-    } else {
-      await compact?.();
-    }
+    deferred = await finishTurnMaintenance(turn);
   } catch (error) {
     failTurnStream(request, writer, lifecycle, error);
   } finally {

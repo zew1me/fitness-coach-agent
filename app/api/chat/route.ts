@@ -252,7 +252,9 @@ function deferLeaseCleanup(
   lease: Parameters<typeof releaseChatTurnLease>[0],
 ): (finish: () => Promise<void>) => void {
   let finishAfterResponse: (() => Promise<void>) | undefined;
+  let cleanupStarted = false;
   after(async () => {
+    cleanupStarted = true;
     // The orchestrator hands off renewal and release with deferred compaction;
     // the fallback release must never race that write.
     if (finishAfterResponse) {
@@ -270,6 +272,8 @@ function deferLeaseCleanup(
     }
   });
   return (finish) => {
+    if (cleanupStarted)
+      throw new Error("Chat response cleanup already started");
     finishAfterResponse = finish;
   };
 }

@@ -1637,6 +1637,9 @@ describe("app/api/chat route deferred cleanup", () => {
       const cleanup = vi.mocked(after).mock.calls[1]?.[0];
       expect(typeof cleanup).toBe("function");
       await (cleanup as () => Promise<void>)();
+      expect(() => options?.deferTurnCompletion?.(finish)).toThrow(
+        "cleanup already started",
+      );
 
       expect(options?.leaseId).toEqual(expect.any(String));
       const calls = fetchMock.mock.calls as unknown as Array<
