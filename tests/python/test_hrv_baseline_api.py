@@ -57,14 +57,27 @@ class _FakeRecoveryRepo:
         *,
         since: date | None = None,
         through: date | None = None,
+        hrv_ms_range: tuple[float, float] | None = None,
         limit: int = 14,
     ) -> list[RecoveryLog]:
-        self.calls.append({"user_id": user_id, "since": since, "through": through, "limit": limit})
+        self.calls.append(
+            {
+                "user_id": user_id,
+                "since": since,
+                "through": through,
+                "hrv_ms_range": hrv_ms_range,
+                "limit": limit,
+            }
+        )
         filtered = [
             log
             for log in self._logs
             if (since is None or log.log_date >= since)
             and (through is None or log.log_date <= through)
+            and (
+                hrv_ms_range is None
+                or (log.hrv_ms is not None and hrv_ms_range[0] <= log.hrv_ms <= hrv_ms_range[1])
+            )
         ]
         filtered.sort(key=lambda log: log.log_date, reverse=True)
         return filtered[:limit]
@@ -151,6 +164,7 @@ async def test_analyze_hrv_baseline_falls_back_to_stored_recovery_logs(
             "user_id": "athlete-1",
             "since": AS_OF - timedelta(days=28 + 7 + 7),
             "through": AS_OF,
+            "hrv_ms_range": (1.0, 500.0),
             "limit": 28 + 7 + 14,
         }
     ]
@@ -214,6 +228,11 @@ async def test_analyze_hrv_baseline_all_nulls_uses_stored_logs_even_after_long_g
         )
         for item in _reading_dicts(acute_ms=60.0)
     ]
+    # More non-HRV rows than the query limit must not crowd out the valid window.
+    logs.extend(
+        RecoveryLog(user_id="athlete-1", log_date=AS_OF + timedelta(days=offset), hrv_ms=hrv)
+        for offset, hrv in enumerate([None, 0.5, 501.0] * 51, start=1)
+    )
     fake_repo = _FakeRecoveryRepo(logs)
     monkeypatch.setattr(api_index, "repo", fake_repo)
 
@@ -237,6 +256,7 @@ async def test_analyze_hrv_baseline_all_nulls_uses_stored_logs_even_after_long_g
             "user_id": "athlete-1",
             "since": None,
             "through": None,
+            "hrv_ms_range": (1.0, 500.0),
             "limit": 28 + 7 + 14,
         }
     ]
@@ -328,22 +348,30 @@ class _RecordingClient:
 
 
 @pytest.mark.asyncio
-async def test_supabase_repo_list_recovery_logs_applies_through_bound() -> None:
+async def test_supabase_repo_list_recovery_logs_filters_hrv_and_dates_before_limit() -> None:
     calls: list[tuple[str, object]] = []
     repo = SupabaseRepository(client=_RecordingClient(calls))
     rows = await repo.list_recovery_logs(
         "athlete-1",
         since=date(2026, 2, 17),
         through=AS_OF,
+        hrv_ms_range=(1.0, 500.0),
         limit=49,
     )
 
     assert len(rows) == 1
     assert rows[0].log_date == AS_OF
-    assert ("gte", ("log_date", "2026-02-17")) in calls
-    assert ("lte", ("log_date", "2026-03-31")) in calls
-    assert ("order", ("log_date", True)) in calls
-    assert ("limit", 49) in calls
+    assert calls == [
+        ("table", "recovery_logs"),
+        ("select", "*"),
+        ("eq", ("user_id", "athlete-1")),
+        ("gte", ("log_date", "2026-02-17")),
+        ("lte", ("log_date", "2026-03-31")),
+        ("gte", ("hrv_ms", 1.0)),
+        ("lte", ("hrv_ms", 500.0)),
+        ("order", ("log_date", True)),
+        ("limit", 49),
+    ]
 
 
 @pytest.mark.asyncio

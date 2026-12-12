@@ -53,6 +53,7 @@ from backend.engine.hrv_baseline import (
     MAX_RMSSD_MS,
     MAX_ROLLING_WINDOW_DAYS,
     MIN_BASELINE_WINDOW_DAYS,
+    MIN_RMSSD_MS,
     MIN_ROLLING_WINDOW_DAYS,
     HrvBaselineConfig,
     HrvReading,
@@ -1472,7 +1473,7 @@ async def analyze_hrv_baseline_endpoint(
     else:
         limit = baseline_days + rolling_days + _HRV_LIMIT_BUFFER_DAYS
         # Bound both ends only when the caller targets an explicit historical as_of_date;
-        # when omitted, newest-first limit without a today-based floor preserves the full
+        # when omitted, limiting valid HRV rows without a today-based floor preserves the full
         # baseline window even after a multi-week logging gap or for UTC+ local dates.
         since = (
             payload.as_of_date
@@ -1484,6 +1485,7 @@ async def analyze_hrv_baseline_endpoint(
             user_context.user_id,
             since=since,
             through=payload.as_of_date,
+            hrv_ms_range=(MIN_RMSSD_MS, MAX_RMSSD_MS),
             limit=limit,
         )
         readings = [HrvReading(log.log_date, log.hrv_ms) for log in logs if log.hrv_ms is not None]
