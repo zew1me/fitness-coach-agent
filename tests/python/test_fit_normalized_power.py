@@ -40,6 +40,18 @@ def test_normalized_power_requires_ninety_percent_coverage(
     )
 
 
+def test_normalized_power_allows_both_endpoint_samples_of_each_active_run() -> None:
+    # Two 30-second timer intervals with samples at both the start and stop of each.
+    records = [*_records(0, [200] * 31), *_records(90, [200] * 31)]
+    assert normalized_power_from_records(records, moving_seconds=60) == 200
+
+
+def test_normalized_power_rejects_excess_recorded_time_even_in_short_runs() -> None:
+    # The second run cannot contribute a window but still records extra time.
+    records = [*_records(0, [200] * 60), *_records(90, [300] * 15)]
+    assert normalized_power_from_records(records, moving_seconds=60) is None
+
+
 def test_normalized_power_rejects_sparse_samples_even_at_full_sample_count() -> None:
     records = [(_START + timedelta(seconds=2 * i), 200) for i in range(60)]
     assert normalized_power_from_records(records, moving_seconds=60) is None
