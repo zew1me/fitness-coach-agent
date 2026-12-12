@@ -31,6 +31,11 @@ class LoadRepository(EngineRepository):
     async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
         return [(60.0, 3600)] * 3
 
+    async def get_latest_load(self, user_id: str, sport: str | None = None):
+        load = await super().get_latest_load(user_id, sport)
+        assert load is not None
+        return load.model_copy(update={"snapshot_date": TODAY - timedelta(days=1)})
+
     async def get_active_plan(self, user_id: str):
         return self.active_plan
 
@@ -210,6 +215,34 @@ async def test_summary_checks_an_exact_active_plan_without_phases(monkeypatch) -
     assert check["target_ctl"] is None  # The exact plan is not linked to that goal.
     assert [week["planned_tss"] for week in check["weeks"]] == [420]
     assert check["unscored_sessions"] == 1
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_summary_does_not_grade_an_active_plan_from_stale_ctl(monkeypatch) -> None:
+    class StaleSnapshot(LoadRepository):
+        async def get_latest_load(self, user_id: str, sport: str | None = None):
+            load = await super().get_latest_load(user_id, sport)
+            return load.model_copy(update={"snapshot_date": TODAY - timedelta(days=3)})
+
+        async def list_plan_workouts(self, plan_id: str, *, since: date | None = None):
+            raise AssertionError("No active plan check should use a stale CTL baseline")
+
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Active plan",
+        plan_type="weekly",
+        start_date=TODAY,
+        end_date=TODAY + timedelta(days=6),
+    )
+    monkeypatch.setattr(api_index, "repo", StaleSnapshot(plan))
+
+    response = await _post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    progression = response.json()["load_progression"]
+    assert progression["current_ctl"] == 42
+    assert "active_plan_load_check" not in progression
 
 
 @pytest.mark.usefixtures("as_athlete")
