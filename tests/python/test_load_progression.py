@@ -222,6 +222,25 @@ def test_assessment_uses_the_band_at_the_start_of_each_build_week() -> None:
     assert check["assessment"] == "building_in_band"
 
 
+def test_partial_trailing_day_does_not_turn_a_losing_week_into_goal_progress() -> None:
+    check = assess_planned_weeks(
+        [200, 300], current_ctl=42, target_ctl=45, available_hours=20, week_days=[7, 1]
+    )
+    assert check["projected_end_ctl"] >= 45  # The extra day is still projected.
+    assert check["assessment"] == "below_maintenance"
+
+
+def test_full_week_reaching_the_goal_keeps_the_goal_exception_with_a_partial_day() -> None:
+    check = assess_planned_weeks(
+        [weekly_tss_for_ramp(44, 1), 0],
+        current_ctl=44,
+        target_ctl=45,
+        available_hours=20,
+        week_days=[7, 1],
+    )
+    assert check["assessment"] == "building_in_band"
+
+
 def test_ramp_just_above_the_band_top_is_above_band() -> None:
     # +5.8 CTL in one week from CTL 42 exceeds the +5 top of the low band.
     check = assess_planned_weeks(

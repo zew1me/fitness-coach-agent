@@ -413,8 +413,15 @@ def assess_planned_weeks(  # noqa: PLR0913
     ctl = checks[-1].start_ctl + checks[-1].ctl_change if checks else start_ctl
     full_weeks = [check for check in checks if check.days == DAYS_PER_WEEK]
     build_weeks = [check for check in full_weeks if not check.reduced]
-    goal_reached = target_ctl is not None and ctl >= target_ctl - 0.5
-    built_to_goal = goal_reached and target_ctl is not None and start_ctl < min(target_ctl, ctl)
+    # The goal exception grades the same full weeks as the ramp. Partial days stay in
+    # projected_end_ctl but must not flip a full week's grade either way.
+    graded_end_ctl = (
+        full_weeks[-1].start_ctl + full_weeks[-1].ctl_change if full_weeks else start_ctl
+    )
+    goal_reached = target_ctl is not None and graded_end_ctl >= target_ctl - 0.5
+    built_to_goal = (
+        goal_reached and target_ctl is not None and start_ctl < min(target_ctl, graded_end_ctl)
+    )
     at_cap = all(cap * 0.95 <= check.planned_tss <= cap for check in build_weeks)
     availability_capped = at_cap and any(
         cap < weekly_tss_for_ramp(check.start_ctl, ctl_ramp_band(check.start_ctl).low)
