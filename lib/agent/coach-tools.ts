@@ -334,6 +334,7 @@ function executeDeterministicEngineTool(
 ): unknown {
   const paths: Record<string, string> = {
     adjust_plan: "/api/engine/adjust-plan",
+    analyze_aerobic_decoupling: "/api/engine/analyze-aerobic-decoupling",
     analyze_hrv_baseline: "/api/engine/analyze-hrv-baseline",
     calculate_zones: "/api/engine/calculate-zones",
     estimate_thresholds: "/api/engine/estimate-thresholds",

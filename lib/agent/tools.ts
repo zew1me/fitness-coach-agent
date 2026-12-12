@@ -123,6 +123,31 @@ const hrvBaselineInputSchema = z.object({
   rolling_window_days: z.number().int().min(3).max(14).nullable(),
 });
 
+const halfSummarySchema = z.object({
+  avg_hr_bpm: z.number().min(30).max(240),
+  avg_power_watts: z.number().positive().max(2000),
+});
+
+const powerHrSegmentSchema = z.object({
+  avg_hr_bpm: z.number().min(30).max(240),
+  avg_power_watts: z.number().positive().max(2000),
+  duration_seconds: z.number().positive().max(86400),
+});
+
+const decouplingSessionSchema = z.object({
+  avg_power_watts: z.number().positive().max(2000),
+  decoupling_pct: z.number().gt(-100).max(500),
+  duration_seconds: z.number().positive().max(86400),
+});
+
+const aerobicDecouplingInputSchema = z.object({
+  first_half: halfSummarySchema.nullable(),
+  second_half: halfSummarySchema.nullable(),
+  segments: z.array(powerHrSegmentSchema).nullable(),
+  sessions: z.array(decouplingSessionSchema).nullable(),
+  total_duration_seconds: z.number().positive().max(86400).nullable(),
+});
+
 const zonesInputSchema = z.object({
   ftp_watts: z.number().int().positive().nullable(),
   lt1_hr: z.number().int().positive().nullable(),
@@ -423,6 +448,10 @@ export const coachToolDefinitions = {
   recalibrate_thresholds: defineTool(
     "Re-estimate thresholds from recent activities, non-overwriting.",
     userInputSchema,
+  ),
+  analyze_aerobic_decoupling: defineTool(
+    "Compute aerobic decoupling (Pa:HR), HR-to-power slope, and an LT1 power estimate from steady aerobic sessions. Pass either first_half and second_half (with optional total_duration_seconds) or time-ordered segments (>=2) for one session, and/or sessions (>=2 steady sessions of >=30 min) to bracket LT1 at the 5% drift threshold. Pass null for unused fields.",
+    aerobicDecouplingInputSchema,
   ),
   analyze_hrv_baseline: defineTool(
     "Analyze personal HRV baseline z-scores, smallest worthwhile change (SWC) bounds, and time-aware EWMAs from daily RMSSD readings. Pass readings: null to load the athlete's stored recovery logs, and null for window fields to use the 28-day baseline and 7-day rolling defaults. Interpret HRV alongside sleep, resting HR, soreness, and mood rather than cutting load on HRV alone.",

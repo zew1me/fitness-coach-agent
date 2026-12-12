@@ -93,8 +93,66 @@ describe("coachToolDefinitions", () => {
       "generate_training_plan",
       "adjust_plan",
       "recalibrate_thresholds",
+      "analyze_aerobic_decoupling",
       "analyze_hrv_baseline",
     ]);
+  });
+
+  it("validates halves, segments, and sessions for analyze_aerobic_decoupling", () => {
+    const schema = coachToolDefinitions.analyze_aerobic_decoupling.inputSchema;
+    const base = {
+      first_half: null,
+      second_half: null,
+      segments: null,
+      sessions: null,
+      total_duration_seconds: null,
+    };
+
+    expect(
+      schema.parse({
+        ...base,
+        first_half: { avg_hr_bpm: 140, avg_power_watts: 200 },
+        second_half: { avg_hr_bpm: 147, avg_power_watts: 200 },
+        total_duration_seconds: 3600,
+      }).total_duration_seconds,
+    ).toBe(3600);
+    expect(
+      schema.parse({
+        ...base,
+        segments: [
+          { avg_hr_bpm: 132, avg_power_watts: 180, duration_seconds: 1200 },
+          { avg_hr_bpm: 140, avg_power_watts: 200, duration_seconds: 1200 },
+        ],
+      }).segments,
+    ).toHaveLength(2);
+    expect(
+      schema.parse({
+        ...base,
+        sessions: [
+          { avg_power_watts: 190, decoupling_pct: 3.1, duration_seconds: 3600 },
+          { avg_power_watts: 220, decoupling_pct: 6.4, duration_seconds: 3600 },
+        ],
+      }).sessions,
+    ).toHaveLength(2);
+    // Nullable, not optional: OpenAI strict schemas require every key.
+    expect(
+      schema.safeParse({
+        first_half: { avg_hr_bpm: 140, avg_power_watts: 200 },
+        second_half: { avg_hr_bpm: 147, avg_power_watts: 200 },
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...base,
+        first_half: { avg_hr_bpm: 20, avg_power_watts: 200 },
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...base,
+        first_half: { avg_hr_bpm: 140, avg_power_watts: 2001 },
+      }).success,
+    ).toBe(false);
   });
 
   it("validates analyze_hrv_baseline inputs with required nullable fields", () => {
@@ -740,6 +798,44 @@ describe("coachToolDefinitions engine routing", () => {
       {
         body: { text: stub },
         url: "https://coach.test/api/engine/save-activity-from-text",
+      },
+    ]);
+  });
+
+  it("routes analyze_aerobic_decoupling to the engine endpoint and strips client user_id", async () => {
+    const responseBody = {
+      hr_power_regression: null,
+      lt1_estimate: null,
+      session_decoupling: {
+        classification: "moderate_drift",
+        decoupling_pct: 5,
+      },
+    };
+    const { fetchImpl, requests } = createRecordingFetch(responseBody);
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const payload = {
+      first_half: { avg_hr_bpm: 140, avg_power_watts: 200 },
+      second_half: { avg_hr_bpm: 147, avg_power_watts: 200 },
+      segments: null,
+      sessions: null,
+      total_duration_seconds: 3600,
+    };
+
+    const result = await (
+      tools["analyze_aerobic_decoupling"] as {
+        execute: (input: unknown) => Promise<unknown>;
+      }
+    ).execute({ ...payload, user_id: "ignored-client-user" });
+
+    expect(result).toEqual(responseBody);
+    expect(requests).toEqual([
+      {
+        body: payload,
+        url: "https://coach.test/api/engine/analyze-aerobic-decoupling",
       },
     ]);
   });
