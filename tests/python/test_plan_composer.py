@@ -58,6 +58,19 @@ def test_week_contains_rest_long_and_quality_days() -> None:
     assert abs(weekly_tss - target) / target < 0.15
 
 
+def test_zero_tss_week_composes_rest_days_not_minimum_length_sessions() -> None:
+    skeleton = _skeleton()
+    skeleton.phases[0].target_weekly_tss = 0
+
+    workouts = compose_plan_workouts(
+        skeleton, user_id="athlete-1", plan_id="plan-1", sport="cycling"
+    )
+
+    week_one = [w for w in workouts if w.week_number == 1]
+    assert len(week_one) == 7
+    assert all(w.workout_type == "rest" and w.target_duration_minutes is None for w in week_one)
+
+
 def test_running_gets_long_run() -> None:
     workouts = compose_plan_workouts(
         _skeleton(), user_id="athlete-1", plan_id="plan-1", sport="running"

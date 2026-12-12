@@ -226,6 +226,9 @@ def _plan_week(
 ) -> dict[int, dict]:
     """Assign a session template to each weekday index of one week."""
     weekly_tss = phase.target_weekly_tss
+    if weekly_tss <= 0:
+        # A zero-hour availability cap must not produce minimum-duration sessions.
+        return {day: _rest_session() for day in range(_DAYS_PER_WEEK)}
     sessions: dict[int, dict] = {}
     open_days = set(available)
 
@@ -261,15 +264,9 @@ def _plan_week(
             # Recompute from load; multiplying an already floored duration inflates it.
             session["target_duration_minutes"] = _duration_minutes(tss, session["tss_per_hour"])
 
-    for day in range(_DAYS_PER_WEEK):
-        if day not in sessions:
-            sessions[day] = {
-                "workout_type": "rest",
-                "title": "Rest day",
-                "target_tss": None,
-                "target_duration_minutes": None,
-            }
-    return sessions
+    return {
+        day: sessions[day] if day in sessions else _rest_session() for day in range(_DAYS_PER_WEEK)
+    }
 
 
 # Keyword-only composition inputs (identity, schedule, policy, start date) that
