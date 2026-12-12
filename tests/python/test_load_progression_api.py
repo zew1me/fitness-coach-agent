@@ -349,6 +349,37 @@ def _exact_ride(day: date, tss: float) -> dict[str, Any]:
 
 
 @pytest.mark.usefixtures("as_athlete")
+@pytest.mark.parametrize(("snapshot_offset", "start_offset"), [(-3, 0), (-1, 7), (0, 0)])
+async def test_exact_plan_saves_without_grade_for_nonadjacent_snapshot(
+    monkeypatch, snapshot_offset: int, start_offset: int
+) -> None:
+    class NonadjacentSnapshot(LoadRepository):
+        saved: list[PlanWorkout]
+
+        async def get_latest_load(self, user_id: str, sport: str | None = None):
+            load = await super().get_latest_load(user_id, sport)
+            return load.model_copy(
+                update={"snapshot_date": TODAY + timedelta(days=snapshot_offset)}
+            )
+
+        async def create_plan_workouts(self, workouts: list[PlanWorkout]) -> list[PlanWorkout]:
+            self.saved = await super().create_plan_workouts(workouts)
+            return self.saved
+
+    repo = NonadjacentSnapshot()
+    monkeypatch.setattr(api_index, "repo", repo)
+    start = TODAY + timedelta(days=start_offset)
+
+    response = await _post(
+        "/api/engine/generate-plan-structure", {"workouts": [_exact_ride(start, 100)]}
+    )
+
+    assert response.status_code == 200, response.text
+    assert "load_check" not in response.json()
+    assert [(workout.workout_date, workout.target_tss) for workout in repo.saved] == [(start, 100)]
+
+
+@pytest.mark.usefixtures("as_athlete")
 async def test_exact_plan_grade_uses_the_final_week_actual_days(monkeypatch) -> None:
     monkeypatch.setattr(api_index, "repo", LoadRepository())
 
@@ -382,7 +413,7 @@ async def test_exact_plan_grade_uses_the_final_week_actual_days(monkeypatch) -> 
 @pytest.mark.usefixtures("as_athlete")
 async def test_explicit_plan_response_grades_weekly_load(monkeypatch) -> None:
     monkeypatch.setattr(api_index, "repo", LoadRepository())
-    start = TODAY + timedelta(days=1)
+    start = TODAY
     workouts = [
         {
             "description": None,

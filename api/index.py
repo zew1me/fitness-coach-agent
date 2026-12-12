@@ -3649,7 +3649,14 @@ async def generate_plan_structure(  # noqa: C901
     )
 
     explicit_entries = payload.workouts
-    grade_explicit = explicit_entries is not None and latest_load is not None
+    # An exact plan starts at its earliest workout. Only grade from the preceding
+    # day's CTL: earlier snapshots leave unknown load, and later ones overlap the plan.
+    grade_explicit = (
+        explicit_entries is not None
+        and latest_load is not None
+        and min(entry.workout_date for entry in explicit_entries) - latest_load.snapshot_date
+        == timedelta(days=1)
+    )
     schedule: ScheduleAvailability | None = None
     if explicit_entries is None:
         schedule = await _load_plan_schedule(user_id)
