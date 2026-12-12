@@ -810,6 +810,10 @@ describe("load progression guidance (#631)", () => {
     expect(prompt).toContain(
       "Zero progression in a build block with no stated reason is wrong",
     );
+    // A goal-capped week is a valid engine limit, not an unexplained shortfall.
+    expect(prompt).toContain(
+      "reaching the goal CTL (weeks the engine marks target_reached",
+    );
     expect(prompt).toContain(
       "Never go more than 4 weeks without a reduced week",
     );
