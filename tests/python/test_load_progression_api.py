@@ -451,6 +451,28 @@ async def test_active_plan_grade_is_bounded_to_the_load_check_horizon(monkeypatc
 
 
 @pytest.mark.usefixtures("as_athlete")
+async def test_completed_work_beyond_the_horizon_does_not_suppress_the_check(monkeypatch):
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Long build",
+        plan_type="full_cycle",
+        start_date=TODAY,
+        end_date=TODAY + timedelta(weeks=60),
+    )
+    workouts = [_prescription(TODAY + timedelta(weeks=week), 300) for week in range(60)] + [
+        _prescription(TODAY + timedelta(weeks=60), 300, status="completed")
+    ]
+    monkeypatch.setattr(api_index, "repo", LoadRepository(plan, workouts))
+
+    response = await _post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    weeks = response.json()["load_progression"]["active_plan_load_check"]["weeks"]
+    assert len(weeks) == api_index._LOAD_CHECK_MAX_WEEKS
+
+
+@pytest.mark.usefixtures("as_athlete")
 async def test_exact_plan_grade_uses_the_final_week_actual_days(monkeypatch) -> None:
     monkeypatch.setattr(api_index, "repo", LoadRepository())
 
