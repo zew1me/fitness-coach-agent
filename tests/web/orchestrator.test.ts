@@ -19,7 +19,11 @@ import {
 } from "../../lib/agent/tool-round-budget";
 import type { ChatMessage } from "../../lib/types";
 
-import { athleteContextFixture, dataChangesFixture } from "./agent-fixtures";
+import {
+  athleteContextFixture,
+  dataChangesFixture,
+  memoryRecord,
+} from "./agent-fixtures";
 
 type AgentEvent = {
   data?: Record<string, unknown>;
@@ -1005,24 +1009,59 @@ describe("streamCoachTurn model ladder and rate limits", () => {
 
   it.each([
     {
-      toolName: "update_athlete_profile",
+      scenario: "profile update",
+      tool: "update_athlete_profile",
       output: { updated: true },
-      acknowledgement: "Thanks, I'll keep track of that information.",
+      outputCallId: "call-1",
+      expected: "Thanks, I'll keep track of that information.",
     },
     {
-      toolName: "analyze_aerobic_decoupling",
+      scenario: "failed W' balance call",
+      tool: "analyze_w_prime_balance",
+      output:
+        "An error occurred while running the tool. Please try again. Error: critical power is out of range",
+      outputCallId: "call-1",
+      expected: "I couldn't finish the reply to your W' balance request.",
+    },
+    {
+      scenario: "successful Banister call",
+      tool: "model_banister_performance",
+      output: { history_days: 30 },
+      outputCallId: "call-1",
+      expected: "I modeled your fitness, fatigue, and taper trajectory",
+    },
+    {
+      scenario: "failed Banister call",
+      tool: "model_banister_performance",
+      output: "An error occurred while running the tool. Please try again.",
+      outputCallId: "call-1",
+      expected: "I couldn't confirm a fitness, fatigue, and taper projection.",
+    },
+    {
+      scenario: "result from an earlier Banister call",
+      tool: "model_banister_performance",
+      output: { history_days: 30 },
+      outputCallId: "earlier-call",
+      expected: "I couldn't confirm a fitness, fatigue, and taper projection.",
+    },
+    {
+      scenario: "failed aerobic decoupling call",
+      tool: "analyze_aerobic_decoupling",
       output:
         "Request failed (422): Segment analysis needs at least two segments.",
-      acknowledgement: "I couldn't provide an aerobic decoupling summary.",
+      outputCallId: "call-1",
+      expected: "I couldn't provide an aerobic decoupling summary.",
     },
     {
-      toolName: "analyze_aerobic_decoupling",
+      scenario: "pending aerobic decoupling call",
+      tool: "analyze_aerobic_decoupling",
       output: undefined,
-      acknowledgement: "I couldn't provide an aerobic decoupling summary.",
+      outputCallId: "call-1",
+      expected: "I couldn't provide an aerobic decoupling summary.",
     },
   ])(
-    "acknowledges $toolName after a wrapped 429 (tool output: $output)",
-    async ({ toolName, output, acknowledgement }) => {
+    "acknowledges a $scenario after a wrapped post-tool 429",
+    async ({ tool, output, outputCallId, expected }) => {
       orchestratorMocks.agentsRun.mockResolvedValueOnce({
         completed: Promise.resolve(),
         finalOutput: null,
@@ -1030,18 +1069,22 @@ describe("streamCoachTurn model ladder and rate limits", () => {
         state: { usage: undefined },
         async *[Symbol.asyncIterator]() {
           await Promise.resolve();
-          yield {
-            type: "run_item_stream_event",
-            name: "tool_called",
-            item: {
-              rawItem: {
-                type: "function_call",
-                callId: "call-1",
-                name: toolName,
-                arguments: "{}",
+          const callIds =
+            outputCallId === "call-1" ? ["call-1"] : [outputCallId, "call-1"];
+          for (const callId of callIds) {
+            yield {
+              type: "run_item_stream_event",
+              name: "tool_called",
+              item: {
+                rawItem: {
+                  type: "function_call",
+                  callId,
+                  name: tool,
+                  arguments: "{}",
+                },
               },
-            },
-          };
+            };
+          }
           if (output !== undefined) {
             yield {
               type: "run_item_stream_event",
@@ -1049,8 +1092,8 @@ describe("streamCoachTurn model ladder and rate limits", () => {
               item: {
                 rawItem: {
                   type: "function_call_result",
-                  callId: "call-1",
-                  name: toolName,
+                  callId: outputCallId,
+                  name: tool,
                 },
                 output,
               },
@@ -1068,8 +1111,12 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       });
       const text = await response.text();
 
-      expect(text).toContain(acknowledgement);
-      expect(text).not.toContain("I've analyzed the aerobic decoupling data");
+      expect(text).toContain(expected);
+      if (tool === "analyze_aerobic_decoupling") {
+        expect(text).not.toContain("I've analyzed the aerobic decoupling data");
+      } else if (expected.startsWith("I couldn't")) {
+        expect(text).not.toContain("I modeled your fitness");
+      }
       expect(text).toContain("Please try again in about 2 minutes.");
       expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(1);
       expect(sentryMocks.captureException).not.toHaveBeenCalled();
@@ -2543,5 +2590,69 @@ describe("streamCoachTurn aborts during delegation and specialists", () => {
     expect(serialized).not.toContain(
       "http://127.0.0.1:9000/users/u1/chart.png",
     );
+  });
+
+  it("hands durable coaching memory to the lead prompt and flags expired records for the planner", async () => {
+    const identity = memoryRecord({
+      id: "identity",
+      statement: "Athlete's name is Maya and her pronouns are she/her.",
+    });
+    const trip = memoryRecord({
+      id: "trip",
+      category: "constraint",
+      effectiveUntil: "2000-01-01",
+    });
+    const state = {
+      thread_id: "thread-1",
+      version: 1,
+      items: [] as unknown[],
+      coaching_memory: [identity, trip],
+      compaction_metadata: {},
+    };
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "http://localhost/api/chat/model-state/lease") {
+        return Promise.resolve(
+          new Response(init?.method === "POST" ? JSON.stringify(state) : "{}", {
+            status: 200,
+          }),
+        );
+      }
+      if (url === "http://localhost/api/chat/model-state") {
+        return Promise.resolve(
+          new Response(JSON.stringify(state), { status: 200 }),
+        );
+      }
+      if (url === "http://localhost/api/chat/messages?limit=100") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ messages: [], next_cursor: null }), {
+            status: 200,
+          }),
+        );
+      }
+      if (url === "http://localhost/api/chat/messages") {
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch to ${url}`));
+    }) as unknown as typeof fetch;
+
+    const response = streamCoachTurn({
+      accessToken: "token-1",
+      acquiredLease: { thread_id: "thread-1" },
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      leaseId: "lease-1",
+      messages: messages(),
+      useDurableSession: true,
+    });
+    await response.text();
+
+    expect(vi.mocked(buildLeadCoachPrompt).mock.calls[0]?.[2]).toEqual([
+      identity,
+      trip,
+    ]);
+    expect(
+      vi.mocked(planSpecialistDelegation).mock.calls[0]?.[0].coachingMemory,
+    ).toEqual([identity, { ...trip, expired: true }]);
   });
 });

@@ -90,12 +90,68 @@ describe("coachToolDefinitions", () => {
       "update_athlete_profile",
       "calculate_zones",
       "estimate_thresholds",
+      "analyze_w_prime_balance",
+      "model_banister_performance",
       "generate_training_plan",
       "adjust_plan",
       "recalibrate_thresholds",
       "analyze_aerobic_decoupling",
       "analyze_hrv_baseline",
     ]);
+  });
+
+  it("validates analyze_w_prime_balance segment payloads", () => {
+    const schema = coachToolDefinitions.analyze_w_prime_balance.inputSchema;
+    const validPayload = {
+      cp_watts: 250,
+      segments: [
+        { duration_seconds: 120, label: "interval-1", power_watts: 350 },
+        { duration_seconds: 300, label: null, power_watts: 0 },
+      ],
+      w_prime_joules: 20_000,
+    };
+
+    expect(schema.parse(validPayload)).toEqual(validPayload);
+    // Nullable, not optional: OpenAI rejects nested objects with incomplete `required`.
+    expect(
+      schema.safeParse({
+        ...validPayload,
+        segments: [{ duration_seconds: 120, power_watts: 350 }],
+      }).success,
+    ).toBe(false);
+    expect(schema.safeParse({ ...validPayload, segments: [] }).success).toBe(
+      false,
+    );
+    expect(
+      schema.safeParse({
+        ...validPayload,
+        segments: [{ duration_seconds: 120, label: null, power_watts: 3000 }],
+      }).success,
+    ).toBe(true);
+    expect(
+      schema.safeParse({
+        ...validPayload,
+        segments: [{ duration_seconds: 120, label: null, power_watts: 3001 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...validPayload,
+        segments: [{ duration_seconds: 120, label: null, power_watts: -1 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...validPayload,
+        segments: [{ duration_seconds: 0, label: null, power_watts: 300 }],
+      }).success,
+    ).toBe(false);
+    expect(schema.safeParse({ ...validPayload, cp_watts: 0 }).success).toBe(
+      false,
+    );
+    expect(
+      schema.safeParse({ ...validPayload, w_prime_joules: 200_001 }).success,
+    ).toBe(false);
   });
 
   it("validates halves, segments, and sessions for analyze_aerobic_decoupling", () => {
@@ -210,6 +266,57 @@ describe("coachToolDefinitions", () => {
     ).toBe(false);
     expect(
       schema.safeParse({ ...allNulls, rolling_window_days: 15 }).success,
+    ).toBe(false);
+  });
+
+  it("validates model_banister_performance inputs as required-but-nullable", () => {
+    const schema = coachToolDefinitions.model_banister_performance.inputSchema;
+    const allNulls = {
+      as_of_date: null,
+      baseline_performance: null,
+      daily_loads: null,
+      k_fatigue: null,
+      k_fitness: null,
+      planned_loads: null,
+      projection_days: null,
+      sport: null,
+      tau_fatigue_days: null,
+      tau_fitness_days: null,
+    };
+
+    expect(schema.parse(allNulls)).toEqual(allNulls);
+    expect(
+      schema.parse({
+        ...allNulls,
+        as_of_date: "2026-06-15",
+        daily_loads: [{ load_date: "2026-06-15", tss: 85 }],
+        planned_loads: [{ load_date: "2026-06-17", tss: 40 }],
+        projection_days: 14,
+        sport: "cycling",
+        tau_fatigue_days: 15,
+        tau_fitness_days: 45,
+      }).projection_days,
+    ).toBe(14);
+
+    // Nullable, not optional: OpenAI strict tool schemas require every field key.
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(
+      schema.safeParse({
+        ...allNulls,
+        daily_loads: [{ load_date: "2026-06-15", tss: 2001 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...allNulls,
+        projection_days: 43,
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...allNulls,
+        as_of_date: "not-a-date",
+      }).success,
     ).toBe(false);
   });
 
@@ -802,6 +909,48 @@ describe("coachToolDefinitions engine routing", () => {
     ]);
   });
 
+  it("routes analyze_w_prime_balance to the engine endpoint and strips client user_id", async () => {
+    const engineResponse = {
+      cp_watts: 250,
+      segments: [],
+      summary: { exhausted: false, feasible: true, min_w_prime_joules: 8000 },
+      w_prime_joules: 20_000,
+    };
+    const { fetchImpl, requests } = createRecordingFetch(engineResponse);
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const segments = [
+      { duration_seconds: 120, label: "hard", power_watts: 350 },
+      { duration_seconds: 300, label: null, power_watts: 100 },
+    ];
+
+    const result = await (
+      tools["analyze_w_prime_balance"] as {
+        execute: (input: unknown) => Promise<unknown>;
+      }
+    ).execute({
+      cp_watts: 250,
+      segments,
+      user_id: "ignored-client-user",
+      w_prime_joules: 20_000,
+    });
+
+    expect(result).toEqual(engineResponse);
+    expect(requests).toEqual([
+      {
+        body: {
+          cp_watts: 250,
+          segments,
+          w_prime_joules: 20_000,
+        },
+        url: "https://coach.test/api/engine/analyze-w-prime-balance",
+      },
+    ]);
+  });
+
   it("routes analyze_aerobic_decoupling to the engine endpoint and strips client user_id", async () => {
     const responseBody = {
       hr_power_regression: null,
@@ -1069,6 +1218,51 @@ describe("coachToolDefinitions plan and profile routing", () => {
       {
         body: {},
         url: "https://coach.test/api/engine/recalibrate-thresholds",
+      },
+    ]);
+  });
+
+  it("routes model_banister_performance to the engine Banister endpoint", async () => {
+    const responseBody = {
+      as_of_date: "2026-06-15",
+      current: {
+        daily_tss: 80,
+        date: "2026-06-15",
+        fatigue: 80,
+        fitness: 80,
+        performance: -80,
+      },
+    };
+    const { fetchImpl, requests } = createRecordingFetch(responseBody);
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const input = {
+      as_of_date: "2026-06-15",
+      baseline_performance: null,
+      daily_loads: null,
+      k_fatigue: null,
+      k_fitness: null,
+      planned_loads: null,
+      projection_days: 14,
+      sport: "cycling",
+      tau_fatigue_days: null,
+      tau_fitness_days: null,
+    };
+
+    const result = await (
+      tools["model_banister_performance"] as {
+        execute: (payload: unknown) => Promise<unknown>;
+      }
+    ).execute(input);
+
+    expect(result).toEqual(responseBody);
+    expect(requests).toEqual([
+      {
+        body: input,
+        url: "https://coach.test/api/engine/model-banister",
       },
     ]);
   });
@@ -1784,6 +1978,7 @@ describe("createAgentCoachTools input validation errors", () => {
         plannedDate: null,
         followUpAt: null,
         outcome: null,
+        pinned: null,
       };
       const strictOperation =
         operation.action === "upsert"
@@ -1801,6 +1996,8 @@ describe("createAgentCoachTools input validation errors", () => {
       }
       expect(update).toHaveBeenCalledTimes(2);
       for (const [savedOperation] of update.mock.calls) {
+        // toEqual ignores keys whose value is undefined, so a null optional
+        // field normalised to undefined compares equal to an omitted one.
         expect(savedOperation).toEqual(operation);
       }
       expect(sentryMocks.captureException).not.toHaveBeenCalled();

@@ -37,6 +37,25 @@ from postgrest.exceptions import APIError as PostgRESTAPIError
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from backend.config import settings
+from backend.engine.banister import (
+    DEFAULT_BASELINE_PERFORMANCE,
+    DEFAULT_K_FATIGUE,
+    DEFAULT_K_FITNESS,
+    DEFAULT_PROJECTION_DAYS,
+    DEFAULT_TAU_FATIGUE_DAYS,
+    DEFAULT_TAU_FITNESS_DAYS,
+    MAX_DAILY_TSS,
+    MAX_K_FATIGUE,
+    MAX_K_FITNESS,
+    MAX_PROJECTION_DAYS,
+    MAX_TAU_FATIGUE_DAYS,
+    MAX_TAU_FITNESS_DAYS,
+    MIN_TAU_FATIGUE_DAYS,
+    MIN_TAU_FITNESS_DAYS,
+    BanisterParams,
+    DailyLoad,
+    model_banister,
+)
 from backend.engine.gpx_parser import (
     MAX_SERIALIZED_FIT_LAPS,
     MAX_SERIALIZED_FIT_SETS,
@@ -60,6 +79,7 @@ from backend.engine.hrv_baseline import (
     analyze_hrv_baseline,
 )
 from backend.engine.periodization import PlanSkeleton
+from backend.engine.sport import normalize_sport
 from backend.logging_config import configure_logging
 from backend.models.athlete import (
     AthleteProfile as _AthleteProfile,
@@ -1436,6 +1456,199 @@ async def estimate_thresholds_endpoint(
         }
 
     raise HTTPException(status_code=400, detail="Insufficient data for threshold estimation.")
+
+
+_BANISTER_MAX_REPO_LOOKBACK_DAYS = 365
+_BANISTER_LOOKBACK_TAU_MULTIPLIER = 4
+
+
+class BanisterDailyLoadInput(BaseModel):
+    load_date: date
+    tss: float = Field(ge=0, le=MAX_DAILY_TSS)
+
+
+class ModelBanisterRequest(BaseModel):
+    daily_loads: list[BanisterDailyLoadInput] | None = None
+    planned_loads: list[BanisterDailyLoadInput] | None = None
+    as_of_date: date | None = None
+    sport: str | None = None
+    tau_fitness_days: float | None = Field(
+        default=None, ge=MIN_TAU_FITNESS_DAYS, le=MAX_TAU_FITNESS_DAYS
+    )
+    tau_fatigue_days: float | None = Field(
+        default=None, ge=MIN_TAU_FATIGUE_DAYS, le=MAX_TAU_FATIGUE_DAYS
+    )
+    k_fitness: float | None = Field(default=None, gt=0, le=MAX_K_FITNESS)
+    k_fatigue: float | None = Field(default=None, gt=0, le=MAX_K_FATIGUE)
+    baseline_performance: float | None = None
+    projection_days: int | None = Field(default=None, ge=0, le=MAX_PROJECTION_DAYS)
+
+
+def _resolve_banister_params(payload: ModelBanisterRequest) -> BanisterParams:
+    return BanisterParams(
+        tau_fitness_days=(
+            payload.tau_fitness_days
+            if payload.tau_fitness_days is not None
+            else DEFAULT_TAU_FITNESS_DAYS
+        ),
+        tau_fatigue_days=(
+            payload.tau_fatigue_days
+            if payload.tau_fatigue_days is not None
+            else DEFAULT_TAU_FATIGUE_DAYS
+        ),
+        k_fitness=payload.k_fitness if payload.k_fitness is not None else DEFAULT_K_FITNESS,
+        k_fatigue=payload.k_fatigue if payload.k_fatigue is not None else DEFAULT_K_FATIGUE,
+        baseline_performance=(
+            payload.baseline_performance
+            if payload.baseline_performance is not None
+            else DEFAULT_BASELINE_PERFORMANCE
+        ),
+    )
+
+
+async def _resolve_banister_loads(
+    payload: ModelBanisterRequest,
+    user_id: str,
+    params: BanisterParams,
+) -> tuple[list[DailyLoad], date | None]:
+    if payload.daily_loads is not None:
+        return [
+            DailyLoad(item.load_date, item.tss) for item in payload.daily_loads
+        ], payload.as_of_date
+
+    as_of = payload.as_of_date or date.today()
+    lookback_days = min(
+        _BANISTER_MAX_REPO_LOOKBACK_DAYS,
+        round(params.tau_fitness_days * _BANISTER_LOOKBACK_TAU_MULTIPLIER),
+    )
+    if lookback_days > (as_of - date.min).days:
+        raise HTTPException(
+            status_code=422,
+            detail=f"as_of_date is too early for the {lookback_days}-day training load lookback.",
+        )
+    since = as_of - timedelta(days=lookback_days)
+    sport = normalize_sport(payload.sport)
+    try:
+        daily_tss = await repo.get_daily_activity_tss(
+            user_id, since=since, through=as_of, sport=sport
+        )
+    except RepositoryNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:  # PostgREST errors use the centralized SQLSTATE handler.
+        logger.exception("banister load input read unavailable user_id=%s", user_id)
+        raise HTTPException(status_code=503, detail="Unable to read training load inputs.") from exc
+
+    if not daily_tss:
+        raise HTTPException(
+            status_code=422,
+            detail="No recorded training load found in the lookback window to model Banister "
+            "performance.",
+        )
+    return [DailyLoad(load_date=day, tss=tss) for day, tss in daily_tss.items()], as_of
+
+
+@app.post("/api/engine/model-banister")
+async def model_banister_endpoint(
+    payload: ModelBanisterRequest,
+    user_context: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    """Model fitness, fatigue, performance and taper timing with the Banister recurrence."""
+    params = _resolve_banister_params(payload)
+    try:
+        params.validate()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    projection_days = (
+        payload.projection_days if payload.projection_days is not None else DEFAULT_PROJECTION_DAYS
+    )
+    loads, as_of = await _resolve_banister_loads(payload, user_context.user_id, params)
+    planned = [DailyLoad(item.load_date, item.tss) for item in (payload.planned_loads or ())]
+    try:
+        analysis = model_banister(
+            loads,
+            as_of,
+            params,
+            planned_loads=planned,
+            projection_days=projection_days,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return analysis.to_dict()
+
+
+class PowerSegmentInput(BaseModel):
+    duration_seconds: float = Field(gt=0)
+    power_watts: float = Field(ge=0, le=3000)
+    label: str | None = None
+
+
+class AnalyzeWPrimeBalanceRequest(BaseModel):
+    # Wider request ceilings than the engine's physiological plausibility bounds so values
+    # outside realistic CP/W' ranges get the engine's athlete-readable 422 message.
+    cp_watts: float = Field(gt=0, le=3000)
+    w_prime_joules: float = Field(gt=0, le=200_000)
+    segments: list[PowerSegmentInput] | None = None
+    power_stream: list[float] | None = None
+    sample_interval_seconds: float | None = Field(default=None, gt=0, le=60)
+
+
+@app.post("/api/engine/analyze-w-prime-balance")
+async def analyze_w_prime_balance_endpoint(
+    payload: AnalyzeWPrimeBalanceRequest,
+    _: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    """Simulate Skiba W' balance over workout segments or a uniformly sampled power stream."""
+    from backend.engine.w_prime_balance import (
+        DEFAULT_SAMPLE_INTERVAL_SECONDS,
+        PowerSegment,
+        compute_w_prime_stream,
+        simulate_w_prime_segments,
+    )
+
+    has_segments = bool(payload.segments)
+    has_stream = bool(payload.power_stream)
+    if has_segments == has_stream:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide either non-empty segments or power_stream, not both.",
+        )
+
+    logger.info(
+        "analyze w_prime_balance mode=%s cp_watts=%s",
+        "segments" if has_segments else "stream",
+        payload.cp_watts,
+    )
+    try:
+        if payload.segments:
+            simulation = simulate_w_prime_segments(
+                [
+                    PowerSegment(
+                        duration_seconds=segment.duration_seconds,
+                        power_watts=segment.power_watts,
+                        label=segment.label,
+                    )
+                    for segment in payload.segments
+                ],
+                payload.cp_watts,
+                payload.w_prime_joules,
+            )
+            return simulation.to_dict()
+
+        interval = (
+            DEFAULT_SAMPLE_INTERVAL_SECONDS
+            if payload.sample_interval_seconds is None
+            else payload.sample_interval_seconds
+        )
+        analysis = compute_w_prime_stream(
+            payload.power_stream or [],
+            payload.cp_watts,
+            payload.w_prime_joules,
+            sample_interval_seconds=interval,
+        )
+        return analysis.to_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 _HRV_LOOKBACK_BUFFER_DAYS = 7

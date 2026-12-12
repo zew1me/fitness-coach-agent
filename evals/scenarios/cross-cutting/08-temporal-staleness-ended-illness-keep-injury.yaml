@@ -7,11 +7,6 @@ title: Clear an ended head-cold restriction while keeping an ongoing knee injury
 golden_set: cross-cutting
 status: draft
 pattern: "Temporal staleness (c): expire temporary illness without dropping chronic injury (#610 §19, #621)"
-known_gap:
-  issue: 563
-  reason: >-
-    The lead coach never receives coaching-memory records or ids, so it cannot resolve
-    the expired illness record or reliably recall the memory-only knee constraint.
 persona:
   archetype: vague-newcomer
   modifiers:
