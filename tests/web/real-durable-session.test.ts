@@ -1,114 +1,105 @@
-import {
-  Agent,
-  run,
-  type AgentInputItem,
-  type SessionHistoryRewriteArgs,
-  type SessionHistoryRewriteAwareSession,
-} from "@openai/agents";
+import { Agent, run, type AgentInputItem } from "@openai/agents";
 import { describe, expect, it } from "vitest";
 
+import {
+  historySummary,
+  recentPlannerHistory,
+} from "../../lib/agent/compaction-history";
 import { planSpecialistDelegation } from "../../lib/agent/delegation-planner";
 import { DurableCompactionSession } from "../../lib/agent/durable-compaction-session";
+import { buildModelSettings } from "../../lib/agent/model-tiers";
 
 import { athleteContextFixture } from "./agent-fixtures";
-
-class ReloadableTestSession implements SessionHistoryRewriteAwareSession {
-  constructor(private items: AgentInputItem[]) {}
-
-  getSessionId(): Promise<string> {
-    return Promise.resolve("real-api-compaction-test");
-  }
-
-  getItems(limit?: number): Promise<AgentInputItem[]> {
-    return Promise.resolve(
-      limit === undefined ? [...this.items] : this.items.slice(-limit),
-    );
-  }
-
-  addItems(items: AgentInputItem[]): Promise<void> {
-    this.items.push(...items);
-    return Promise.resolve();
-  }
-
-  popItem(): Promise<AgentInputItem | undefined> {
-    return Promise.resolve(this.items.pop());
-  }
-
-  clearSession(): Promise<void> {
-    this.items = [];
-    return Promise.resolve();
-  }
-
-  replaceAll(items: AgentInputItem[]): Promise<void> {
-    this.items = structuredClone(items);
-    return Promise.resolve();
-  }
-
-  applyHistoryMutations(_args: SessionHistoryRewriteArgs): Promise<void> {
-    return Promise.resolve();
-  }
-}
 
 const liveDescribe =
   process.env["RUN_OPENAI_INTEGRATION"] === "1" ? describe : describe.skip;
 
 liveDescribe("real OpenAI durable-session continuity", () => {
-  it("compacts, reloads, delegates from prior detail, and preserves final continuity", async () => {
-    const syntheticHistory: AgentInputItem[] = Array.from(
-      { length: 30 },
-      (_, index) => ({
-        role: index % 2 === 0 ? "user" : "assistant",
+  it("compacts old turns, reloads, and uses the evicted details for delegation and coaching", async () => {
+    const tail: AgentInputItem = {
+      role: "user",
+      content: "I have intervals on the schedule tomorrow.",
+    };
+    let items: AgentInputItem[] = [
+      {
+        role: "user",
+        content:
+          "My right knee hurts after downhill running. It still hurts when I run downhill.",
+      },
+      {
+        role: "assistant",
         status: "completed",
         content: [
-          index === 28
-            ? {
-                type: "input_text",
-                text: "My right knee hurts after downhill running.",
-              }
-            : index % 2 === 0
-              ? { type: "input_text", text: `Athlete history item ${index}` }
-              : { type: "output_text", text: `Coach history item ${index}` },
+          {
+            type: "output_text",
+            text: "We decided to substitute flat intervals for steep downhill running until we check the knee again.",
+          },
         ],
-      }),
-    ) as AgentInputItem[];
-    const store = new ReloadableTestSession(syntheticHistory);
+      },
+      {
+        role: "user",
+        content: "Old notes about an unrelated commute. ".repeat(120),
+      },
+      tail,
+    ];
     const compacting = new DurableCompactionSession({
-      underlyingSession: store,
+      underlyingSession: {
+        getCompactionSnapshot: (): Promise<{
+          items: AgentInputItem[];
+          version: number;
+          originalIndex: ReadonlyMap<AgentInputItem, number>;
+        }> =>
+          Promise.resolve({
+            items,
+            version: 1,
+            originalIndex: new Map(items.map((item, index) => [item, index])),
+          }),
+        replaceAfterCompaction: (_version, next): Promise<void> => {
+          items = structuredClone(next);
+          return Promise.resolve();
+        },
+      },
+      autoCompactTokens: 500,
+      keepRecentTokens: 150,
     });
-
-    await compacting.runCompaction({ force: true, compactionMode: "input" });
-    const reloaded = await store.getItems();
-    expect(
-      reloaded.some((item) => "type" in item && item.type === "compaction"),
-    ).toBe(true);
+    const compact = await compacting.prepare();
+    expect(compact).not.toBeNull();
+    await compact?.();
+    expect(items.slice(1)).toEqual([tail]);
+    expect(historySummary(items)).toMatch(/right knee/i);
+    expect(await compacting.prepare()).toBeNull();
 
     const latest: AgentInputItem[] = [
       {
         role: "user",
-        content: [
-          {
-            type: "input_text",
-            text: "Given what I told you, should I do tomorrow's intervals?",
-          },
-        ],
+        content: "Given what I told you, should I do tomorrow's intervals?",
       },
     ];
+    const tier = {
+      model: "gpt-5.6-luna",
+      effort: "medium",
+      verbosity: "low",
+    } as const;
     const plan = await planSpecialistDelegation({
-      durableContext: reloaded,
+      historySummary: historySummary(items),
+      recentHistory: recentPlannerHistory(items),
       latestUserTurn: latest,
       coachingMemory: [],
       athleteContext: athleteContextFixture,
-      tier: { model: "gpt-5.6-luna", effort: "medium", verbosity: "low" },
+      tier,
     });
-    expect(plan.delegations.length).toBeLessThanOrEqual(2);
-    expect(plan.delegations.map((item) => item.role)).toContain("recovery");
+    const recovery = plan.delegations.find((item) => item.role === "recovery");
+    expect(recovery).toBeDefined();
+    expect(JSON.stringify(recovery)).toMatch(/right knee|downhill running/i);
 
     const lead = new Agent({
       name: "Continuity verifier",
-      model: "gpt-5.6-luna",
-      instructions: `Answer the latest turn using the durable context and this delegation plan: ${JSON.stringify(plan)}. Explicitly name the relevant prior issue.`,
+      model: tier.model,
+      modelSettings: buildModelSettings(tier),
+      instructions:
+        "Answer the latest turn and explicitly name the relevant prior issue.",
     });
-    const result = await run(lead, [...reloaded, ...latest], { maxTurns: 1 });
+    const result = await run(lead, [...items, ...latest], { maxTurns: 1 });
     expect(String(result.finalOutput)).toMatch(/knee/i);
-  }, 180_000);
+  }, 120_000);
 });

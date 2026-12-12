@@ -1703,7 +1703,7 @@ describe("createAgentCoachTools input validation errors", () => {
       }
       expect(update).toHaveBeenCalledTimes(2);
       for (const [savedOperation] of update.mock.calls) {
-        expect(JSON.parse(JSON.stringify(savedOperation))).toEqual(operation);
+        expect(savedOperation).toEqual(operation);
       }
       expect(sentryMocks.captureException).not.toHaveBeenCalled();
     },
