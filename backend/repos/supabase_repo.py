@@ -681,6 +681,25 @@ class SupabaseRepository:
         response = await query.order("activity_date", desc=True).limit(limit).execute()
         return [Activity.model_validate(r) for r in (response.data or [])]
 
+    async def list_activity_load_samples(
+        self, user_id: str, *, since: date, limit: int = 60
+    ) -> list[tuple[float | None, int | None]]:
+        """``(tss, duration_seconds)`` of recent activities, without the heavy payload columns.
+
+        Feeds the athlete's observed TSS-per-hour density (#631) on every coach turn, so
+        it selects two columns instead of whole rows with FIT structure.
+        """
+        client = self._require_client()
+        response = await (
+            client.table("activities")
+            .select("tss,duration_seconds")
+            .eq("user_id", user_id)
+            .gte("activity_date", since.isoformat())
+            .order("activity_date", desc=True)
+            .limit(limit)
+        ).execute()
+        return [(row.get("tss"), row.get("duration_seconds")) for row in (response.data or [])]
+
     async def list_activities_between(
         self, user_id: str, *, start: date, end: date
     ) -> list[Activity]:

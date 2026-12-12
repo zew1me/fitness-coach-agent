@@ -1,20 +1,12 @@
 # Replay Set v1, candidate turn 7 (#613).
 # Provenance: verbatim athlete message.
-# Note: backend/engine/periodization.py currently seeds starting_weekly_tss at
-# current_ctl * 7 (~250 TSS at CTL 35.7), which can sit below the provisional Load
-# Calibration band for building toward CTL 40; a failure here is real product feedback
-# (#631).
+# Weekly targets come from the Load Calibration ramp (backend/engine/load_progression.py,
+# #631); before it, plans held ~250 TSS (CTL * 7, maintenance) at CTL 35.7.
 id: replay-v1/generate-plan-toward-40
 title: Generate and save a plan progressing toward CTL ~40 within the load band
 golden_set: replay-v1
 status: draft # expected outcomes pending the athlete's review (#613)
 pattern: "No progression toward target CTL ~40 (#610 production findings)"
-known_gap:
-  issue: 631
-  reason: >-
-    Generated plan leaves workout target_tss null and does not progress within
-    the +3 to +5 CTL/week band toward CTL ~40 (observed across first two live
-    runs).
 persona:
   archetype: data-heavy-competitor
   modifiers:

@@ -58,6 +58,19 @@ def test_week_contains_rest_long_and_quality_days() -> None:
     assert abs(weekly_tss - target) / target < 0.15
 
 
+def test_zero_tss_week_composes_rest_days_not_minimum_length_sessions() -> None:
+    skeleton = _skeleton()
+    skeleton.phases[0].target_weekly_tss = 0
+
+    workouts = compose_plan_workouts(
+        skeleton, user_id="athlete-1", plan_id="plan-1", sport="cycling"
+    )
+
+    week_one = [w for w in workouts if w.week_number == 1]
+    assert len(week_one) == 7
+    assert all(w.workout_type == "rest" and w.target_duration_minutes is None for w in week_one)
+
+
 def test_running_gets_long_run() -> None:
     workouts = compose_plan_workouts(
         _skeleton(), user_id="athlete-1", plan_id="plan-1", sport="running"
@@ -239,8 +252,51 @@ def test_override_max_hours_caps_target_tss() -> None:
         overrides=[override],
     )
     capped_day = next(w for w in capped if w.workout_date == long_day.workout_date)
-    assert (capped_day.target_tss or 0) < (long_day.target_tss or 0)
-    assert (capped_day.target_tss or 0) <= 1.0 * 45.0 + 0.1  # 1h * TSS_PER_HOUR_EASY
+    assert capped_day.target_duration_minutes == 60
+    assert long_day.target_tss is not None and long_day.target_duration_minutes is not None
+    scaled_tss = long_day.target_tss * 60 / long_day.target_duration_minutes
+    assert capped_day.target_tss == round(scaled_tss, 1)
+
+
+def test_override_keeps_a_quality_session_that_already_fits() -> None:
+    skeleton = _skeleton()
+    baseline = compose_plan_workouts(
+        skeleton, user_id="athlete-1", plan_id="plan-1", sport="cycling"
+    )
+    tempo = next(w for w in baseline if w.workout_type == "tempo")
+    assert tempo.target_tss is not None and tempo.target_tss > 45
+    assert tempo.target_duration_minutes is not None and tempo.target_duration_minutes < 60
+    override = ScheduleOverride(
+        user_id="athlete-1", override_date=tempo.workout_date, available=True, max_hours=1.0
+    )
+
+    workouts = compose_plan_workouts(
+        skeleton, user_id="athlete-1", plan_id="plan-1", sport="cycling", overrides=[override]
+    )
+
+    assert next(w for w in workouts if w.workout_date == tempo.workout_date) == tempo
+
+
+def test_override_shortens_a_session_sized_at_the_minimum() -> None:
+    skeleton = _skeleton()
+    skeleton.phases[0].target_weekly_tss = 50
+    baseline = compose_plan_workouts(
+        skeleton, user_id="athlete-1", plan_id="plan-1", sport="cycling"
+    )
+    easy = next(w for w in baseline if w.workout_type == "endurance")
+    assert easy.target_duration_minutes == 20
+    assert easy.target_tss is not None and easy.target_tss < 45 * 0.25
+    override = ScheduleOverride(
+        user_id="athlete-1", override_date=easy.workout_date, available=True, max_hours=0.25
+    )
+
+    workouts = compose_plan_workouts(
+        skeleton, user_id="athlete-1", plan_id="plan-1", sport="cycling", overrides=[override]
+    )
+
+    capped = next(w for w in workouts if w.workout_date == easy.workout_date)
+    assert capped.target_duration_minutes == 15
+    assert capped.target_tss == round(easy.target_tss * 15 / 20, 1)
 
 
 def test_from_date_emits_only_future_workouts_with_continuous_ramp() -> None:

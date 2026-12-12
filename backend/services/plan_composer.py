@@ -59,6 +59,14 @@ _LONG_TYPE_BY_SPORT = {
 @dataclass(frozen=True)
 class PlanComposerPolicy:
     training_model: TrainingModel = "performance"
+    # TSS one hour of easy/long work carries. Goal-directed plans pass the same
+    # density their availability cap used (issue #631), so a week's prescribed
+    # durations fit inside the hours its TSS target was sized for.
+    easy_tss_per_hour: float = _TSS_PER_HOUR_EASY
+
+    @property
+    def quality_tss_per_hour(self) -> float:
+        return max(_TSS_PER_HOUR_QUALITY, self.easy_tss_per_hour)
 
     @property
     def long_share(self) -> float:
@@ -110,30 +118,22 @@ def _rest_session() -> dict:
 
 
 def _apply_override(session: dict, override: ScheduleOverride) -> dict:
-    """Layer a dated schedule override onto a weekly-template session (issue #232).
-
-    ``available=False`` forces a rest day on that exact date; a ``max_hours`` cap
-    scales the day's target TSS/duration down proportionally when the templated
-    session would exceed the athlete's stated availability for that date.
-    """
+    """Scale only sessions whose prescribed minutes exceed the dated time cap."""
     if not override.available:
         return _rest_session()
-    # Zero available hours is a rest day even when the athlete is nominally
-    # "available" — otherwise the templated session survives at 0 min/0 TSS.
-    if override.max_hours is not None and override.max_hours <= 0:
+    if override.max_hours is None:
+        return session
+    max_minutes = int(override.max_hours * 60)
+    if max_minutes == 0:
         return _rest_session()
-    target_tss = session["target_tss"]
-    if override.max_hours is not None and target_tss is not None:
-        cap_tss = override.max_hours * _TSS_PER_HOUR_EASY
-        if target_tss > cap_tss:
-            scale = cap_tss / target_tss if target_tss else 0.0
-            duration = session["target_duration_minutes"] or 0
-            return {
-                **session,
-                "target_tss": round(cap_tss, 1),
-                "target_duration_minutes": round(duration * scale),
-            }
-    return session
+    duration = session["target_duration_minutes"]
+    if duration is None or duration <= max_minutes:
+        return session
+    return {
+        **session,
+        "target_tss": round(session["target_tss"] * max_minutes / duration, 1),
+        "target_duration_minutes": max_minutes,
+    }
 
 
 def _pick(preference: tuple[int, ...], pool: set[int]) -> int | None:
@@ -153,6 +153,7 @@ def _session(workout_type: str, title: str, tss: float, tss_per_hour: float) -> 
         "title": title,
         "target_tss": round(tss, 1),
         "target_duration_minutes": _duration_minutes(tss, tss_per_hour),
+        "tss_per_hour": tss_per_hour,
     }
 
 
@@ -170,7 +171,9 @@ def _assign_long_day(
     open_days.discard(long_day)
     long_tss = weekly_tss * policy.long_share
     long_type = _LONG_TYPE_BY_SPORT.get(sport, "endurance")
-    sessions[long_day] = _session(long_type, f"Long {sport} session", long_tss, _TSS_PER_HOUR_EASY)
+    sessions[long_day] = _session(
+        long_type, f"Long {sport} session", long_tss, policy.easy_tss_per_hour
+    )
     return long_tss
 
 
@@ -213,7 +216,7 @@ def _assign_quality_days(
             quality_type,
             f"{phase.name} {quality_type.replace('_', ' ')} intervals",
             quality_tss,
-            _TSS_PER_HOUR_QUALITY,
+            policy.quality_tss_per_hour,
         )
     return consumed
 
@@ -223,6 +226,9 @@ def _plan_week(
 ) -> dict[int, dict]:
     """Assign a session template to each weekday index of one week."""
     weekly_tss = phase.target_weekly_tss
+    if weekly_tss <= 0:
+        # A zero-hour availability cap must not produce minimum-duration sessions.
+        return {day: _rest_session() for day in range(_DAYS_PER_WEEK)}
     sessions: dict[int, dict] = {}
     open_days = set(available)
 
@@ -246,25 +252,21 @@ def _plan_week(
             easy_type,
             f"{easy_type.capitalize()} {sport}",
             remaining_tss / len(easy_days),
-            _TSS_PER_HOUR_EASY,
+            policy.easy_tss_per_hour,
         )
     if not easy_days and remaining_tss > 0 and consumed_tss > 0:
         # Availability left no room for easy days: scale the placed sessions
         # up so the week still sums to the weekly TSS target.
         factor = weekly_tss / consumed_tss
         for session in sessions.values():
-            session["target_tss"] = round(session["target_tss"] * factor, 1)
-            session["target_duration_minutes"] = round(session["target_duration_minutes"] * factor)
+            tss = session["target_tss"] * factor
+            session["target_tss"] = round(tss, 1)
+            # Recompute from load; multiplying an already floored duration inflates it.
+            session["target_duration_minutes"] = _duration_minutes(tss, session["tss_per_hour"])
 
-    for day in range(_DAYS_PER_WEEK):
-        if day not in sessions:
-            sessions[day] = {
-                "workout_type": "rest",
-                "title": "Rest day",
-                "target_tss": None,
-                "target_duration_minutes": None,
-            }
-    return sessions
+    return {
+        day: sessions[day] if day in sessions else _rest_session() for day in range(_DAYS_PER_WEEK)
+    }
 
 
 # Keyword-only composition inputs (identity, schedule, policy, start date) that

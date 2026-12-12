@@ -112,6 +112,19 @@ class TestRegenerateCleansCalendar:
         active_plan_id = second.json()["plan_id"]
         assert all(w["plan_id"] == active_plan_id for w in planned if w["status"] == "scheduled")
 
+    async def test_event_load_projection_identifies_the_pre_taper_horizon(self, monkeypatch):
+        monkeypatch.setattr(api_index, "repo", SupabaseRepository(client=_seeded_client()))
+
+        response = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
+
+        assert response.status_code == 200, response.text
+        plan = response.json()
+        progression = plan["load_progression"]
+        assert progression["ends_before_taper"] is True
+        first_taper = next(p["start_week"] for p in plan["phases"] if p["focus"] == "taper")
+        assert progression["weeks"][-1]["week"] == first_taper - 1
+        assert plan["phases"][-1]["end_week"] == plan["total_weeks"]
+
     async def test_regenerate_preserves_completed_history(self, monkeypatch) -> None:
         client = _seeded_client()
         monkeypatch.setattr(api_index, "repo", SupabaseRepository(client=client))
@@ -228,6 +241,35 @@ class TestAdjustPlan:
         adjustments = cast(list[dict[str, Any]], context["adjustments"])
         assert adjustments[-1]["reason"] == "Feeling flat, ease off next week."
 
+    async def test_unchanged_adjustment_reuses_original_load_and_duration(self, monkeypatch):
+        class FractionalDensity(SupabaseRepository):
+            async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+                return [(61.2345, 3600)] * 3
+
+        client = _seeded_client()
+        monkeypatch.setattr(api_index, "repo", FractionalDensity(client=client))
+
+        def future_targets():
+            return {
+                day: [(row["target_tss"], row["target_duration_minutes"]) for row in rows]
+                for day, rows in _future_planned_by_date(client).items()
+                if day > TODAY.isoformat()
+            }
+
+        generated = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
+        assert generated.status_code == 200, generated.text
+        plan = generated.json()
+        assert plan["load_progression"]["tss_per_hour"] == 61.2
+        before = future_targets()
+        assert before
+
+        adjusted = await _post(
+            "/api/engine/adjust-plan", {"plan_id": plan["plan_id"], "reason": "Check recomposition"}
+        )
+
+        assert adjusted.status_code == 200, adjusted.text
+        assert future_targets() == before
+
     async def test_adjust_plan_rejects_mismatched_plan_id(self, monkeypatch) -> None:
         client = _seeded_client()
         monkeypatch.setattr(api_index, "repo", SupabaseRepository(client=client))
@@ -315,6 +357,32 @@ class TestUpdateScheduleValidation:
             {"weekly_pattern": {"monday": {"available": True, "max_hours": -1}}},
         )
         assert negative.status_code == 422
+
+    async def test_monday_only_pattern_caps_generated_workouts_at_one_hour(self, monkeypatch):
+        repo = SupabaseRepository(client=_seeded_client())
+        monkeypatch.setattr(api_index, "repo", repo)
+        weekly_pattern = {"monday": {"available": True, "max_hours": 1.0}}
+        weekly_pattern.update(
+            {
+                day: {"available": False}
+                for day in ("tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+            }
+        )
+        saved = await _post("/api/engine/update-schedule", {"weekly_pattern": weekly_pattern})
+        assert saved.status_code == 200, saved.text
+        schedule = await repo.get_schedule("athlete-1")
+        assert schedule is not None
+        assert schedule.weekly_pattern["monday"]["max_hours"] == 1.0
+
+        generated = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
+
+        assert generated.status_code == 200, generated.text
+        body = generated.json()
+        assert body["load_progression"]["available_hours"] == 1.0
+        workouts = await repo.list_plan_workouts(body["plan_id"])
+        training = [w for w in workouts if w.workout_type != "rest"]
+        assert {w.workout_date.weekday() for w in training} == {0}
+        assert max(w.target_duration_minutes or 0 for w in training) == 60
 
     async def test_update_schedule_validation_accepts_valid_pattern_and_override(
         self, monkeypatch
