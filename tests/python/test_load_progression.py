@@ -222,6 +222,19 @@ def test_assessment_uses_the_band_at_the_start_of_each_build_week() -> None:
     assert check["assessment"] == "building_in_band"
 
 
+def test_ramp_just_above_the_band_top_is_above_band() -> None:
+    # +5.8 CTL in one week from CTL 42 exceeds the +5 top of the low band.
+    check = assess_planned_weeks(
+        [weekly_tss_for_ramp(42, 5.8)], current_ctl=42, target_ctl=None, available_hours=20
+    )
+    assert check["assessment"] == "above_band"
+
+    at_top = assess_planned_weeks(
+        [round(weekly_tss_for_ramp(42, 5))], current_ctl=42, target_ctl=None, available_hours=20
+    )
+    assert at_top["assessment"] == "building_in_band"
+
+
 @pytest.mark.parametrize("target_ctl", [None, 40])
 def test_assessment_flags_overshoot_even_if_goal_reached(target_ctl) -> None:
     overshoot = assess_planned_weeks(

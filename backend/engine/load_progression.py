@@ -55,6 +55,9 @@ MAX_TSS_PER_HOUR = 70.0
 # A week counts as on-band when it reaches at least this share of the band's
 # lower-edge ramp; small rounding and session granularity should not read as "flat".
 _ON_BAND_TOLERANCE = 0.8
+# CTL per week a ramp may exceed the band top before it reads as above band. This covers
+# whole-TSS rounding (1 TSS/week moves CTL ~0.02), not a planned overshoot.
+_ABOVE_BAND_TOLERANCE = 0.1
 # A week counts as reduced when it drops to this share of the week before or below.
 _REDUCED_WEEK_RATIO = 0.85
 MAX_WEEKS_WITHOUT_REDUCTION = 4
@@ -347,7 +350,7 @@ def _assessment_for(
         return "maintenance"
     # The band changes when the projected CTL crosses 45, just as in generation.
     ramps_and_bands = [(week.ctl_change, ctl_ramp_band(week.start_ctl)) for week in build_weeks]
-    if any(ramp > band.high + 1 for ramp, band in ramps_and_bands):
+    if any(ramp > band.high + _ABOVE_BAND_TOLERANCE for ramp, band in ramps_and_bands):
         return "above_band"
     total_ramp = sum(ramp for ramp, _ in ramps_and_bands)
     mean_ramp = total_ramp / len(build_weeks)
