@@ -98,6 +98,7 @@ export type PlanLoadCheckContext = {
   missing_reduced_week: boolean;
   projected_end_ctl: number;
   weeks: Array<{
+    days?: number;
     planned_tss: number;
     projected_ctl_change: number;
     reduced_week: boolean;

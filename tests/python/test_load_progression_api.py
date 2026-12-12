@@ -148,6 +148,38 @@ async def test_summary_assesses_only_remaining_plan_weeks(monkeypatch) -> None:
 
 
 @pytest.mark.usefixtures("as_athlete")
+async def test_summary_projects_only_days_after_the_snapshot_in_a_partial_week(monkeypatch):
+    class SnapshotToday(LoadRepository):
+        async def get_latest_load(self, user_id: str, sport: str | None = None):
+            load = await super().get_latest_load(user_id, sport)
+            assert load is not None
+            return load.model_copy(update={"snapshot_date": TODAY})
+
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Ends this week",
+        plan_type="weekly",
+        start_date=TODAY - timedelta(days=3),
+        end_date=TODAY + timedelta(days=3),
+    )
+    workouts = [
+        _prescription(TODAY, 200),  # Already inside the date covered by the CTL snapshot.
+        *[_prescription(TODAY + timedelta(days=days), 30) for days in (1, 2, 3)],
+    ]
+    monkeypatch.setattr(api_index, "repo", SnapshotToday(plan, workouts))
+
+    response = await _post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    check = response.json()["load_progression"]["active_plan_load_check"]
+    assert check["weeks"][0]["planned_tss"] == 90
+    assert check["weeks"][0]["days"] == 3
+    assert check["projected_end_ctl"] == 41.2  # 42 CTL after three days at 30 TSS/day.
+    assert check["assessment"] == "unscored"  # No full week to grade as building or recovery.
+
+
+@pytest.mark.usefixtures("as_athlete")
 async def test_summary_checks_an_exact_active_plan_without_phases(monkeypatch) -> None:
     plan = TrainingPlan(
         id="plan-1",

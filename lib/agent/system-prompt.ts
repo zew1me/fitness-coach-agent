@@ -45,8 +45,15 @@ function loadProgressionLine(
     })
     .join("; ");
   const check = progression.active_plan_load_check;
+  const remainingTss = check?.weeks
+    .map(({ planned_tss, days }) =>
+      days !== undefined && days < 7
+        ? `${planned_tss} (${days} days)`
+        : planned_tss,
+    )
+    .join("/");
   const activePlan = check
-    ? ` Active plan check: ${check.assessment} (weekly TSS ${check.weeks.map((week) => week.planned_tss).join("/")}).`
+    ? ` Active plan check: ${check.assessment} (remaining TSS by plan week: ${remainingTss}).`
     : "";
   return [
     `Engine load ramp: CTL ${progression.current_ctl}, ${target}.`,

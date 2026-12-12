@@ -2621,7 +2621,7 @@ def _load_inputs(
 
 
 async def _summary_load_progression(
-    inputs: _LoadInputs, active_plan: TrainingPlan | None, goals: list[Goal]
+    inputs: _LoadInputs, active_plan: TrainingPlan | None, goals: list[Goal], snapshot_date: date
 ) -> dict[str, object]:
     """Ramp guidance for the coach: band, maintenance, availability, next block."""
     from backend.engine.load_progression import plan_load_progression
@@ -2634,18 +2634,20 @@ async def _summary_load_progression(
         tss_per_hour=inputs.tss_per_hour,
     ).to_dict()
     if active_plan is not None:
-        check = await _active_plan_load_check(active_plan, inputs, goals)
+        check = await _active_plan_load_check(active_plan, inputs, goals, snapshot_date)
         if check is not None:
             result["active_plan_load_check"] = check
     return result
 
 
 async def _active_plan_load_check(
-    plan: TrainingPlan, inputs: _LoadInputs, goals: list[Goal]
+    plan: TrainingPlan, inputs: _LoadInputs, goals: list[Goal], snapshot_date: date
 ) -> dict[str, object] | None:
-    from backend.engine.load_progression import assess_planned_weeks
+    from backend.engine.load_progression import DAYS_PER_WEEK, assess_planned_weeks
 
-    start = max(date.today(), plan.start_date)
+    # The snapshot already includes its day's load. Never assume past prescribed
+    # work was completed, even when the latest snapshot is stale.
+    start = max(date.today(), plan.start_date, snapshot_date + timedelta(days=1))
     if plan.id is None or start > plan.end_date:
         return None
     try:
@@ -2659,12 +2661,16 @@ async def _active_plan_load_check(
     if not workouts:
         return None
     plan_start = plan.start_date
-    first_week = (start - plan_start).days // 7
-    final_week = (max(w.workout_date for w in workouts) - plan_start).days // 7
-    weekly = [0.0] * (final_week - first_week + 1)
+    first_week, first_day = divmod((start - plan_start).days, DAYS_PER_WEEK)
+    end = max(w.workout_date for w in workouts)
+    last_week, last_day = divmod((end - plan_start).days, DAYS_PER_WEEK)
+    weekly = [0.0] * (last_week - first_week + 1)
+    week_days = [DAYS_PER_WEEK] * len(weekly)
+    week_days[0] -= first_day
+    week_days[-1] -= DAYS_PER_WEEK - 1 - last_day
     for workout in workouts:
         if workout.status == "scheduled" and workout.actual_activity_id is None:
-            week = (workout.workout_date - plan_start).days // 7 - first_week
+            week = (workout.workout_date - plan_start).days // DAYS_PER_WEEK - first_week
             weekly[week] += workout.target_tss or 0.0
     target_ctl = next((g.target_ctl for g in goals if g.id == plan.target_goal_id), None)
     return assess_planned_weeks(
@@ -2673,6 +2679,7 @@ async def _active_plan_load_check(
         target_ctl=target_ctl,
         available_hours=inputs.available_hours,
         tss_per_hour=inputs.tss_per_hour,
+        week_days=week_days,
     )
 
 
@@ -2751,7 +2758,9 @@ async def get_athlete_summary(
             target_ctl=next((g.target_ctl for g in goals if g.target_ctl is not None), None),
             tss_per_hour=await _load_density(user_id),
         )
-        load_progression = await _summary_load_progression(load_inputs, active_plan, goals)
+        load_progression = await _summary_load_progression(
+            load_inputs, active_plan, goals, latest_load.snapshot_date
+        )
 
     logger.debug(
         "athlete summary assembled user_id=%s state=%s thresholds=%d goals=%d has_load=%s",

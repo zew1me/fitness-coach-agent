@@ -328,10 +328,12 @@ class PlannedWeekCheck:
     start_ctl: float
     ctl_change: float
     reduced: bool
+    days: int
 
     def to_dict(self) -> dict[str, object]:
         return {
             "week": self.week,
+            "days": self.days,
             "planned_tss": round(self.planned_tss),
             "projected_ctl_change": round(self.ctl_change, 1),
             "reduced_week": self.reduced,
@@ -359,7 +361,29 @@ def _assessment_for(
     return "below_band"
 
 
-# Keyword-only inputs mirroring plan_load_progression; see the note there.
+def _project_planned_weeks(
+    weekly_tss: list[float], *, start_ctl: float, week_days: list[int] | None
+) -> list[PlannedWeekCheck]:
+    checks: list[PlannedWeekCheck] = []
+    ctl = start_ctl
+    previous_full_tss = 0.0
+    days_by_week = week_days if week_days is not None else [DAYS_PER_WEEK] * len(weekly_tss)
+    for week, (planned, days) in enumerate(zip(weekly_tss, days_by_week, strict=True), start=1):
+        reduced = False
+        if days == DAYS_PER_WEEK:
+            change = ctl_ramp_for_week(ctl, planned)
+            reduced = previous_full_tss > 0 and planned <= previous_full_tss * _REDUCED_WEEK_RATIO
+            previous_full_tss = planned
+        else:
+            # Smooth over the actual number of days, not an invented full week.
+            response = 1 - (1 - 1 / CTL_DAYS) ** days
+            change = (planned / days - ctl) * response
+        checks.append(PlannedWeekCheck(week, planned, ctl, change, reduced, days))
+        ctl += change
+    return checks
+
+
+# Keyword-only inputs mirroring plan_load_progression, with optional window lengths.
 def assess_planned_weeks(  # noqa: PLR0913
     weekly_tss: list[float],
     *,
@@ -368,6 +392,7 @@ def assess_planned_weeks(  # noqa: PLR0913
     available_hours: float,
     tss_per_hour: float | None = None,
     unscored_sessions: int = 0,
+    week_days: list[int] | None = None,
 ) -> dict[str, Any]:
     """Grade a prescribed sequence of weekly TSS totals against the ramp band.
 
@@ -376,25 +401,15 @@ def assess_planned_weeks(  # noqa: PLR0913
     weeks are excluded from the ramp average; a plan whose build weeks are capped by
     stated availability can be reported as building in band, but only if it builds.
     The availability limit is reported even if the plan only holds or loses CTL.
+    Partial weeks contribute to the CTL projection, not the weekly ramp or cadence grade.
     """
     start_ctl = max(0.0, current_ctl)
     band = ctl_ramp_band(start_ctl)
     cap = max(0.0, available_hours) * clamp_tss_per_hour(tss_per_hour)
-    checks: list[PlannedWeekCheck] = []
-    ctl = start_ctl
-    previous = 0.0
-    for index, planned in enumerate(weekly_tss, start=1):
-        reduced = previous > 0 and planned <= previous * _REDUCED_WEEK_RATIO
-        change = ctl_ramp_for_week(ctl, planned)
-        checks.append(
-            PlannedWeekCheck(
-                week=index, planned_tss=planned, start_ctl=ctl, ctl_change=change, reduced=reduced
-            )
-        )
-        ctl += change
-        previous = planned
-
-    build_weeks = [check for check in checks if not check.reduced]
+    checks = _project_planned_weeks(weekly_tss, start_ctl=start_ctl, week_days=week_days)
+    ctl = checks[-1].start_ctl + checks[-1].ctl_change if checks else start_ctl
+    full_weeks = [check for check in checks if check.days == DAYS_PER_WEEK]
+    build_weeks = [check for check in full_weeks if not check.reduced]
     goal_reached = target_ctl is not None and ctl >= target_ctl - 0.5
     built_to_goal = goal_reached and target_ctl is not None and start_ctl < min(target_ctl, ctl)
     at_cap = all(cap * 0.95 <= check.planned_tss <= cap for check in build_weeks)
@@ -403,13 +418,13 @@ def assess_planned_weeks(  # noqa: PLR0913
         for check in build_weeks
     )
     assessment = _assessment_for(build_weeks, availability_capped=availability_capped)
-    if not weekly_tss or all(value <= 0 for value in weekly_tss):
+    if not any(check.planned_tss > 0 for check in full_weeks):
         assessment = "unscored"
     elif built_to_goal and assessment != "above_band":
         assessment = "building_in_band"
 
     longest_run = run = 0
-    for check in checks:
+    for check in full_weeks:
         run = 0 if check.reduced else run + 1
         longest_run = max(longest_run, run)
 

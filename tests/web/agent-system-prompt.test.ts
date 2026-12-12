@@ -745,7 +745,8 @@ describe("load progression guidance (#631)", () => {
         projected_end_ctl: 35.2,
         weeks: [
           {
-            planned_tss: 250,
+            days: 3,
+            planned_tss: 100,
             projected_ctl_change: 0,
             reduced_week: false,
             week: 1,
@@ -794,7 +795,7 @@ describe("load progression guidance (#631)", () => {
       "W1 build 360 TSS (+2.4 CTL/week → CTL 38.1, availability)",
     );
     expect(prompt).toContain(
-      "Active plan check: maintenance (weekly TSS 250/175)",
+      "Active plan check: maintenance (remaining TSS by plan week: 100 (3 days)/175)",
     );
   });
 
