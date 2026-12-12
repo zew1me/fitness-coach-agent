@@ -246,6 +246,29 @@ async def test_summary_does_not_grade_an_active_plan_from_stale_ctl(monkeypatch)
 
 
 @pytest.mark.usefixtures("as_athlete")
+async def test_summary_waits_for_ctl_to_include_work_completed_after_the_snapshot(monkeypatch):
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Ends today",
+        plan_type="weekly",
+        start_date=TODAY - timedelta(days=6),
+        end_date=TODAY,
+    )
+    done = _prescription(TODAY, 100, status="completed").model_copy(
+        update={"actual_activity_id": "activity-1"}
+    )
+    # Yesterday's snapshot does not include today's ride; counting it as zero would
+    # project a CTL drop the athlete did not have.
+    monkeypatch.setattr(api_index, "repo", LoadRepository(plan, [done]))
+
+    response = await _post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    assert "active_plan_load_check" not in response.json()["load_progression"]
+
+
+@pytest.mark.usefixtures("as_athlete")
 async def test_summary_does_not_project_across_days_before_a_future_plan(monkeypatch) -> None:
     class FuturePlan(LoadRepository):
         async def list_plan_workouts(self, plan_id: str, *, since: date | None = None):

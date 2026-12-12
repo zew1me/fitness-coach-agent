@@ -2967,7 +2967,13 @@ async def _active_plan_load_check(
         logger.warning("active plan load check unavailable plan_id=%s", plan.id, exc_info=True)
         return None
     workouts = [w for w in workouts if w.workout_date <= plan.end_date]
-    if not workouts:
+    # Work completed after the snapshot carries load the baseline does not include yet
+    # (resolving a workout does not recompute CTL, and an athlete-confirmed one may
+    # have no activity). Counting it as zero would project a drop; wait for the
+    # snapshot to cover it. Skipped workouts really are zero load.
+    if not workouts or any(
+        w.status == "completed" or w.actual_activity_id is not None for w in workouts
+    ):
         return None
     plan_start = plan.start_date
     first_week, first_day = divmod((start - plan_start).days, DAYS_PER_WEEK)
