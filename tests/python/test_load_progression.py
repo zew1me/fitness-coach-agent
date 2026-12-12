@@ -215,6 +215,13 @@ def test_assessment_separates_a_small_ramp_from_maintenance() -> None:
     assert check["assessment"] == "below_band"
 
 
+def test_assessment_uses_the_band_at_the_start_of_each_build_week() -> None:
+    # Once the first week moves CTL from 44 to 48, +7 is inside the higher band.
+    weekly = [weekly_tss_for_ramp(ctl, ramp) for ctl, ramp in [(44, 4), (48, 7), (55, 7)]]
+    check = assess_planned_weeks(weekly, current_ctl=44, target_ctl=None, available_hours=18)
+    assert check["assessment"] == "building_in_band"
+
+
 @pytest.mark.parametrize("target_ctl", [None, 40])
 def test_assessment_flags_overshoot_even_if_goal_reached(target_ctl) -> None:
     overshoot = assess_planned_weeks(

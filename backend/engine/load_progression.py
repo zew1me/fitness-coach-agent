@@ -339,18 +339,22 @@ class PlannedWeekCheck:
 
 
 def _assessment_for(
-    build_ramps: list[float], band: RampBand, *, availability_capped: bool
+    build_weeks: list[PlannedWeekCheck], *, availability_capped: bool
 ) -> PlanAssessment:
-    if not build_ramps:
+    if not build_weeks:
         return "maintenance"
-    mean_ramp = sum(build_ramps) / len(build_ramps)
-    if max(build_ramps) > band.high + 1:
+    # The band changes when the projected CTL crosses 45, just as in generation.
+    ramps_and_bands = [(week.ctl_change, ctl_ramp_band(week.start_ctl)) for week in build_weeks]
+    if any(ramp > band.high + 1 for ramp, band in ramps_and_bands):
         return "above_band"
+    total_ramp = sum(ramp for ramp, _ in ramps_and_bands)
+    mean_ramp = total_ramp / len(build_weeks)
     if mean_ramp < -_MAINTENANCE_RAMP:
         return "below_maintenance"
     if mean_ramp < _MAINTENANCE_RAMP:
         return "maintenance"
-    if mean_ramp >= band.low * _ON_BAND_TOLERANCE or availability_capped:
+    minimum_total_ramp = sum(band.low for _, band in ramps_and_bands) * _ON_BAND_TOLERANCE
+    if total_ramp >= minimum_total_ramp or availability_capped:
         return "building_in_band"
     return "below_band"
 
@@ -391,7 +395,6 @@ def assess_planned_weeks(  # noqa: PLR0913
         previous = planned
 
     build_weeks = [check for check in checks if not check.reduced]
-    build_ramps = [check.ctl_change for check in build_weeks]
     goal_reached = target_ctl is not None and ctl >= target_ctl - 0.5
     built_to_goal = goal_reached and target_ctl is not None and start_ctl < min(target_ctl, ctl)
     at_cap = all(cap * 0.95 <= check.planned_tss <= cap for check in build_weeks)
@@ -399,7 +402,7 @@ def assess_planned_weeks(  # noqa: PLR0913
         cap < weekly_tss_for_ramp(check.start_ctl, ctl_ramp_band(check.start_ctl).low)
         for check in build_weeks
     )
-    assessment = _assessment_for(build_ramps, band, availability_capped=availability_capped)
+    assessment = _assessment_for(build_weeks, availability_capped=availability_capped)
     if not weekly_tss or all(value <= 0 for value in weekly_tss):
         assessment = "unscored"
     elif built_to_goal and assessment != "above_band":
