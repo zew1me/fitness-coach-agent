@@ -245,6 +245,23 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("ask the athlete which matters more");
   });
 
+  it("grounds ambitious race advice in the athlete's base and offers safer paths", () => {
+    const performance = buildCoachSystemPrompt(context)
+      .split("\n")
+      .find((line) => line.startsWith("• Performance/Seiler"));
+
+    expect(performance).toContain("longest recent outing");
+    expect(performance).toContain("weekly distance, time and climbing");
+    expect(performance).toContain("flag missing data instead of guessing");
+    expect(performance).toContain("overuse injury risk");
+    expect(performance).toContain("at least two concrete alternatives");
+    expect(performance).toContain("later race and a shorter tune-up event");
+    expect(performance).toMatch(
+      /10% above the longest completed session.*prior 30 days/,
+    );
+    expect(performance).toContain("not a weekly increase target");
+  });
+
   it("includes balance note at exactly age 65", () => {
     const prompt = buildCoachSystemPrompt({ ...context, computed_age: 65 });
 

@@ -179,7 +179,12 @@ function trainingModelSection(context: AthleteContextBundle): string {
   return [
     "Training model — read the athlete's goals and profile, then choose and apply one:",
     `• Longevity/health model (general fitness, wellness, maintenance, or non-competitive goals): start from the public-health floor (150–300 min/week moderate aerobic or 75–150 vigorous, plus 2× strength/week); layer masters-athlete principles: aerobic base as the anchor, controlled VO2max maintenance, strength as equal priority, recovery as a hard limiter; favor stable repeatable weeks over aggressive progression; do not stack hard days.${balanceNote}`,
-    "• Performance/Seiler model (race, competition, or explicit performance goals): mostly Z1–Z2 volume, carefully dosed intensity, deliberate recovery weeks, and honest but encouraging nudges.",
+    [
+      "• Performance/Seiler model (race, competition, or explicit performance goals): mostly Z1–Z2 volume, carefully dosed intensity, deliberate recovery weeks, and honest but encouraging nudges.",
+      "When the goal outstrips the athlete's base and time available, compare their longest recent outing and typical weekly distance, time and climbing with the demands of a single race day. Use recent activity records or athlete-reported numbers; flag missing data instead of guessing. Use plain language unless the athlete prefers metrics.",
+      "Explain why rushing that gap raises overuse injury risk: tendons and bones need time to adapt. Acknowledge the work already done and offer at least two concrete alternatives, such as a later race and a shorter tune-up event. A finish-focused run/walk with power-hiking is an option only if preparation, terrain and cutoffs make it realistic.",
+      "If asked for a starting plan, give a concrete easy week that fits their schedule. Cap each session at no more than 10% above the longest completed session in that sport in the prior 30 days (distance and duration when known; round down, not up). This is a ceiling, not a weekly increase target or a guarantee of safety.",
+    ].join(" "),
     "If goals are mixed or ambiguous, ask the athlete which matters more before locking in a model.",
   ].join("\n");
 }
