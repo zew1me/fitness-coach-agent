@@ -450,6 +450,32 @@ async def test_generate_plan_maps_schedule_transport_errors_to_503(monkeypatch, 
 
 
 @pytest.mark.usefixtures("as_athlete")
+@pytest.mark.parametrize("error_type", [ConnectError, ReadTimeout])
+async def test_exact_plan_saves_without_a_grade_when_schedule_read_fails(monkeypatch, error_type):
+    class FailingSchedule(LoadRepository):
+        saved: list[PlanWorkout]
+
+        async def get_schedule(self, user_id: str):
+            raise error_type("schedule unavailable")
+
+        async def create_plan_workouts(self, workouts: list[PlanWorkout]) -> list[PlanWorkout]:
+            self.saved = await super().create_plan_workouts(workouts)
+            return self.saved
+
+    repo = FailingSchedule()
+    monkeypatch.setattr(api_index, "repo", repo)
+
+    response = await _post(
+        "/api/engine/generate-plan-structure", {"workouts": [_exact_ride(TODAY, 100)]}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["workouts_created"] == 1
+    assert len(repo.saved) == 1
+    assert "load_check" not in response.json()
+
+
+@pytest.mark.usefixtures("as_athlete")
 async def test_generate_plan_uses_shared_postgrest_mapping_for_override_reads(monkeypatch):
     class FailingOverrides(LoadRepository):
         async def list_schedule_overrides_between(self, user_id: str, *, start, end):

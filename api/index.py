@@ -3491,6 +3491,25 @@ async def _load_plan_schedule(user_id: str) -> ScheduleAvailability | None:
         raise HTTPException(status_code=503, detail="Failed to persist training plan.") from exc
 
 
+async def _schedule_for_exact_plan_grade(
+    user_id: str,
+) -> tuple[ScheduleAvailability | None, bool]:
+    """Schedule for grading an exact plan, and whether grading can proceed.
+
+    Exact plans save the submitted workouts verbatim; the schedule only feeds the
+    load_check. A transport failure skips the grade instead of failing the save.
+    """
+    try:
+        return await repo.get_schedule(user_id), True
+    except httpx.HTTPError:
+        logger.warning(
+            "generate_plan: schedule unavailable; skipping load check user_id=%s",
+            user_id,
+            exc_info=True,
+        )
+        return None, False
+
+
 async def _load_plan_overrides(user_id: str, *, start: date, end: date) -> list[ScheduleOverride]:
     try:
         return await repo.list_schedule_overrides_between(user_id, start=start, end=end)
@@ -3630,14 +3649,13 @@ async def generate_plan_structure(  # noqa: C901
     )
 
     explicit_entries = payload.workouts
-    schedule = (
-        await _load_plan_schedule(user_id)
-        if explicit_entries is None or latest_load is not None
-        else None
-    )
-    needs_density = (
-        training_model == "performance" if explicit_entries is None else latest_load is not None
-    )
+    grade_explicit = explicit_entries is not None and latest_load is not None
+    schedule: ScheduleAvailability | None = None
+    if explicit_entries is None:
+        schedule = await _load_plan_schedule(user_id)
+    elif grade_explicit:
+        schedule, grade_explicit = await _schedule_for_exact_plan_grade(user_id)
+    needs_density = training_model == "performance" if explicit_entries is None else grade_explicit
     load_inputs = _load_inputs(
         profile=profile,
         schedule=schedule,
@@ -3655,9 +3673,10 @@ async def generate_plan_structure(  # noqa: C901
             target_goal=target_goal,
         )
         skeleton = None
-        load_check = _explicit_plan_load_check(
-            explicit_entries, start=plan.start_date, inputs=load_inputs
-        )
+        if grade_explicit:
+            load_check = _explicit_plan_load_check(
+                explicit_entries, start=plan.start_date, inputs=load_inputs
+            )
     else:
         plan, plan_sport, skeleton = _build_composed_training_plan(
             user_id=user_id,
