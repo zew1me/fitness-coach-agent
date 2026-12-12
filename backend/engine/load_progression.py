@@ -372,10 +372,11 @@ def assess_planned_weeks(  # noqa: PLR0913
     stated availability can be reported as building in band, but only if it builds.
     The availability limit is reported even if the plan only holds or loses CTL.
     """
-    band = ctl_ramp_band(max(0.0, current_ctl))
+    start_ctl = max(0.0, current_ctl)
+    band = ctl_ramp_band(start_ctl)
     cap = max(0.0, available_hours) * clamp_tss_per_hour(tss_per_hour)
     checks: list[PlannedWeekCheck] = []
-    ctl = max(0.0, current_ctl)
+    ctl = start_ctl
     previous: float | None = None
     for index, planned in enumerate(weekly_tss, start=1):
         reduced = previous is not None and planned <= previous * _REDUCED_WEEK_RATIO
@@ -389,13 +390,14 @@ def assess_planned_weeks(  # noqa: PLR0913
     build_weeks = [check for check in checks if not check.reduced]
     build_ramps = [check.ctl_change for check in build_weeks]
     goal_reached = target_ctl is not None and ctl >= target_ctl - 0.5
+    built_to_goal = goal_reached and target_ctl is not None and start_ctl < min(target_ctl, ctl)
     availability_capped = bool(build_weeks) and all(
         check.planned_tss >= cap * 0.95 for check in build_weeks
     )
     assessment = _assessment_for(build_ramps, band, availability_capped=availability_capped)
     if not weekly_tss or all(value <= 0 for value in weekly_tss):
         assessment = "unscored"
-    elif goal_reached and assessment != "above_band":
+    elif built_to_goal and assessment != "above_band":
         assessment = "building_in_band"
 
     longest_run = run = 0

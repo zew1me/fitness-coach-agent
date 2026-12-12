@@ -207,6 +207,25 @@ def test_assessment_flags_overshoot_even_if_goal_reached(target_ctl) -> None:
     assert overshoot["assessment"] == "above_band"
 
 
+@pytest.mark.parametrize(
+    ("weekly_tss", "expected"), [(350, "maintenance"), (240, "below_maintenance")]
+)
+def test_assessment_preserves_holding_or_decline_when_already_above_goal(weekly_tss, expected):
+    check = assess_planned_weeks(
+        [weekly_tss] * 3, current_ctl=50, target_ctl=40, available_hours=10, tss_per_hour=60
+    )
+    assert check["projected_end_ctl"] >= 40
+    assert check["assessment"] == expected
+
+
+def test_a_smaller_positive_ramp_that_reaches_the_goal_is_accepted() -> None:
+    check = assess_planned_weeks(
+        [weekly_tss_for_ramp(39, 1)], current_ctl=39, target_ctl=40, available_hours=10
+    )
+    assert check["projected_end_ctl"] == 40
+    assert check["assessment"] == "building_in_band"
+
+
 def test_assessment_flags_missing_reduced_weeks() -> None:
     endless = assess_planned_weeks(
         [300, 320, 340, 360, 380], current_ctl=35.7, target_ctl=None, available_hours=10
