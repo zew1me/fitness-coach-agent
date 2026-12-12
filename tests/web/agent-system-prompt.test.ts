@@ -417,6 +417,40 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("No coaching-memory follow-up is due this turn.");
   });
 
+  it("grounds bare-name routine recaps in the saved order and variations (#672)", () => {
+    const statement =
+      "Personal Pre-Ride Three in order: 1. Step-ups (low box), 2. Bent-knee calf raises, 3. Banded bridges.";
+    const prompt = buildLeadCoachPrompt(
+      context,
+      [],
+      [
+        memoryRecord({
+          id: "pre-ride-three",
+          category: "preference",
+          statement,
+        }),
+      ],
+    );
+
+    // Legacy routines are ordinary preferences, not pinned or due follow-ups.
+    const data = /^<coaching_memory_data>(.*)<\/coaching_memory_data>$/m.exec(
+      prompt,
+    )?.[1];
+    expect(JSON.parse(data ?? "null")).toMatchObject({
+      pinned: [],
+      active: [{ id: "pre-ride-three", category: "preference", statement }],
+    });
+    expect(prompt).toContain("even when the athlete refers to it only by name");
+    expect(prompt).toContain(
+      "one numbered entry per saved item, in exactly the saved order",
+    );
+    expect(prompt).toContain(
+      "Keep exercise names and personal modifications as written",
+    );
+    expect(prompt).toContain("not from activity logs or a published version");
+    expect(prompt).toContain("rather than filling gaps from general knowledge");
+  });
+
   it("distinguishes a due follow-up omitted by the budget from no due follow-up", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-23T15:30:00Z"));
