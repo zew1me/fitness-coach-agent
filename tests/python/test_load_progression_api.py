@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient, ConnectError, ReadTimeout
+from postgrest.exceptions import APIError as PostgRESTAPIError
 
 import api.index as api_index
 from backend.models.auth import UserContext
@@ -182,6 +183,20 @@ async def test_generate_plan_maps_schedule_transport_errors_to_503(monkeypatch, 
 
     assert response.status_code == 503
     assert response.json() == {"detail": "Failed to persist training plan."}
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_generate_plan_uses_shared_postgrest_mapping_for_override_reads(monkeypatch):
+    class FailingOverrides(LoadRepository):
+        async def list_schedule_overrides_between(self, user_id: str, *, start, end):
+            raise PostgRESTAPIError({"code": "22P02", "message": "invalid input"})
+
+    monkeypatch.setattr(api_index, "repo", FailingOverrides())
+
+    response = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Invalid request."}
 
 
 @pytest.mark.usefixtures("as_athlete")

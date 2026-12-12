@@ -3355,8 +3355,8 @@ async def _load_plan_overrides(user_id: str, *, start: date, end: date) -> list[
         return await repo.list_schedule_overrides_between(user_id, start=start, end=end)
     except RepositoryNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except (PostgRESTAPIError, httpx.HTTPError, RuntimeError, ValueError) as exc:
-        logger.exception("generate_plan: failed to load schedule user_id=%s", user_id)
+    except httpx.HTTPError as exc:
+        logger.exception("generate_plan: failed to load schedule overrides user_id=%s", user_id)
         raise HTTPException(status_code=503, detail="Failed to persist training plan.") from exc
 
 
