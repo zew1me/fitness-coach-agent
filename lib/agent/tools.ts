@@ -111,6 +111,18 @@ const thresholdInputSchema = z.object({
   test_power_watts: z.number().int().positive().nullable(),
 });
 
+const hrvReadingSchema = z.object({
+  log_date: z.iso.date(),
+  rmssd_ms: z.number().positive().max(500),
+});
+
+const hrvBaselineInputSchema = z.object({
+  as_of_date: z.iso.date().nullable(),
+  baseline_window_days: z.number().int().min(14).max(90).nullable(),
+  readings: z.array(hrvReadingSchema).nullable(),
+  rolling_window_days: z.number().int().min(3).max(14).nullable(),
+});
+
 const halfSummarySchema = z.object({
   avg_hr_bpm: z.number().min(30).max(240),
   avg_power_watts: z.number().positive().max(2000),
@@ -440,5 +452,9 @@ export const coachToolDefinitions = {
   analyze_aerobic_decoupling: defineTool(
     "Compute aerobic decoupling (Pa:HR), HR-to-power slope, and an LT1 power estimate from steady aerobic sessions. Pass either first_half and second_half (with optional total_duration_seconds) or time-ordered segments (>=2) for one session, and/or sessions (>=2 steady sessions of >=30 min) to bracket LT1 at the 5% drift threshold. Pass null for unused fields.",
     aerobicDecouplingInputSchema,
+  ),
+  analyze_hrv_baseline: defineTool(
+    "Analyze personal HRV baseline z-scores, smallest worthwhile change (SWC) bounds, and time-aware EWMAs from daily RMSSD readings. Pass readings: null to load the athlete's stored recovery logs, and null for window fields to use the 28-day baseline and 7-day rolling defaults. Interpret HRV alongside sleep, resting HR, soreness, and mood rather than cutting load on HRV alone.",
+    hrvBaselineInputSchema,
   ),
 } as const;
