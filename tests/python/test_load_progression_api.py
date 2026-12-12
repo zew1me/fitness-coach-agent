@@ -334,6 +334,51 @@ async def test_density_transport_error_keeps_summary_with_default_density(monkey
     assert response.json()["load_progression"]["tss_per_hour"] == 50.0
 
 
+def _exact_ride(day: date, tss: float) -> dict[str, Any]:
+    return {
+        "description": None,
+        "phase_name": "Build",
+        "sport": "cycling",
+        "target_distance_meters": None,
+        "target_duration_minutes": 60,
+        "target_tss": tss,
+        "title": "Ride",
+        "workout_date": day.isoformat(),
+        "workout_type": "endurance",
+    }
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_exact_plan_grade_uses_the_final_week_actual_days(monkeypatch) -> None:
+    monkeypatch.setattr(api_index, "repo", LoadRepository())
+
+    one_day = await _post(
+        "/api/engine/generate-plan-structure", {"workouts": [_exact_ride(TODAY, 100)]}
+    )
+
+    assert one_day.status_code == 200, one_day.text
+    check = one_day.json()["load_check"]
+    # 100 TSS over one day, not spread across an invented seven-day week.
+    assert check["weeks"] == [
+        {
+            "week": 1,
+            "days": 1,
+            "planned_tss": 100,
+            "projected_ctl_change": 1.4,
+            "reduced_week": False,
+        }
+    ]
+    assert check["assessment"] == "unscored"
+
+    full_week = await _post(
+        "/api/engine/generate-plan-structure",
+        {"workouts": [_exact_ride(TODAY, 200), _exact_ride(TODAY + timedelta(days=6), 200)]},
+    )
+
+    assert full_week.status_code == 200, full_week.text
+    assert full_week.json()["load_check"]["weeks"][0]["days"] == 7
+
+
 @pytest.mark.usefixtures("as_athlete")
 async def test_explicit_plan_response_grades_weekly_load(monkeypatch) -> None:
     monkeypatch.setattr(api_index, "repo", LoadRepository())

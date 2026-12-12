@@ -2789,20 +2789,21 @@ def _explicit_plan_load_check(
     entries: list[ExplicitPlanWorkoutRequest], *, start: date, inputs: _LoadInputs
 ) -> dict[str, object] | None:
     """Grade a hand-written plan's weekly TSS against the ramp band (same-turn feedback)."""
-    from backend.engine.load_progression import assess_planned_weeks
+    from backend.engine.load_progression import DAYS_PER_WEEK, assess_planned_weeks
 
-    if not inputs.has_load:
+    if not inputs.has_load or not entries:
         return None
-    weekly: dict[int, float] = {}
+    # The plan ends on its last workout, so its final week may be shorter than seven
+    # days; grade it the same way the active-plan check grades the saved plan.
+    last_week, last_day = divmod((max(e.workout_date for e in entries) - start).days, DAYS_PER_WEEK)
+    totals = [0.0] * (last_week + 1)
+    week_days = [DAYS_PER_WEEK] * last_week + [last_day + 1]
     unscored = 0
     for entry in entries:
-        week = (entry.workout_date - start).days // 7
-        weekly.setdefault(week, 0.0)
         if entry.target_tss is not None:
-            weekly[week] += entry.target_tss
+            totals[(entry.workout_date - start).days // DAYS_PER_WEEK] += entry.target_tss
         elif _expects_tss(entry.sport, entry.workout_type):
             unscored += 1
-    totals = [weekly.get(week, 0.0) for week in range(max(weekly) + 1)] if weekly else []
     return assess_planned_weeks(
         totals,
         current_ctl=inputs.current_ctl,
@@ -2810,6 +2811,7 @@ def _explicit_plan_load_check(
         available_hours=inputs.available_hours,
         tss_per_hour=inputs.tss_per_hour,
         unscored_sessions=unscored,
+        week_days=week_days,
     )
 
 
