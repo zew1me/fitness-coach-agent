@@ -259,10 +259,18 @@ async def test_generate_plan_uses_shared_postgrest_mapping_for_override_reads(mo
 
 @pytest.mark.usefixtures("as_athlete")
 @pytest.mark.parametrize(
-    ("ctl", "event", "expected"),
-    [(42, False, [4, 8, 12]), (10, False, [3, 6, 9, 12]), (10, True, [3, 6, 9])],
+    ("ctl", "weeks_to_event", "expected"),
+    [
+        (42, None, [4, 8, 12]),
+        (10, None, [3, 6, 9, 12]),
+        (10, 13, [3, 6, 9]),
+        (42, 19, [4, 8, 12, 16]),
+        (10, 17, [3, 6, 9, 12, 15]),
+    ],
 )
-async def test_legacy_plan_repeats_calibrated_recovery_blocks(monkeypatch, ctl, event, expected):
+async def test_legacy_plan_repeats_calibrated_recovery_blocks(
+    monkeypatch, ctl, weeks_to_event, expected
+):
     class LegacyLoad(LoadRepository):
         async def get_latest_load(self, user_id: str, sport: str | None = None):
             load = await super().get_latest_load(user_id, sport)
@@ -273,7 +281,11 @@ async def test_legacy_plan_repeats_calibrated_recovery_blocks(monkeypatch, ctl, 
             goals = await super().list_active_goals(user_id)
             return [
                 goals[0].model_copy(
-                    update={"target_date": TODAY + timedelta(weeks=13) if event else None},
+                    update={
+                        "target_date": TODAY + timedelta(weeks=weeks_to_event)
+                        if weeks_to_event is not None
+                        else None,
+                    },
                 )
             ]
 

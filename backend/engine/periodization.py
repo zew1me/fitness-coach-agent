@@ -197,7 +197,7 @@ def _event_periodization(
     week = 1
     tss = starting_weekly_tss
 
-    # Insert recovery weeks into base and build
+    # Count recovery weeks across phase boundaries; taper already reduces volume.
     def _add_phase(name: str, weeks: int, tss_start: float) -> float:
         if weeks <= 0:
             return tss_start
@@ -207,8 +207,7 @@ def _event_periodization(
 
         for w in range(weeks):
             actual_week = block_start + w
-            # Insert recovery week every N weeks (not in taper/peak)
-            if name.lower() in ("base", "build") and actual_week % recovery_week_frequency == 0:
+            if name != "taper" and actual_week % recovery_week_frequency == 0:
                 phases.append(
                     PhasePlan(
                         name="Recovery",
