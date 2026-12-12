@@ -1014,6 +1014,13 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       acknowledgement: "Thanks, I'll keep track of that information.",
     },
     {
+      toolName: "analyze_w_prime_balance",
+      output:
+        "An error occurred while running the tool. Please try again. Error: critical power is out of range",
+      acknowledgement:
+        "I couldn't finish the reply to your W' balance request.",
+    },
+    {
       toolName: "analyze_aerobic_decoupling",
       output:
         "Request failed (422): Segment analysis needs at least two segments.",
