@@ -290,6 +290,7 @@ export async function runCoachTurn(
     logger: capturingLogger(logs, deps.verbose),
     messages: modelMessages,
     messagesAreModelSelected: true,
+    persistedUserMessageId: messageId,
     signal: controller.signal,
     streamErrorMessage: STREAM_ERROR_MESSAGE,
     timeZone: request.timeZone,

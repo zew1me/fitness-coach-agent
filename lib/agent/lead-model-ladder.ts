@@ -8,11 +8,10 @@ import {
   type RunStreamEvent,
 } from "@openai/agents";
 import * as Sentry from "@sentry/nextjs";
-import type { UIMessage, UIMessageStreamWriter } from "ai";
+import type { UIMessageStreamWriter } from "ai";
 
 import type { Logger } from "../logger";
 
-import { toAgentInputItems } from "./agent-input";
 import { writeAgentStreamEvent } from "./agent-stream";
 import {
   createAgentCoachTools,
@@ -22,7 +21,6 @@ import {
   oldestDueFollowUp,
   type CoachingMemoryRecord,
 } from "./coaching-memory";
-import type { DurableCompactionSession } from "./durable-compaction-session";
 import {
   modelCircuitBreaker,
   type ModelAdmission,
@@ -91,13 +89,13 @@ type LeadTurn = {
   coachingMemory: CoachingMemoryRecord[];
   context: AthleteContextBundle;
   durableFallbackBaseline: AgentInputItem[] | undefined;
-  durableSession: DurableCompactionSession | undefined;
+  durableSession: SupabaseAgentSession | undefined;
   extraHeaders: Record<string, string> | undefined;
+  incoming: AgentInputItem[];
   lifecycle: LeadTurnState;
   logger: Logger;
   reports: SpecialistReport[];
   runContext: CoachAgentRunContext;
-  selectedMessages: UIMessage[];
   tavilyTools: Tool<CoachAgentRunContext>[];
   timeZone: string | undefined;
   traceGroupId: string;
@@ -138,6 +136,9 @@ function buildToolAcknowledgement(toolName: string | undefined): string {
   const acknowledgements: Record<string, string> = {
     adjust_plan:
       "I've adjusted your plan. Want to review the changes or tune anything else?",
+    // The call marker alone does not tell us whether the analysis succeeded.
+    analyze_aerobic_decoupling:
+      "I couldn't provide an aerobic decoupling summary.",
     calculate_zones: "Ok I've made some tweaks to your targets.",
     estimate_thresholds:
       "Thanks, I've factored the data you've shared into my notes.",
@@ -443,17 +444,13 @@ async function attemptLeadTier(
     tracingDisabled: false,
     workflowName: "fitness-coach-turn",
   });
-  const result = await runner.run(
-    lead,
-    toAgentInputItems(turn.selectedMessages),
-    {
-      context: turn.runContext,
-      maxTurns: MAX_COACH_TURNS,
-      signal: turn.lifecycle.effectiveSignal,
-      ...(turn.durableSession ? { session: turn.durableSession } : {}),
-      stream: true,
-    },
-  );
+  const result = await runner.run(lead, turn.incoming, {
+    context: turn.runContext,
+    maxTurns: MAX_COACH_TURNS,
+    signal: turn.lifecycle.effectiveSignal,
+    ...(turn.durableSession ? { session: turn.durableSession } : {}),
+    stream: true,
+  });
   await drainLeadStream(turn, result, progress);
   recordStageUsage("lead", result.state.usage, turn.logger);
 
@@ -527,10 +524,8 @@ function annotateActiveSpanWithTier(tier: ModelTier): void {
   }
 }
 
-// A durable turn's history can be too large for the model even when compaction
-// ran or was skipped: responses.compact keeps every user message, so it cannot
-// shrink a user-heavy window. Retry once without stored history, the same
-// stateless mode durable-session setup degrades to, before anything streamed.
+// Even head+tail compaction cannot fit an indivisible oversized turn. Retry
+// once without stored history, before anything streamed or a tool ran.
 function canRetryStatelessly(
   turn: LeadTurn,
   progress: AttemptProgress,

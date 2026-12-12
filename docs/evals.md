@@ -165,10 +165,11 @@ fixture. Never set `user_id`; the harness supplies it.
   `verbatim-consented` sample. Real athlete data belongs in the [private fixture
   store](#private-fixture-store) and a scenario that needs it declares
   `requires: [private_data]`.
-- **Compacted history:** a real compaction item is opaque, encrypted model output and
-  cannot be synthesized. `data-heavy-competitor-compacted` instead stores only the
-  athlete's messages in `model_state_items`, matching what compaction keeps verbatim,
-  and carries the earlier agreement in coaching memory.
+- **Compacted history:** `data-heavy-competitor-compacted` seeds a small replay window
+  with earlier facts available only in coaching memory. It does not run compaction.
+  `compaction/limber-11-head-tail` instead crosses the actual 60k trigger with an old,
+  user-only replay window. It checks exact recall, memory extraction, the unchanged
+  transcript, and that the next turn does not compact again.
 - **Attachments & `activity_files`:** turns may attach files under `evals/assets/`.
   Images (`image/*`) are inlined as `data:` URLs (and redacted from stored
   trajectories) and preprocessed via `/api/engine/analyze-screenshot`, matching the chat
