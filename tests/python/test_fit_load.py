@@ -4,6 +4,8 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+import api.index as api_index
+from backend.engine.gpx_parser import ParsedActivity
 from backend.engine.tss import normalized_power_from_records
 from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.training import Activity
@@ -92,6 +94,53 @@ async def test_scoring_picks_only_sport_appropriate_inputs(sport: str, method: s
             activity.activity_summary["thresholds_used"]["sport_threshold_id"]
             == "threshold-history"
         )
+
+
+@pytest.mark.parametrize(
+    ("discipline", "pace", "method"),
+    [
+        ("running", 360, "tss_pace"),
+        ("inline_skating", None, "tss_hr"),
+        ("cross_country_skiing", None, "tss_hr"),
+    ],
+)
+async def test_running_bucket_does_not_turn_non_running_pace_into_tss(
+    monkeypatch: pytest.MonkeyPatch, discipline: str, pace: int | None, method: str
+) -> None:
+    parsed = ParsedActivity(
+        sport="running",
+        declared_sport=discipline,
+        activity_date=_START.date(),
+        started_at=_START,
+        duration_seconds=3600,
+        distance_meters=10_000,
+        avg_hr_bpm=150,
+        fit_session_count=1,
+    )
+    monkeypatch.setattr(api_index, "_parse_uploaded_activity_file", lambda *_: parsed)
+    activity = api_index._build_uploaded_activity_or_course(
+        user_id="athlete",
+        filename="workout.fit",
+        content_type="application/vnd.garmin.fit",
+        object_key="users/athlete/workout.fit",
+        public_url=None,
+        file_bytes=b"fit",
+    )
+    assert isinstance(activity, Activity)
+    assert activity.sport == "running"
+    assert activity.avg_pace_sec_per_km == pace
+
+    repo = AsyncMock(spec=SupabaseRepository)
+    repo.get_sport_threshold_on_or_before.return_value = SportThreshold(
+        user_id="athlete", sport="running", effective_from=_START.date(), lt2_pace_sec_per_km=300
+    )
+    repo.get_athlete_profile.return_value = AthleteProfile(
+        user_id="athlete", resting_hr_bpm=50, max_hr_bpm=190
+    )
+    scored = await score_uploaded_fit(repo, activity, _NOW)
+    assert scored.activity_summary["load"]["method"] == method
+    if pace is None:
+        repo.get_sport_threshold_on_or_before.assert_not_awaited()
 
 
 async def test_scoring_falls_back_to_hr_when_no_effective_ftp() -> None:

@@ -78,7 +78,7 @@ from backend.engine.hrv_baseline import (
     HrvReading,
     analyze_hrv_baseline,
 )
-from backend.engine.sport import normalize_sport
+from backend.engine.sport import normalize_sport, supports_running_pace
 from backend.logging_config import configure_logging
 from backend.models.athlete import (
     AthleteProfile as _AthleteProfile,
@@ -2248,8 +2248,11 @@ _MAX_FIT_RUNNING_PACE_SEC_KM = 3600
 
 
 def _fit_running_pace(parsed: ParsedActivity) -> int | None:
+    # Skating and skiing share the running load bucket but not its pace threshold.
+    if not supports_running_pace(parsed.declared_sport):
+        return None
     duration, distance = parsed.duration_seconds, parsed.distance_meters
-    if parsed.sport != "running" or not duration or distance is None or distance < 1:
+    if not duration or distance is None or distance < 1:
         return None
     pace = duration * 1000 / distance
     # Reject corrupt/trivial distances rather than treating them as running efforts.

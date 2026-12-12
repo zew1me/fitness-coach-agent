@@ -3,11 +3,12 @@
 New single-session FIT recordings use the same scoring path for a standalone file and a ZIP
 member. Cycling uses device-reported normalized power when present, or 30-second rolling
 power from sufficiently dense one-second records. Missing samples are not zero, and rolling
-windows never span a gap. Running uses average pace (not grade-adjusted pace) when a running
-threshold is available. With neither input pair, the upload can use average HR and the athlete's
-profile HR bounds. Multisport FITs, unusable dates, and missing inputs leave TSS null rather
-than claiming zero load. See `activity_summary.load` for the method or unscored reason and
-`thresholds_used` for the inputs.
+windows never span a gap. Actual runs use average pace (not grade-adjusted pace) when a
+running threshold is available. Skating and skiing share the running load bucket but do not
+use running pace thresholds. Without a sport-specific input pair, the upload can use average
+HR and the athlete's profile HR bounds. Multisport FITs, unusable dates, and missing inputs
+leave TSS null rather than claiming zero load. See `activity_summary.load` for the method or
+unscored reason and `thresholds_used` for the inputs.
 
 Sport thresholds are looked up as of the activity's recorded date, including superseded
 versions. The coach can save explicitly reported cycling FTP through `record_cycling_ftp`.
