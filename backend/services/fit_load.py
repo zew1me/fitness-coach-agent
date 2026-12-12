@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -23,13 +23,21 @@ from backend.repos.supabase_repo import (
 logger = logging.getLogger(__name__)
 
 
-async def score_uploaded_fit(repo: SupabaseRepository, activity: Activity, today: date) -> Activity:
+async def score_uploaded_fit(
+    repo: SupabaseRepository, activity: Activity, now: datetime
+) -> Activity:
     """Score when evidence is available; an optional context-read failure must not lose a file."""
     if not (duration := activity.duration_seconds) or duration < 0:
         return with_fit_load(activity, reason="missing_duration")
     if (activity.raw_extraction or {}).get("fit_session_count") != 1:
         return with_fit_load(activity, reason="unsupported_fit_session_count")
-    if activity.started_at is None or activity.activity_date > today:
+    if (started_at := activity.started_at) is None:
+        return with_fit_load(activity, reason="unusable_activity_date")
+    # FIT timestamps can be naive UTC; activity_date separately uses the device's
+    # local offset, so an already-completed ride can be dated tomorrow in UTC.
+    if started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=UTC)
+    if started_at > now:
         return with_fit_load(activity, reason="unusable_activity_date")
 
     try:

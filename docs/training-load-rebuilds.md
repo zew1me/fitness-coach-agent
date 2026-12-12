@@ -21,7 +21,9 @@ Changing FTP does not rewrite existing activity TSS.
 An activity write that changes stored load, its date, or its sport transactionally queues
 the affected sport series and the aggregate series. An upload with scored activity tries to
 rebuild outstanding series after persistence (once for the whole ZIP). A response with
-`load_rebuild: "pending"` still means the activity was saved. A later scored upload, a read
+`load_rebuild: "pending"` still means the activity was saved. An athlete-local date one day
+ahead of UTC can be scored, but its snapshots stay pending until that date is due in UTC.
+A later scored upload, a read
 of the affected series by the coach, or the manual endpoint below retries outstanding work.
 There is no background worker. A coach read does not offer an older snapshot as current when
 a due rebuild fails or remains incomplete.

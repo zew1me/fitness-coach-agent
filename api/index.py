@@ -2378,19 +2378,32 @@ async def process_uploaded_file_endpoint(
         )
     except DuplicateActivityUploadError as exc:
         raise HTTPException(status_code=409, detail=_duplicate_upload_detail(exc)) from exc
-    if _has_scored_activity(result):
-        result["load_rebuild"] = await _refresh_uploaded_load(user_context.user_id)
+    if rebuild := await _refresh_uploaded_load(user_context.user_id, [result]):
+        result["load_rebuild"] = rebuild
     return result
 
 
-def _has_scored_activity(result: Mapping[str, object]) -> bool:
+def _scored_activity_date(result: Mapping[str, object]) -> date | None:
     activity = result.get("activity")
-    return isinstance(activity, dict) and cast(dict[str, object], activity).get("tss") is not None
+    if not isinstance(activity, dict):
+        return None
+    fields = cast(dict[str, object], activity)
+    day = fields.get("activity_date")
+    return (
+        date.fromisoformat(day) if fields.get("tss") is not None and isinstance(day, str) else None
+    )
 
 
-async def _refresh_uploaded_load(user_id: str) -> str:
-    complete = await repo.refresh_training_load(user_id, date.today())
-    return "updated" if complete else "pending"
+async def _refresh_uploaded_load(user_id: str, results: list[dict[str, object]]) -> str | None:
+    latest = max(
+        (day for entry in results if (day := _scored_activity_date(entry)) is not None),
+        default=None,
+    )
+    if latest is None:
+        return None
+    today = datetime.now(UTC).date()
+    complete = await repo.refresh_training_load(user_id, today)
+    return "updated" if complete and latest <= today else "pending"
 
 
 def _duplicate_upload_detail(exc: DuplicateActivityUploadError) -> dict[str, str]:
@@ -2826,8 +2839,8 @@ async def process_uploaded_zip_endpoint(
         "skipped_count": skipped_count,
         "status": "ok",
     }
-    if any(_has_scored_activity(entry) for entry in processed):
-        response["load_rebuild"] = await _refresh_uploaded_load(user_id)
+    if rebuild := await _refresh_uploaded_load(user_id, processed):
+        response["load_rebuild"] = rebuild
     if _bound_zip_fit_structure(processed):
         response["fit_structure_note"] = _FIT_STRUCTURE_NOTE
     return response
@@ -3301,7 +3314,7 @@ async def _persist_extracted_activity(
     content_hash: str | None = None,
 ) -> Mapping[str, object]:
     if extracted.source == "fit_upload":
-        extracted = await score_uploaded_fit(repo, extracted, date.today())
+        extracted = await score_uploaded_fit(repo, extracted, datetime.now(UTC))
     try:
         activity = await _activity_repo_call(
             repo.create_activity(extracted, content_hash=content_hash),

@@ -11,6 +11,7 @@ from backend.repos.supabase_repo import RecordNotFoundError, SupabaseRepository
 from backend.services.fit_load import score_uploaded_fit
 
 _START = datetime(2026, 7, 12, 10, tzinfo=UTC)
+_NOW = _START + timedelta(hours=2)
 
 
 def _records(samples: list[int], step: int = 1) -> list[tuple[datetime, int]]:
@@ -72,7 +73,7 @@ async def test_scoring_picks_only_sport_appropriate_inputs(sport: str, method: s
     activity = await score_uploaded_fit(
         repo,
         _activity(sport=sport, normalized_power_watts=200, avg_pace_sec_per_km=375),
-        _START.date(),
+        _NOW,
     )
 
     assert activity.tss is not None and activity.tss > 0
@@ -99,7 +100,7 @@ async def test_scoring_falls_back_to_hr_when_no_effective_ftp() -> None:
     repo.get_athlete_profile.return_value = AthleteProfile(
         user_id="athlete", resting_hr_bpm=50, max_hr_bpm=190
     )
-    scored = await score_uploaded_fit(repo, _activity(normalized_power_watts=200), _START.date())
+    scored = await score_uploaded_fit(repo, _activity(normalized_power_watts=200), _NOW)
     assert scored.activity_summary["load"]["method"] == "tss_hr"
     assert scored.intensity_factor is None
 
@@ -116,6 +117,34 @@ async def test_scoring_persists_null_not_zero_without_usable_context(
 ) -> None:
     repo = AsyncMock(spec=SupabaseRepository)
     repo.get_athlete_profile.side_effect = error
-    scored = await score_uploaded_fit(repo, _activity(), _START.date())
+    scored = await score_uploaded_fit(repo, _activity(), _NOW)
     assert scored.tss is None
     assert scored.activity_summary["load"] == {"unscored_reason": reason}
+
+
+async def test_scoring_uses_recording_instant_but_keeps_athlete_local_threshold_date() -> None:
+    repo = AsyncMock(spec=SupabaseRepository)
+    local_day = _START.date() + timedelta(days=1)
+    repo.get_sport_threshold_on_or_before.return_value = SportThreshold(
+        user_id="athlete", sport="cycling", effective_from=local_day, lt2_power_watts=250
+    )
+    scored = await score_uploaded_fit(
+        repo,
+        _activity(
+            activity_date=local_day,
+            started_at=_START.replace(tzinfo=None),
+            normalized_power_watts=200,
+        ),
+        _NOW,
+    )
+    assert scored.tss == 64
+    repo.get_sport_threshold_on_or_before.assert_awaited_once_with("athlete", "cycling", local_day)
+
+
+async def test_scoring_does_not_count_a_recording_actually_in_the_future() -> None:
+    repo = AsyncMock(spec=SupabaseRepository)
+    activity = _activity(started_at=_NOW + timedelta(minutes=1))
+    scored = await score_uploaded_fit(repo, activity, _NOW)
+    assert scored.tss is None
+    assert scored.activity_summary["load"]["unscored_reason"] == "unusable_activity_date"
+    repo.get_athlete_profile.assert_not_awaited()
