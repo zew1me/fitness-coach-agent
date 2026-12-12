@@ -325,6 +325,7 @@ _MAINTENANCE_RAMP = 1.0
 class PlannedWeekCheck:
     week: int
     planned_tss: float
+    start_ctl: float
     ctl_change: float
     reduced: bool
 
@@ -382,7 +383,9 @@ def assess_planned_weeks(  # noqa: PLR0913
         reduced = previous is not None and planned <= previous * _REDUCED_WEEK_RATIO
         change = ctl_ramp_for_week(ctl, planned)
         checks.append(
-            PlannedWeekCheck(week=index, planned_tss=planned, ctl_change=change, reduced=reduced)
+            PlannedWeekCheck(
+                week=index, planned_tss=planned, start_ctl=ctl, ctl_change=change, reduced=reduced
+            )
         )
         ctl += change
         previous = planned
@@ -391,8 +394,10 @@ def assess_planned_weeks(  # noqa: PLR0913
     build_ramps = [check.ctl_change for check in build_weeks]
     goal_reached = target_ctl is not None and ctl >= target_ctl - 0.5
     built_to_goal = goal_reached and target_ctl is not None and start_ctl < min(target_ctl, ctl)
-    availability_capped = bool(build_weeks) and all(
-        check.planned_tss >= cap * 0.95 for check in build_weeks
+    at_cap = all(cap * 0.95 <= check.planned_tss <= cap for check in build_weeks)
+    availability_capped = at_cap and any(
+        cap < weekly_tss_for_ramp(check.start_ctl, ctl_ramp_band(check.start_ctl).low)
+        for check in build_weeks
     )
     assessment = _assessment_for(build_ramps, band, availability_capped=availability_capped)
     if not weekly_tss or all(value <= 0 for value in weekly_tss):

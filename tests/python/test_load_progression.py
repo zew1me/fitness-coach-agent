@@ -165,6 +165,22 @@ def test_assessment_accepts_an_in_band_or_availability_capped_plan() -> None:
     assert capped["availability_limited"] is True
 
 
+def test_above_cap_does_not_get_the_availability_exception() -> None:
+    check = assess_planned_weeks(
+        [320, 330, 340, 220], current_ctl=35.7, target_ctl=50, available_hours=4, tss_per_hour=60
+    )
+    assert check["assessment"] == "below_band"
+    assert check["availability_limited"] is False
+
+
+def test_availability_does_not_limit_a_ramp_that_fits() -> None:
+    check = assess_planned_weeks(
+        [390], current_ctl=35.7, target_ctl=50, available_hours=6.5, tss_per_hour=60
+    )
+    assert check["assessment"] == "building_in_band"
+    assert check["availability_limited"] is False
+
+
 @pytest.mark.parametrize(("cap", "expected"), [(180, "below_maintenance"), (250, "maintenance")])
 def test_availability_cap_does_not_turn_holding_or_decline_into_building(cap, expected) -> None:
     check = assess_planned_weeks(
