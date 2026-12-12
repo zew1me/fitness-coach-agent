@@ -2867,6 +2867,10 @@ _DEFAULT_WEEKLY_HOURS = 6.0
 # Weeks of guide targets surfaced to the coach: two 3:1 blocks, so a coach asked for a
 # 6-8 week plan sees the pattern repeat instead of treating week 4 as the end.
 _SUMMARY_PROGRESSION_WEEKS = 8
+# Plan weeks graded against the ramp. Workout dates are unbounded (an exact plan caps
+# only its entry count), so the weekly grade must not grow with the date span; a year
+# covers any realistic build.
+_LOAD_CHECK_MAX_WEEKS = 52
 # Sports and workout types that legitimately carry no endurance TSS target.
 _UNSCORED_OK_SPORTS = frozenset({"strength", "yoga", "mobility"})
 _UNSCORED_OK_WORKOUT_TYPES = frozenset({"rest", "strength", "mobility"})
@@ -2977,7 +2981,11 @@ async def _active_plan_load_check(
         return None
     plan_start = plan.start_date
     first_week, first_day = divmod((start - plan_start).days, DAYS_PER_WEEK)
-    end = max(w.workout_date for w in workouts)
+    horizon_end = plan_start + timedelta(
+        days=(first_week + _LOAD_CHECK_MAX_WEEKS) * DAYS_PER_WEEK - 1
+    )
+    end = min(max(w.workout_date for w in workouts), horizon_end)
+    workouts = [w for w in workouts if w.workout_date <= end]
     last_week, last_day = divmod((end - plan_start).days, DAYS_PER_WEEK)
     weekly = [0.0] * (last_week - first_week + 1)
     week_days = [DAYS_PER_WEEK] * len(weekly)
@@ -3013,12 +3021,15 @@ def _explicit_plan_load_check(
     if not inputs.has_load or not entries:
         return None
     # The plan ends on its last workout, so its final week may be shorter than seven
-    # days; grade it the same way the active-plan check grades the saved plan.
-    last_week, last_day = divmod((max(e.workout_date for e in entries) - start).days, DAYS_PER_WEEK)
+    # days; grade it the same way the active-plan check grades the saved plan, and
+    # stop at the same horizon.
+    horizon_end = start + timedelta(days=_LOAD_CHECK_MAX_WEEKS * DAYS_PER_WEEK - 1)
+    end = min(max(e.workout_date for e in entries), horizon_end)
+    last_week, last_day = divmod((end - start).days, DAYS_PER_WEEK)
     totals = [0.0] * (last_week + 1)
     week_days = [DAYS_PER_WEEK] * last_week + [last_day + 1]
     unscored = 0
-    for entry in entries:
+    for entry in (e for e in entries if e.workout_date <= end):
         if entry.target_tss is not None:
             totals[(entry.workout_date - start).days // DAYS_PER_WEEK] += entry.target_tss
         elif _expects_tss(entry.sport, entry.workout_type):

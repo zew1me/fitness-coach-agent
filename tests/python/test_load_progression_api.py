@@ -403,6 +403,54 @@ async def test_exact_plan_saves_without_grade_for_nonadjacent_snapshot(
 
 
 @pytest.mark.usefixtures("as_athlete")
+async def test_exact_plan_grade_is_bounded_however_far_the_dates_span(monkeypatch) -> None:
+    class Recording(LoadRepository):
+        saved: list[PlanWorkout]
+
+        async def create_plan_workouts(self, workouts: list[PlanWorkout]) -> list[PlanWorkout]:
+            self.saved = await super().create_plan_workouts(workouts)
+            return self.saved
+
+    repo = Recording()
+    monkeypatch.setattr(api_index, "repo", repo)
+    far = date(9999, 12, 31)
+
+    response = await _post(
+        "/api/engine/generate-plan-structure",
+        {"workouts": [_exact_ride(TODAY, 100), _exact_ride(far, 100)]},
+    )
+
+    assert response.status_code == 200, response.text
+    assert [w.workout_date for w in repo.saved] == [TODAY, far]  # Both still saved.
+    # Grading stops at the horizon; within it, the plan prescribes one 100-TSS ride.
+    weeks = response.json()["load_check"]["weeks"]
+    assert len(weeks) == api_index._LOAD_CHECK_MAX_WEEKS
+    assert [(w["days"], w["planned_tss"]) for w in weeks[:2]] == [(7, 100), (7, 0)]
+    assert sum(w["planned_tss"] for w in weeks) == 100
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_active_plan_grade_is_bounded_to_the_load_check_horizon(monkeypatch) -> None:
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Long build",
+        plan_type="full_cycle",
+        start_date=TODAY,
+        end_date=TODAY + timedelta(weeks=60),
+    )
+    workouts = [_prescription(TODAY + timedelta(weeks=week), 300) for week in range(61)]
+    monkeypatch.setattr(api_index, "repo", LoadRepository(plan, workouts))
+
+    response = await _post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    weeks = response.json()["load_progression"]["active_plan_load_check"]["weeks"]
+    assert len(weeks) == api_index._LOAD_CHECK_MAX_WEEKS
+    assert all(w["days"] == 7 for w in weeks)
+
+
+@pytest.mark.usefixtures("as_athlete")
 async def test_exact_plan_grade_uses_the_final_week_actual_days(monkeypatch) -> None:
     monkeypatch.setattr(api_index, "repo", LoadRepository())
 
