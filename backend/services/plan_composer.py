@@ -117,31 +117,23 @@ def _rest_session() -> dict:
     }
 
 
-def _apply_override(session: dict, override: ScheduleOverride, policy: PlanComposerPolicy) -> dict:
-    """Layer a dated schedule override onto a weekly-template session (issue #232).
-
-    ``available=False`` forces a rest day on that exact date; a ``max_hours`` cap
-    scales the day's target TSS/duration down proportionally when the templated
-    session would exceed the athlete's stated availability for that date.
-    """
+def _apply_override(session: dict, override: ScheduleOverride) -> dict:
+    """Scale only sessions whose prescribed minutes exceed the dated time cap."""
     if not override.available:
         return _rest_session()
-    # Zero available hours is a rest day even when the athlete is nominally
-    # "available" — otherwise the templated session survives at 0 min/0 TSS.
-    if override.max_hours is not None and override.max_hours <= 0:
+    if override.max_hours is None:
+        return session
+    max_minutes = int(override.max_hours * 60)
+    if max_minutes == 0:
         return _rest_session()
-    target_tss = session["target_tss"]
-    if override.max_hours is not None and target_tss is not None:
-        cap_tss = override.max_hours * policy.easy_tss_per_hour
-        if target_tss > cap_tss:
-            scale = cap_tss / target_tss if target_tss else 0.0
-            duration = session["target_duration_minutes"] or 0
-            return {
-                **session,
-                "target_tss": round(cap_tss, 1),
-                "target_duration_minutes": round(duration * scale),
-            }
-    return session
+    duration = session["target_duration_minutes"]
+    if duration is None or duration <= max_minutes:
+        return session
+    return {
+        **session,
+        "target_tss": round(session["target_tss"] * max_minutes / duration, 1),
+        "target_duration_minutes": max_minutes,
+    }
 
 
 def _pick(preference: tuple[int, ...], pool: set[int]) -> int | None:
@@ -325,7 +317,7 @@ def compose_plan_workouts(  # noqa: PLR0913
             session = sessions[workout_date.weekday()]
             override = override_by_date.get(workout_date)
             if override is not None:
-                session = _apply_override(session, override, policy)
+                session = _apply_override(session, override)
             workouts.append(
                 PlanWorkout(
                     plan_id=plan_id,
