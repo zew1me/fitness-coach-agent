@@ -1009,31 +1009,59 @@ describe("streamCoachTurn model ladder and rate limits", () => {
 
   it.each([
     {
-      toolName: "update_athlete_profile",
+      scenario: "profile update",
+      tool: "update_athlete_profile",
       output: { updated: true },
-      acknowledgement: "Thanks, I'll keep track of that information.",
+      outputCallId: "call-1",
+      expected: "Thanks, I'll keep track of that information.",
     },
     {
-      toolName: "analyze_w_prime_balance",
+      scenario: "failed W' balance call",
+      tool: "analyze_w_prime_balance",
       output:
         "An error occurred while running the tool. Please try again. Error: critical power is out of range",
-      acknowledgement:
-        "I couldn't finish the reply to your W' balance request.",
+      outputCallId: "call-1",
+      expected: "I couldn't finish the reply to your W' balance request.",
     },
     {
-      toolName: "analyze_aerobic_decoupling",
+      scenario: "successful Banister call",
+      tool: "model_banister_performance",
+      output: { history_days: 30 },
+      outputCallId: "call-1",
+      expected: "I modeled your fitness, fatigue, and taper trajectory",
+    },
+    {
+      scenario: "failed Banister call",
+      tool: "model_banister_performance",
+      output: "An error occurred while running the tool. Please try again.",
+      outputCallId: "call-1",
+      expected: "I couldn't confirm a fitness, fatigue, and taper projection.",
+    },
+    {
+      scenario: "result from an earlier Banister call",
+      tool: "model_banister_performance",
+      output: { history_days: 30 },
+      outputCallId: "earlier-call",
+      expected: "I couldn't confirm a fitness, fatigue, and taper projection.",
+    },
+    {
+      scenario: "failed aerobic decoupling call",
+      tool: "analyze_aerobic_decoupling",
       output:
         "Request failed (422): Segment analysis needs at least two segments.",
-      acknowledgement: "I couldn't provide an aerobic decoupling summary.",
+      outputCallId: "call-1",
+      expected: "I couldn't provide an aerobic decoupling summary.",
     },
     {
-      toolName: "analyze_aerobic_decoupling",
+      scenario: "pending aerobic decoupling call",
+      tool: "analyze_aerobic_decoupling",
       output: undefined,
-      acknowledgement: "I couldn't provide an aerobic decoupling summary.",
+      outputCallId: "call-1",
+      expected: "I couldn't provide an aerobic decoupling summary.",
     },
   ])(
-    "acknowledges $toolName after a wrapped 429 (tool output: $output)",
-    async ({ toolName, output, acknowledgement }) => {
+    "acknowledges a $scenario after a wrapped post-tool 429",
+    async ({ tool, output, outputCallId, expected }) => {
       orchestratorMocks.agentsRun.mockResolvedValueOnce({
         completed: Promise.resolve(),
         finalOutput: null,
@@ -1041,18 +1069,22 @@ describe("streamCoachTurn model ladder and rate limits", () => {
         state: { usage: undefined },
         async *[Symbol.asyncIterator]() {
           await Promise.resolve();
-          yield {
-            type: "run_item_stream_event",
-            name: "tool_called",
-            item: {
-              rawItem: {
-                type: "function_call",
-                callId: "call-1",
-                name: toolName,
-                arguments: "{}",
+          const callIds =
+            outputCallId === "call-1" ? ["call-1"] : [outputCallId, "call-1"];
+          for (const callId of callIds) {
+            yield {
+              type: "run_item_stream_event",
+              name: "tool_called",
+              item: {
+                rawItem: {
+                  type: "function_call",
+                  callId,
+                  name: tool,
+                  arguments: "{}",
+                },
               },
-            },
-          };
+            };
+          }
           if (output !== undefined) {
             yield {
               type: "run_item_stream_event",
@@ -1060,8 +1092,8 @@ describe("streamCoachTurn model ladder and rate limits", () => {
               item: {
                 rawItem: {
                   type: "function_call_result",
-                  callId: "call-1",
-                  name: toolName,
+                  callId: outputCallId,
+                  name: tool,
                 },
                 output,
               },
@@ -1079,8 +1111,12 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       });
       const text = await response.text();
 
-      expect(text).toContain(acknowledgement);
-      expect(text).not.toContain("I've analyzed the aerobic decoupling data");
+      expect(text).toContain(expected);
+      if (tool === "analyze_aerobic_decoupling") {
+        expect(text).not.toContain("I've analyzed the aerobic decoupling data");
+      } else if (expected.startsWith("I couldn't")) {
+        expect(text).not.toContain("I modeled your fitness");
+      }
       expect(text).toContain("Please try again in about 2 minutes.");
       expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(1);
       expect(sentryMocks.captureException).not.toHaveBeenCalled();
