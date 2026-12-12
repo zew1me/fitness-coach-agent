@@ -985,55 +985,71 @@ describe("streamCoachTurn model ladder and rate limits", () => {
     expect(sentryMocks.captureException).toHaveBeenCalledTimes(1);
   });
 
-  it("uses a deterministic acknowledgement after a wrapped post-tool 429", async () => {
-    orchestratorMocks.agentsRun.mockResolvedValueOnce({
-      completed: Promise.resolve(),
-      finalOutput: null,
-      output: [],
-      state: { usage: undefined },
-      async *[Symbol.asyncIterator]() {
-        await Promise.resolve();
-        yield {
-          type: "run_item_stream_event",
-          name: "tool_called",
-          item: {
-            rawItem: {
-              type: "function_call",
-              callId: "call-1",
-              name: "update_athlete_profile",
-              arguments: "{}",
+  it.each([
+    {
+      tool: "update_athlete_profile",
+      output: { updated: true },
+      acknowledgement: "Thanks, I'll keep track of that information.",
+    },
+    {
+      tool: "analyze_w_prime_balance",
+      output:
+        "An error occurred while running the tool. Please try again. Error: critical power is out of range",
+      acknowledgement:
+        "I couldn't finish the reply to your W' balance request.",
+    },
+  ])(
+    "uses a deterministic acknowledgement after a wrapped post-tool 429 ($tool)",
+    async ({ tool, output, acknowledgement }) => {
+      orchestratorMocks.agentsRun.mockResolvedValueOnce({
+        completed: Promise.resolve(),
+        finalOutput: null,
+        output: [],
+        state: { usage: undefined },
+        async *[Symbol.asyncIterator]() {
+          await Promise.resolve();
+          yield {
+            type: "run_item_stream_event",
+            name: "tool_called",
+            item: {
+              rawItem: {
+                type: "function_call",
+                callId: "call-1",
+                name: tool,
+                arguments: "{}",
+              },
             },
-          },
-        };
-        yield {
-          type: "run_item_stream_event",
-          name: "tool_output",
-          item: {
-            rawItem: {
-              type: "function_call_result",
-              callId: "call-1",
-              name: "update_athlete_profile",
+          };
+          yield {
+            type: "run_item_stream_event",
+            name: "tool_output",
+            item: {
+              rawItem: {
+                type: "function_call_result",
+                callId: "call-1",
+                name: tool,
+              },
+              output,
             },
-            output: { updated: true },
-          },
-        };
-        throw new Error("stream failed", { cause: rateLimitError("120") });
-      },
-    } as never);
+          };
+          throw new Error("stream failed", { cause: rateLimitError("120") });
+        },
+      } as never);
 
-    const response = await streamCoachTurn({
-      accessToken: "token-1",
-      baseUrl: "http://localhost",
-      context: athleteContextFixture,
-      messages: messages(),
-    });
-    const text = await response.text();
+      const response = await streamCoachTurn({
+        accessToken: "token-1",
+        baseUrl: "http://localhost",
+        context: athleteContextFixture,
+        messages: messages(),
+      });
+      const text = await response.text();
 
-    expect(text).toContain("Thanks, I'll keep track of that information.");
-    expect(text).toContain("Please try again in about 2 minutes.");
-    expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(1);
-    expect(sentryMocks.captureException).not.toHaveBeenCalled();
-  });
+      expect(text).toContain(acknowledgement);
+      expect(text).toContain("Please try again in about 2 minutes.");
+      expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(1);
+      expect(sentryMocks.captureException).not.toHaveBeenCalled();
+    },
+  );
 
   it("handles a status-less Responses stream rate limit after a tool", async () => {
     orchestratorMocks.agentsRun.mockResolvedValueOnce({

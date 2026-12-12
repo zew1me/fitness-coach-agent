@@ -138,8 +138,9 @@ function buildToolAcknowledgement(toolName: string | undefined): string {
   const acknowledgements: Record<string, string> = {
     adjust_plan:
       "I've adjusted your plan. Want to review the changes or tune anything else?",
+    // The fallback knows which tool was called, not whether it succeeded.
     analyze_w_prime_balance:
-      "I've analyzed the W' balance for those efforts. Want to review the feasibility or adjust the intervals?",
+      "I couldn't finish the reply to your W' balance request.",
     calculate_zones: "Ok I've made some tweaks to your targets.",
     estimate_thresholds:
       "Thanks, I've factored the data you've shared into my notes.",
