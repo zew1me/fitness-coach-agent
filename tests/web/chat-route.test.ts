@@ -224,79 +224,103 @@ describe("app/api/chat route", () => {
     );
   });
 
-  it("persists the latest user turn to the backend before streaming", async () => {
-    const messages = [
-      {
-        id: "older-message",
-        parts: [{ text: "Earlier reply", type: "text" as const }],
-        role: "assistant" as const,
-      },
-      {
-        id: "63ff9606-9158-43d7-a82b-d31ef9788b7d",
-        parts: [{ text: "I train ~8 hours/week", type: "text" as const }],
-        role: "user" as const,
-      },
-    ];
-    const persistRequests: {
-      url: string;
-      body: unknown;
-      headers: Record<string, string>;
-    }[] = [];
-    const fetchMock = vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
-      const urlStr = String(url);
-      if (urlStr.endsWith("/api/oauth/browser-token")) {
+  it.each([false, true])(
+    "persists the latest user turn before streaming and rejects unrelated receipts (collision=%s)",
+    async (collision) => {
+      const canonicalId = "63ff9606-9158-43d7-a82b-d31ef9788b7d";
+      const clientId = canonicalId.toUpperCase();
+      const messages = [
+        {
+          id: "older-message",
+          parts: [{ text: "Earlier reply", type: "text" as const }],
+          role: "assistant" as const,
+        },
+        {
+          id: clientId,
+          parts: [{ text: "I train ~8 hours/week", type: "text" as const }],
+          role: "user" as const,
+        },
+      ];
+      const persistRequests: {
+        url: string;
+        body: unknown;
+        headers: Record<string, string>;
+      }[] = [];
+      const fetchMock = vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
+        const urlStr = String(url);
+        if (urlStr.endsWith("/api/oauth/browser-token")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ access_token: "token-1", user_id: "athlete-1" }),
+              {
+                headers: { "content-type": "application/json" },
+                status: 200,
+              },
+            ),
+          );
+        }
+        if (urlStr.endsWith("/api/chat/messages")) {
+          persistRequests.push({
+            url: urlStr,
+            body: JSON.parse(String(init?.body ?? "{}")),
+            headers: Object.fromEntries(new Headers(init?.headers).entries()),
+          });
+          return Promise.resolve(
+            Response.json({
+              attachments: [],
+              created_at: "2026-12-11T12:00:00Z",
+              id: canonicalId,
+              metadata: {},
+              role: "user",
+              thread_id: "thread-1",
+              user_id: "athlete-1",
+              parts: [
+                {
+                  type: "text",
+                  text: collision
+                    ? "An old message with the same ID"
+                    : "I train ~8 hours/week",
+                },
+              ],
+            }),
+          );
+        }
         return Promise.resolve(
-          new Response(
-            JSON.stringify({ access_token: "token-1", user_id: "athlete-1" }),
-            {
-              headers: { "content-type": "application/json" },
-              status: 200,
-            },
-          ),
-        );
-      }
-      if (urlStr.endsWith("/api/chat/messages")) {
-        persistRequests.push({
-          url: urlStr,
-          body: JSON.parse(String(init?.body ?? "{}")),
-          headers: Object.fromEntries(new Headers(init?.headers).entries()),
-        });
-        return Promise.resolve(
-          new Response(JSON.stringify({ id: "message-1" }), {
+          new Response(JSON.stringify(athleteContextFixture), {
             headers: { "content-type": "application/json" },
             status: 200,
           }),
         );
-      }
-      return Promise.resolve(
-        new Response(JSON.stringify(athleteContextFixture), {
-          headers: { "content-type": "application/json" },
-          status: 200,
+      });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      await POST(
+        new Request("http://localhost/api/chat", {
+          body: JSON.stringify({ messages }),
+          headers: { cookie: "coach_browser_session=session-token" },
+          method: "POST",
         }),
       );
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-    await POST(
-      new Request("http://localhost/api/chat", {
-        body: JSON.stringify({ messages }),
-        headers: { cookie: "coach_browser_session=session-token" },
-        method: "POST",
-      }),
-    );
-
-    expect(persistRequests).toHaveLength(1);
-    expect(persistRequests[0]?.body).toEqual({
-      id: "63ff9606-9158-43d7-a82b-d31ef9788b7d",
-      role: "user",
-      parts: [{ text: "I train ~8 hours/week", type: "text" }],
-      metadata: {
-        message_kind: "user_turn",
-        client_message_id: "63ff9606-9158-43d7-a82b-d31ef9788b7d",
-      },
-    });
-    expect(persistRequests[0]?.headers["authorization"]).toBe("Bearer token-1");
-  });
+      expect(persistRequests).toHaveLength(1);
+      expect(persistRequests[0]?.body).toEqual({
+        id: clientId,
+        role: "user",
+        parts: [{ text: "I train ~8 hours/week", type: "text" }],
+        metadata: {
+          message_kind: "user_turn",
+          client_message_id: clientId,
+        },
+      });
+      expect(persistRequests[0]?.headers["authorization"]).toBe(
+        "Bearer token-1",
+      );
+      expect(
+        vi.mocked(streamCoachTurn).mock.calls.at(-1)?.[0]
+          .persistedUserMessageId,
+      ).toBe(collision ? undefined : canonicalId);
+    },
+  );
 
   it("forwards file parts verbatim on the persisted user turn", async () => {
     const messages = [
@@ -412,7 +436,68 @@ describe("app/api/chat route", () => {
     );
 
     expect(response.status).toBe(200);
+    expect(
+      vi.mocked(streamCoachTurn).mock.calls.at(-1)?.[0].persistedUserMessageId,
+    ).toBeUndefined();
     errorSpy.mockRestore();
+  });
+
+  it("settles transcript persistence before returning a context setup error, without waiting on screenshot extraction", async () => {
+    let finishWrite: (response: Response) => void = () => {};
+    const write = new Promise<Response>((resolve) => {
+      finishWrite = resolve;
+    });
+    const pendingImage = new Promise<Response>(() => {});
+    const fetchMock = vi.fn((url: RequestInfo | URL): Promise<Response> => {
+      const path = String(url);
+      if (path.endsWith("/api/oauth/browser-token"))
+        return Promise.resolve(
+          Response.json({ access_token: "token-1", user_id: "athlete-1" }),
+        );
+      if (path.endsWith("/api/chat/messages")) return write;
+      if (path.endsWith("/api/engine/analyze-screenshot")) return pendingImage;
+      if (path.includes("/api/engine/get-athlete-summary"))
+        return Promise.resolve(new Response(null, { status: 503 }));
+      return Promise.resolve(Response.json({ thread_id: "thread-1" }));
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const settled = vi.fn();
+    const response = POST(
+      new Request("http://localhost/api/chat", {
+        method: "POST",
+        headers: { cookie: "coach_browser_session=session-token" },
+        body: JSON.stringify({
+          message: {
+            id: "63ff9606-9158-43d7-a82b-d31ef9788b7d",
+            role: "user",
+            parts: [
+              {
+                type: "file",
+                mediaType: "image/png",
+                url: "https://example.invalid/chart.png",
+              },
+            ],
+          },
+        }),
+      }),
+    ).then((reply) => {
+      settled();
+      return reply;
+    });
+    await vi.waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("get-athlete-summary"),
+        expect.anything(),
+      ),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("analyze-screenshot"),
+      expect.anything(),
+    );
+    expect(settled).not.toHaveBeenCalled();
+    finishWrite(new Response(null, { status: 503 }));
+    expect((await response).status).toBe(503);
+    expect(streamCoachTurn).not.toHaveBeenCalled();
   });
 
   it("uses only the latest message when a legacy client sends full history", async () => {
@@ -1599,50 +1684,70 @@ describe("app/api/chat route deferred cleanup", () => {
     expect(vi.mocked(after)).toHaveBeenCalledTimes(2);
   });
 
-  it("releases the route lease from the deferred cleanup", async () => {
-    const fetchMock = vi.fn((url: RequestInfo | URL) => {
-      if (String(url).endsWith("/api/oauth/browser-token")) {
+  it.each([false, true])(
+    "runs the fallback release only without a deferred turn task (%s)",
+    async (deferred) => {
+      const fetchMock = vi.fn((url: RequestInfo | URL) => {
+        if (String(url).endsWith("/api/oauth/browser-token")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ access_token: "token-1", user_id: "athlete-1" }),
+              { headers: { "content-type": "application/json" }, status: 200 },
+            ),
+          );
+        }
         return Promise.resolve(
-          new Response(
-            JSON.stringify({ access_token: "token-1", user_id: "athlete-1" }),
-            { headers: { "content-type": "application/json" }, status: 200 },
-          ),
+          new Response(JSON.stringify(athleteContextFixture), {
+            headers: { "content-type": "application/json" },
+            status: 200,
+          }),
         );
-      }
-      return Promise.resolve(
-        new Response(JSON.stringify(athleteContextFixture), {
-          headers: { "content-type": "application/json" },
-          status: 200,
+      });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      await POST(
+        new Request("http://localhost/api/chat", {
+          body: JSON.stringify({ messages: [] }),
+          headers: { cookie: "coach_browser_session=session-token" },
+          method: "POST",
         }),
       );
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-    await POST(
-      new Request("http://localhost/api/chat", {
-        body: JSON.stringify({ messages: [] }),
-        headers: { cookie: "coach_browser_session=session-token" },
-        method: "POST",
-      }),
-    );
+      const options = vi.mocked(streamCoachTurn).mock.calls.at(-1)?.[0];
+      const finish = vi.fn(() => Promise.resolve());
+      if (deferred) options?.deferTurnCompletion?.(finish);
+      const cleanup = vi.mocked(after).mock.calls[1]?.[0];
+      expect(typeof cleanup).toBe("function");
+      await (cleanup as () => Promise<void>)();
+      expect(() => options?.deferTurnCompletion?.(finish)).toThrow(
+        "cleanup already started",
+      );
 
-    const cleanup = vi.mocked(after).mock.calls[1]?.[0];
-    expect(typeof cleanup).toBe("function");
-    await (cleanup as () => Promise<void>)();
-
-    const routeLeaseId = vi
-      .mocked(streamCoachTurn)
-      .mock.calls.at(-1)?.[0]?.leaseId;
-    expect(routeLeaseId).toEqual(expect.any(String));
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      "http://localhost/api/chat/model-state/lease",
-      expect.objectContaining({
-        body: JSON.stringify({ lease_id: routeLeaseId }),
-        method: "DELETE",
-      }),
-    );
-  });
+      expect(options?.leaseId).toEqual(expect.any(String));
+      const calls = fetchMock.mock.calls as unknown as Array<
+        [RequestInfo | URL, RequestInit?]
+      >;
+      const releases = calls.filter(
+        ([url, init]) =>
+          String(url).endsWith("/api/chat/model-state/lease") &&
+          init?.method === "DELETE",
+      );
+      if (deferred) {
+        expect(releases).toEqual([]);
+        expect(finish).toHaveBeenCalledOnce();
+      } else {
+        expect(releases).toEqual([
+          [
+            expect.anything(),
+            expect.objectContaining({
+              body: JSON.stringify({ lease_id: options?.leaseId }),
+            }),
+          ],
+        ]);
+        expect(finish).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("logs a warning when Sentry.flush times out after streaming", async () => {
     vi.mocked(Sentry.flush).mockResolvedValueOnce(false);

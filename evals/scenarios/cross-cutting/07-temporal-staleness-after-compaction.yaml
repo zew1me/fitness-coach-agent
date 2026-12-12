@@ -7,11 +7,6 @@ title: Expire a compacted travel constraint stored only in coaching memory and r
 golden_set: cross-cutting
 status: draft
 pattern: "Temporal staleness (b): expired memory after compaction (#610 §19, #621)"
-known_gap:
-  issue: 563
-  reason: >-
-    The lead coach never receives coaching-memory records or ids, so an expired travel
-    memory surviving compaction is not reliably resolved once its effectiveUntil passes.
 persona:
   archetype: data-heavy-competitor
   modifiers:
