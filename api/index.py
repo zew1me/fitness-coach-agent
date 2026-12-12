@@ -2584,12 +2584,6 @@ class _LoadInputs:
     tss_per_hour: float | None
 
 
-def _goal_target_ctl(target_goal: Goal | None, goals: list[Goal]) -> float | None:
-    if target_goal is not None and target_goal.target_ctl is not None:
-        return target_goal.target_ctl
-    return next((goal.target_ctl for goal in goals if goal.target_ctl is not None), None)
-
-
 async def _load_inputs(
     user_id: str,
     *,
@@ -2734,7 +2728,7 @@ async def get_athlete_summary(
         profile=profile,
         schedule=schedule,
         latest_load=latest_load,
-        target_ctl=_goal_target_ctl(None, goals),
+        target_ctl=next((g.target_ctl for g in goals if g.target_ctl is not None), None),
     )
 
     logger.debug(
@@ -3500,7 +3494,7 @@ async def generate_plan_structure(  # noqa: C901
         profile=profile,
         schedule=schedule,
         latest_load=latest_load,
-        target_ctl=_goal_target_ctl(target_goal, goals),
+        target_ctl=target_goal.target_ctl if target_goal else None,
     )
     ceiling = estimate_ctl_ceiling(profile.age, profile.biological_sex or "not_specified")
 

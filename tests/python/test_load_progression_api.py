@@ -216,6 +216,23 @@ async def test_legacy_plan_repeats_calibrated_recovery_blocks(monkeypatch, ctl, 
 
 
 @pytest.mark.usefixtures("as_athlete")
+async def test_selected_goal_without_a_ctl_target_does_not_borrow_one(monkeypatch) -> None:
+    class TwoGoals(LoadRepository):
+        async def list_active_goals(self, user_id: str) -> list[Goal]:
+            [fitness] = await super().list_active_goals(user_id)
+            selected = fitness.model_copy(update={"id": "event-goal", "target_ctl": None})
+            return [fitness, selected]
+
+    monkeypatch.setattr(api_index, "repo", TwoGoals())
+
+    response = await _post("/api/engine/generate-plan-structure", {"goal_id": "event-goal"})
+
+    assert response.status_code == 200
+    assert response.json()["target_goal"]["id"] == "event-goal"
+    assert response.json()["load_progression"]["target_ctl"] is None
+
+
+@pytest.mark.usefixtures("as_athlete")
 async def test_generated_plan_persists_ramp_and_sizes_sessions_from_it(monkeypatch) -> None:
     class Recording(LoadRepository):
         plan: TrainingPlan | None = None
