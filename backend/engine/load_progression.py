@@ -378,9 +378,9 @@ def assess_planned_weeks(  # noqa: PLR0913
     cap = max(0.0, available_hours) * clamp_tss_per_hour(tss_per_hour)
     checks: list[PlannedWeekCheck] = []
     ctl = start_ctl
-    previous: float | None = None
+    previous = 0.0
     for index, planned in enumerate(weekly_tss, start=1):
-        reduced = previous is not None and planned <= previous * _REDUCED_WEEK_RATIO
+        reduced = previous > 0 and planned <= previous * _REDUCED_WEEK_RATIO
         change = ctl_ramp_for_week(ctl, planned)
         checks.append(
             PlannedWeekCheck(
