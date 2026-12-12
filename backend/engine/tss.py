@@ -9,6 +9,53 @@
 from __future__ import annotations
 
 import math
+from collections import deque
+from collections.abc import Iterable
+from datetime import datetime, timedelta
+
+_NP_WINDOW_SECONDS = 30
+_MIN_POWER_COVERAGE = 0.9
+
+
+def normalized_power_from_records(
+    records: Iterable[tuple[datetime, int]], moving_seconds: int
+) -> int | None:
+    """Fourth-power mean of 30-second rolling averages on sufficiently dense 1 Hz data.
+
+    Don't bridge gaps or compress smart-recorded samples into a fake 1 Hz stream. Count
+    coverage only in contiguous runs long enough for a full window. Recorded zero means
+    coasting and is included; a missing sample is a gap, not zero.
+    """
+    if moving_seconds < _NP_WINDOW_SECONDS:
+        return None
+
+    window: deque[int] = deque()
+    previous = None
+    one_second = timedelta(seconds=1)
+    rolling = windows = covered = 0
+    fourth_power_sum = 0.0
+    for timestamp, watts in records:
+        interval = one_second if previous is None else timestamp - previous
+        if interval <= timedelta(0):
+            return None
+        if interval != one_second:
+            window.clear()
+            rolling = 0
+        previous = timestamp
+
+        already_full = len(window) == _NP_WINDOW_SECONDS
+        if already_full:
+            rolling -= window.popleft()
+        window.append(watts)
+        rolling += watts
+        if len(window) == _NP_WINDOW_SECONDS:
+            covered += 1 if already_full else _NP_WINDOW_SECONDS
+            fourth_power_sum += (rolling / _NP_WINDOW_SECONDS) ** 4
+            windows += 1
+
+    if not windows or not moving_seconds * _MIN_POWER_COVERAGE <= covered <= moving_seconds + 1:
+        return None
+    return round((fourth_power_sum / windows) ** 0.25)
 
 
 def cycling_tss(
