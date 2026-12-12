@@ -78,6 +78,7 @@ from backend.engine.hrv_baseline import (
     HrvReading,
     analyze_hrv_baseline,
 )
+from backend.engine.sport import normalize_sport
 from backend.logging_config import configure_logging
 from backend.models.athlete import (
     AthleteProfile as _AthleteProfile,
@@ -1526,7 +1527,7 @@ async def _resolve_banister_loads(
             detail=f"as_of_date is too early for the {lookback_days}-day training load lookback.",
         )
     since = as_of - timedelta(days=lookback_days)
-    sport = payload.sport.strip() if payload.sport else None
+    sport = normalize_sport(payload.sport)
     try:
         daily_tss = await repo.get_daily_activity_tss(
             user_id, since=since, through=as_of, sport=sport

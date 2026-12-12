@@ -85,8 +85,10 @@ async def test_model_banister_runs_on_explicit_daily_and_planned_loads() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sport", ["cycling", " Cycling ", "bike"])
 async def test_model_banister_falls_back_to_stored_daily_tss_and_accepts_explicit_nulls(
     monkeypatch: pytest.MonkeyPatch,
+    sport: str,
 ) -> None:
     captured: dict[str, object] = {}
 
@@ -111,7 +113,7 @@ async def test_model_banister_falls_back_to_stored_daily_tss_and_accepts_explici
             "daily_loads": None,
             "planned_loads": None,
             "as_of_date": _AS_OF.isoformat(),
-            "sport": "cycling",
+            "sport": sport,
             "tau_fitness_days": None,
             "tau_fatigue_days": None,
             "k_fitness": None,
