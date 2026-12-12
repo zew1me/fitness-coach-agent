@@ -736,62 +736,73 @@ describe("streamCoachTurn silent-turn fallbacks", () => {
     );
   });
 
-  it("writes a deterministic tool acknowledgement when the follow-up turn is also silent", async () => {
-    orchestratorMocks.runEventSequences.push(
-      [
-        {
-          type: "run_item_stream_event",
-          name: "tool_called",
-          item: {
-            rawItem: {
-              type: "function_call",
-              callId: "call-1",
-              name: "update_athlete_profile",
-              arguments: "{}",
+  it.each([
+    {
+      tool: "update_athlete_profile",
+      output: { updated: true },
+      acknowledgement:
+        "Thanks, I'll keep track of that information. Anything else you'd like to share with me at this time?",
+    },
+    {
+      tool: "analyze_hrv_baseline",
+      output: { status: "insufficient_data", baseline_established: false },
+      acknowledgement: "I checked your HRV readings for a trend.",
+    },
+  ])(
+    "acknowledges $tool when the follow-up turn is silent",
+    async ({ tool, output, acknowledgement }) => {
+      orchestratorMocks.runEventSequences.push(
+        [
+          {
+            type: "run_item_stream_event",
+            name: "tool_called",
+            item: {
+              rawItem: {
+                type: "function_call",
+                callId: "call-1",
+                name: tool,
+                arguments: "{}",
+              },
             },
           },
-        },
-        {
-          type: "run_item_stream_event",
-          name: "tool_output",
-          item: {
-            rawItem: {
-              type: "function_call_result",
-              callId: "call-1",
-              name: "update_athlete_profile",
+          {
+            type: "run_item_stream_event",
+            name: "tool_output",
+            item: {
+              rawItem: {
+                type: "function_call_result",
+                callId: "call-1",
+                name: tool,
+              },
+              output,
             },
-            output: { updated: true },
           },
-        },
-      ],
-      [],
-    );
-    const fetchMock = vi.fn(() =>
-      Promise.resolve(new Response("{}", { status: 200 })),
-    );
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+        ],
+        [],
+      );
+      const fetchMock = vi.fn(() =>
+        Promise.resolve(new Response("{}", { status: 200 })),
+      );
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-    const response = await streamCoachTurn({
-      accessToken: "token-1",
-      baseUrl: "http://localhost",
-      context: athleteContextFixture,
-      messages: messages(),
-    });
+      const response = await streamCoachTurn({
+        accessToken: "token-1",
+        baseUrl: "http://localhost",
+        context: athleteContextFixture,
+        messages: messages(),
+      });
 
-    await expect(response.text()).resolves.toContain(
-      "Thanks, I'll keep track of that information. Anything else you'd like to share with me at this time?",
-    );
-    expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(2);
+      await expect(response.text()).resolves.toContain(acknowledgement);
+      expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(2);
 
-    const persistCall = (
-      fetchMock.mock.calls as unknown as Array<
-        [RequestInfo | URL, RequestInit?]
-      >
-    ).find(([url]) => String(url).endsWith("/api/chat/messages"));
-    expect(String(persistCall?.[1]?.body)).toContain(
-      "Thanks, I'll keep track of that information. Anything else you'd like to share with me at this time?",
-    );
-  });
+      const persistCall = (
+        fetchMock.mock.calls as unknown as Array<
+          [RequestInfo | URL, RequestInit?]
+        >
+      ).find(([url]) => String(url).endsWith("/api/chat/messages"));
+      expect(String(persistCall?.[1]?.body)).toContain(acknowledgement);
+    },
+  );
 
   it("does not imply recalibrate_thresholds applied threshold changes in deterministic fallback", async () => {
     orchestratorMocks.runEventSequences.push(

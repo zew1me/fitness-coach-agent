@@ -138,8 +138,7 @@ function buildToolAcknowledgement(toolName: string | undefined): string {
   const acknowledgements: Record<string, string> = {
     adjust_plan:
       "I've adjusted your plan. Want to review the changes or tune anything else?",
-    analyze_hrv_baseline:
-      "I've analyzed your HRV trend against your personal baseline.",
+    analyze_hrv_baseline: "I checked your HRV readings for a trend.",
     calculate_zones: "Ok I've made some tweaks to your targets.",
     estimate_thresholds:
       "Thanks, I've factored the data you've shared into my notes.",
