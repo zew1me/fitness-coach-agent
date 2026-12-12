@@ -246,9 +246,10 @@ def test_override_max_hours_caps_target_tss() -> None:
 
 
 def test_override_keeps_a_quality_session_that_already_fits() -> None:
-    template = {"user_id": "athlete-1", "plan_id": "plan-1", "sport": "cycling"}
     skeleton = _skeleton()
-    baseline = compose_plan_workouts(skeleton, **template)
+    baseline = compose_plan_workouts(
+        skeleton, user_id="athlete-1", plan_id="plan-1", sport="cycling"
+    )
     tempo = next(w for w in baseline if w.workout_type == "tempo")
     assert tempo.target_tss is not None and tempo.target_tss > 45
     assert tempo.target_duration_minutes is not None and tempo.target_duration_minutes < 60
@@ -256,16 +257,19 @@ def test_override_keeps_a_quality_session_that_already_fits() -> None:
         user_id="athlete-1", override_date=tempo.workout_date, available=True, max_hours=1.0
     )
 
-    workouts = compose_plan_workouts(skeleton, overrides=[override], **template)
+    workouts = compose_plan_workouts(
+        skeleton, user_id="athlete-1", plan_id="plan-1", sport="cycling", overrides=[override]
+    )
 
     assert next(w for w in workouts if w.workout_date == tempo.workout_date) == tempo
 
 
 def test_override_shortens_a_session_sized_at_the_minimum() -> None:
-    template = {"user_id": "athlete-1", "plan_id": "plan-1", "sport": "cycling"}
     skeleton = _skeleton()
     skeleton.phases[0].target_weekly_tss = 50
-    baseline = compose_plan_workouts(skeleton, **template)
+    baseline = compose_plan_workouts(
+        skeleton, user_id="athlete-1", plan_id="plan-1", sport="cycling"
+    )
     easy = next(w for w in baseline if w.workout_type == "endurance")
     assert easy.target_duration_minutes == 20
     assert easy.target_tss is not None and easy.target_tss < 45 * 0.25
@@ -273,7 +277,9 @@ def test_override_shortens_a_session_sized_at_the_minimum() -> None:
         user_id="athlete-1", override_date=easy.workout_date, available=True, max_hours=0.25
     )
 
-    workouts = compose_plan_workouts(skeleton, overrides=[override], **template)
+    workouts = compose_plan_workouts(
+        skeleton, user_id="athlete-1", plan_id="plan-1", sport="cycling", overrides=[override]
+    )
 
     capped = next(w for w in workouts if w.workout_date == easy.workout_date)
     assert capped.target_duration_minutes == 15

@@ -211,7 +211,7 @@ async def test_summary_checks_an_exact_active_plan_without_phases(monkeypatch) -
 async def test_summary_omits_ramp_guidance_without_a_load_snapshot(monkeypatch) -> None:
     class SkipDensity(NoLoadRepository):
         async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
-            pytest.fail("No summary ramp is calculated without a CTL snapshot")
+            raise AssertionError("No summary ramp is calculated without a CTL snapshot")
 
     monkeypatch.setattr(api_index, "repo", SkipDensity())
 
@@ -225,10 +225,10 @@ async def test_summary_omits_ramp_guidance_without_a_load_snapshot(monkeypatch) 
 async def test_explicit_plan_without_snapshot_skips_unused_calibration_reads(monkeypatch) -> None:
     class SkipCalibration(NoLoadRepository):
         async def get_schedule(self, user_id: str):
-            pytest.fail("The explicit schedule does not need composition inputs")
+            raise AssertionError("The explicit schedule does not need composition inputs")
 
         async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
-            pytest.fail("No plan grade is calculated without a CTL snapshot")
+            raise AssertionError("No plan grade is calculated without a CTL snapshot")
 
     monkeypatch.setattr(api_index, "repo", SkipCalibration())
     workout = {
