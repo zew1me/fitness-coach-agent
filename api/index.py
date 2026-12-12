@@ -2620,44 +2620,60 @@ def _load_inputs(
     )
 
 
-def _summary_load_progression(
-    inputs: _LoadInputs, active_plan: TrainingPlan | None
+async def _summary_load_progression(
+    inputs: _LoadInputs, active_plan: TrainingPlan | None, goals: list[Goal]
 ) -> dict[str, object]:
     """Ramp guidance for the coach: band, maintenance, availability, next block."""
-    from backend.engine.load_progression import assess_planned_weeks, plan_load_progression
+    from backend.engine.load_progression import plan_load_progression
 
-    progression = plan_load_progression(
+    result = plan_load_progression(
         current_ctl=inputs.current_ctl,
         target_ctl=inputs.target_ctl,
         available_hours=inputs.available_hours,
         weeks=_SUMMARY_PROGRESSION_WEEKS,
         tss_per_hour=inputs.tss_per_hour,
-    )
-    result = progression.to_dict()
-    today = date.today()
-    if active_plan is None or today > active_plan.end_date:
-        return result
-    first_remaining_week = max(1, (today - active_plan.start_date).days // 7 + 1)
-    phase_weeks = sorted(
-        (
-            (week, float(phase["target_weekly_tss"]))
-            for phase in active_plan.phases
-            if "start_week" in phase and "target_weekly_tss" in phase
-            for week in range(
-                max(first_remaining_week, int(phase["start_week"])),
-                int(phase.get("end_week", phase["start_week"])) + 1,
-            )
-        ),
-    )
-    if phase_weeks:
-        result["active_plan_load_check"] = assess_planned_weeks(
-            [tss for _, tss in phase_weeks],
-            current_ctl=inputs.current_ctl,
-            target_ctl=inputs.target_ctl,
-            available_hours=inputs.available_hours,
-            tss_per_hour=inputs.tss_per_hour,
-        )
+    ).to_dict()
+    if active_plan is not None:
+        check = await _active_plan_load_check(active_plan, inputs, goals)
+        if check is not None:
+            result["active_plan_load_check"] = check
     return result
+
+
+async def _active_plan_load_check(
+    plan: TrainingPlan, inputs: _LoadInputs, goals: list[Goal]
+) -> dict[str, object] | None:
+    from backend.engine.load_progression import assess_planned_weeks
+
+    start = max(date.today(), plan.start_date)
+    if plan.id is None or start > plan.end_date:
+        return None
+    try:
+        # get_active_plan already scoped the plan ID to this athlete. Use its actual
+        # prescriptions: explicit plans have no phases and overrides alter workouts.
+        workouts = await repo.list_plan_workouts(plan.id, since=start)
+    except httpx.HTTPError:
+        logger.warning("active plan load check unavailable plan_id=%s", plan.id, exc_info=True)
+        return None
+    workouts = [w for w in workouts if w.workout_date <= plan.end_date]
+    if not workouts:
+        return None
+    plan_start = plan.start_date
+    first_week = (start - plan_start).days // 7
+    final_week = (max(w.workout_date for w in workouts) - plan_start).days // 7
+    weekly = [0.0] * (final_week - first_week + 1)
+    for workout in workouts:
+        if workout.status == "scheduled" and workout.actual_activity_id is None:
+            week = (workout.workout_date - plan_start).days // 7 - first_week
+            weekly[week] += workout.target_tss or 0.0
+    target_ctl = next((g.target_ctl for g in goals if g.id == plan.target_goal_id), None)
+    return assess_planned_weeks(
+        weekly,
+        current_ctl=inputs.current_ctl,
+        target_ctl=target_ctl,
+        available_hours=inputs.available_hours,
+        tss_per_hour=inputs.tss_per_hour,
+    )
 
 
 def _explicit_plan_load_check(
@@ -2735,7 +2751,7 @@ async def get_athlete_summary(
             target_ctl=next((g.target_ctl for g in goals if g.target_ctl is not None), None),
             tss_per_hour=await _load_density(user_id),
         )
-        load_progression = _summary_load_progression(load_inputs, active_plan)
+        load_progression = await _summary_load_progression(load_inputs, active_plan, goals)
 
     logger.debug(
         "athlete summary assembled user_id=%s state=%s thresholds=%d goals=%d has_load=%s",

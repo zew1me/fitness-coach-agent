@@ -18,8 +18,11 @@ TODAY = date.today()
 class LoadRepository(EngineRepository):
     """CTL 42 athlete with a CTL 50 goal, 7.5 h/week, riding at ~60 TSS/h."""
 
-    def __init__(self, active_plan: TrainingPlan | None = None) -> None:
+    def __init__(
+        self, active_plan: TrainingPlan | None = None, workouts: list[PlanWorkout] | None = None
+    ) -> None:
         self.active_plan = active_plan
+        self.plan_workouts = workouts or []
 
     async def list_active_goals(self, user_id: str) -> list[Goal]:
         goals = await super().list_active_goals(user_id)
@@ -30,6 +33,13 @@ class LoadRepository(EngineRepository):
 
     async def get_active_plan(self, user_id: str):
         return self.active_plan
+
+    async def list_plan_workouts(self, plan_id: str, *, since: date | None = None):
+        return [
+            w
+            for w in self.plan_workouts
+            if w.plan_id == plan_id and (since is None or w.workout_date >= since)
+        ]
 
 
 class NoLoadRepository(LoadRepository):
@@ -55,20 +65,41 @@ async def _post(path: str, body: dict[str, Any] | None = None) -> Any:
         return await client.post(path, json=body or {})
 
 
+def _prescription(day: date, tss: float, *, status: str = "scheduled") -> PlanWorkout:
+    return PlanWorkout(
+        plan_id="plan-1",
+        user_id="athlete-1",
+        workout_date=day,
+        day_of_week=day.weekday(),
+        week_number=1,
+        sport="cycling",
+        title="Ride" if tss else "Rest day",
+        workout_type="endurance" if tss else "rest",
+        target_tss=tss,
+        status=status,
+    )
+
+
 @pytest.mark.usefixtures("as_athlete")
 async def test_summary_carries_ramp_guidance_and_flags_a_flat_active_plan(monkeypatch) -> None:
     flat_plan = TrainingPlan(
+        id="plan-1",
         user_id="athlete-1",
         title="Flat",
         plan_type="mesocycle",
         start_date=TODAY,
         end_date=TODAY + timedelta(weeks=4),
         phases=[
-            {"name": "Base", "start_week": week, "target_weekly_tss": 294} for week in (1, 2, 3)
+            {"name": "Base", "start_week": week, "target_weekly_tss": 440} for week in (1, 2, 3)
         ]
-        + [{"name": "Recovery", "start_week": 4, "target_weekly_tss": 200}],
+        + [{"name": "Recovery", "start_week": 4, "target_weekly_tss": 286}],
     )
-    monkeypatch.setattr(api_index, "repo", LoadRepository(active_plan=flat_plan))
+    # Overrides lowered the actual prescription; the phase budgets are not what is scheduled.
+    workouts = [_prescription(TODAY + timedelta(weeks=week), 294) for week in range(3)] + [
+        _prescription(TODAY + timedelta(weeks=3), 200),
+        _prescription(TODAY + timedelta(days=4 * 7 - 1), 0),
+    ]
+    monkeypatch.setattr(api_index, "repo", LoadRepository(flat_plan, workouts))
 
     response = await _post("/api/engine/get-athlete-summary")
 
@@ -80,12 +111,15 @@ async def test_summary_carries_ramp_guidance_and_flags_a_flat_active_plan(monkey
     assert progression["availability_cap_weekly_tss"] == 450
     assert progression["ramp_band_ctl_per_week"]["target"] == 3.0
     assert progression["weeks"][0]["ctl_change"] == 3.0
-    assert progression["active_plan_load_check"]["assessment"] == "maintenance"
+    check = progression["active_plan_load_check"]
+    assert check["assessment"] == "maintenance"
+    assert [week["planned_tss"] for week in check["weeks"]] == [294, 294, 294, 200]
 
 
 @pytest.mark.usefixtures("as_athlete")
 async def test_summary_assesses_only_remaining_plan_weeks(monkeypatch) -> None:
     plan = TrainingPlan(
+        id="plan-1",
         user_id="athlete-1",
         title="In progress",
         plan_type="mesocycle",
@@ -96,7 +130,14 @@ async def test_summary_assesses_only_remaining_plan_weeks(monkeypatch) -> None:
             {"start_week": 2, "end_week": 4, "target_weekly_tss": 430},
         ],
     )
-    monkeypatch.setattr(api_index, "repo", LoadRepository(active_plan=plan))
+    workouts = [
+        _prescription(TODAY - timedelta(weeks=2), 200),
+        _prescription(TODAY - timedelta(weeks=1), 430),
+        _prescription(TODAY, 430),
+        _prescription(TODAY + timedelta(weeks=1), 430),
+        _prescription(TODAY + timedelta(days=13), 0),
+    ]
+    monkeypatch.setattr(api_index, "repo", LoadRepository(plan, workouts))
 
     response = await _post("/api/engine/get-athlete-summary")
 
@@ -104,6 +145,34 @@ async def test_summary_assesses_only_remaining_plan_weeks(monkeypatch) -> None:
     check = response.json()["load_progression"]["active_plan_load_check"]
     assert [week["planned_tss"] for week in check["weeks"]] == [430, 430]
     assert check["assessment"] == "building_in_band"
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_summary_checks_an_exact_active_plan_without_phases(monkeypatch) -> None:
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Exact schedule",
+        plan_type="weekly",
+        start_date=TODAY,
+        end_date=TODAY + timedelta(days=6),
+        generation_context={"plan_mode": "explicit"},
+    )
+    workouts = [
+        _prescription(TODAY, 420),
+        _prescription(TODAY + timedelta(days=2), 120, status="skipped"),
+        _prescription(TODAY + timedelta(days=6), 0),
+    ]
+    monkeypatch.setattr(api_index, "repo", LoadRepository(plan, workouts))
+
+    response = await _post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    progression = response.json()["load_progression"]
+    assert progression["target_ctl"] == 50
+    check = progression["active_plan_load_check"]
+    assert check["target_ctl"] is None  # The exact plan is not linked to that goal.
+    assert [week["planned_tss"] for week in check["weeks"]] == [420]
 
 
 @pytest.mark.usefixtures("as_athlete")
