@@ -775,12 +775,10 @@ describe("eval scenarios", () => {
         expect(limberReply.replace("2. Foam roll adductors\n", "")).not.toMatch(
           pattern,
         );
-        if (id === "replay-v1/limber-11-list-from-memory") {
-          // Exact spelling that tripped the baseline hard check (#672).
-          expect(limberReply.replace("hip flexor", "hip-flexor")).toMatch(
-            pattern,
-          );
-        }
+        // Exact spelling that tripped both the baseline and the recap rerun (#672).
+        expect(limberReply.replace("hip flexor", "hip-flexor")).toMatch(
+          pattern,
+        );
       }
     }
   });
