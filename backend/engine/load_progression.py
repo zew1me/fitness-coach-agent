@@ -386,6 +386,34 @@ def _project_planned_weeks(
     return checks
 
 
+def _goal_grading_ctl(
+    full_weeks: list[PlannedWeekCheck],
+    build_weeks: list[PlannedWeekCheck],
+    *,
+    start_ctl: float,
+    goal_threshold: float,
+) -> float:
+    if not full_weeks:
+        return start_ctl
+    final_week = full_weeks[-1]
+    end_ctl = final_week.start_ctl + final_week.ctl_change
+    # A trailing recovery week can lower CTL without undoing a goal-capped build.
+    # Only credit the build's finish if there were no unexplained shortfalls on the
+    # way up: each build week must either ramp in band or reach/hold the goal.
+    if (
+        final_week.reduced
+        and build_weeks
+        and all(
+            week.ctl_change >= ctl_ramp_band(week.start_ctl).low * _ON_BAND_TOLERANCE
+            or week.start_ctl + week.ctl_change >= goal_threshold
+            for week in build_weeks
+        )
+    ):
+        last_build = build_weeks[-1]
+        return max(end_ctl, last_build.start_ctl + last_build.ctl_change)
+    return end_ctl
+
+
 # Keyword-only inputs mirroring plan_load_progression, with optional window lengths.
 def assess_planned_weeks(  # noqa: PLR0913
     weekly_tss: list[float],
@@ -413,10 +441,13 @@ def assess_planned_weeks(  # noqa: PLR0913
     ctl = checks[-1].start_ctl + checks[-1].ctl_change if checks else start_ctl
     full_weeks = [check for check in checks if check.days == DAYS_PER_WEEK]
     build_weeks = [check for check in full_weeks if not check.reduced]
-    # The goal exception grades the same full weeks as the ramp. Partial days stay in
-    # projected_end_ctl but must not flip a full week's grade either way.
+    # Partial days stay in projected_end_ctl but do not affect the goal exception.
     graded_end_ctl = (
-        full_weeks[-1].start_ctl + full_weeks[-1].ctl_change if full_weeks else start_ctl
+        _goal_grading_ctl(
+            full_weeks, build_weeks, start_ctl=start_ctl, goal_threshold=target_ctl - 0.5
+        )
+        if target_ctl is not None
+        else start_ctl
     )
     goal_reached = target_ctl is not None and graded_end_ctl >= target_ctl - 0.5
     built_to_goal = (

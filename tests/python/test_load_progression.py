@@ -209,6 +209,8 @@ def test_assessment_flags_the_baseline_replay_plan() -> None:
 
 
 def test_assessment_separates_a_small_ramp_from_maintenance() -> None:
+    # The last build week hits the goal, but the early weeks ramp too slowly for
+    # the trailing recovery week to qualify this as a goal-capped build.
     check = assess_planned_weeks(
         [320, 330, 340, 230], current_ctl=35.7, target_ctl=40, available_hours=10, tss_per_hour=60
     )
@@ -278,6 +280,21 @@ def test_a_smaller_positive_ramp_that_reaches_the_goal_is_accepted() -> None:
         [weekly_tss_for_ramp(39, 1)], current_ctl=39, target_ctl=40, available_hours=10
     )
     assert check["projected_end_ctl"] == 40
+    assert check["assessment"] == "building_in_band"
+
+
+def test_trailing_recovery_week_preserves_goal_capped_build_grade() -> None:
+    progression = plan_load_progression(current_ctl=39, target_ctl=40, available_hours=10, weeks=4)
+    check = assess_planned_weeks(
+        [week.weekly_tss for week in progression.weeks],
+        current_ctl=39,
+        target_ctl=40,
+        available_hours=10,
+    )
+
+    assert progression.weeks[-2].end_ctl == pytest.approx(40)
+    assert check["weeks"][-1]["reduced_week"] is True
+    assert check["projected_end_ctl"] < 39
     assert check["assessment"] == "building_in_band"
 
 
