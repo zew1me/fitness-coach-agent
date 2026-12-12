@@ -52,8 +52,11 @@ function loadProgressionLine(
         : planned_tss,
     )
     .join("/");
+  const unscored = check?.unscored_sessions
+    ? `; endurance sessions missing TSS: ${check.unscored_sessions}`
+    : "";
   const activePlan = check
-    ? ` Active plan check: ${check.assessment} (remaining TSS by plan week: ${remainingTss}).`
+    ? ` Active plan check: ${check.assessment} (remaining TSS by plan week: ${remainingTss}${unscored}).`
     : "";
   return [
     `Engine load ramp: CTL ${progression.current_ctl}, ${target}.`,

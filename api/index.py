@@ -2659,6 +2659,15 @@ _UNSCORED_OK_SPORTS = frozenset({"strength", "yoga", "mobility"})
 _UNSCORED_OK_WORKOUT_TYPES = frozenset({"rest", "strength", "mobility"})
 
 
+def _expects_tss(sport: str, workout_type: str) -> bool:
+    from backend.engine.sport import canonical_sport
+
+    return (
+        workout_type not in _UNSCORED_OK_WORKOUT_TYPES
+        and canonical_sport(sport) not in _UNSCORED_OK_SPORTS
+    )
+
+
 @dataclass(frozen=True)
 class _LoadInputs:
     """Athlete facts the Load Calibration ramp needs (issue #631)."""
@@ -2754,10 +2763,15 @@ async def _active_plan_load_check(
     week_days = [DAYS_PER_WEEK] * len(weekly)
     week_days[0] -= first_day
     week_days[-1] -= DAYS_PER_WEEK - 1 - last_day
+    unscored = 0
     for workout in workouts:
-        if workout.status == "scheduled" and workout.actual_activity_id is None:
-            week = (workout.workout_date - plan_start).days // DAYS_PER_WEEK - first_week
-            weekly[week] += workout.target_tss or 0.0
+        if workout.status != "scheduled" or workout.actual_activity_id is not None:
+            continue
+        week = (workout.workout_date - plan_start).days // DAYS_PER_WEEK - first_week
+        weekly[week] += workout.target_tss or 0.0
+        unscored += int(
+            workout.target_tss is None and _expects_tss(workout.sport, workout.workout_type)
+        )
     target_ctl = next((g.target_ctl for g in goals if g.id == plan.target_goal_id), None)
     return assess_planned_weeks(
         weekly,
@@ -2765,6 +2779,7 @@ async def _active_plan_load_check(
         target_ctl=target_ctl,
         available_hours=inputs.available_hours,
         tss_per_hour=inputs.tss_per_hour,
+        unscored_sessions=unscored,
         week_days=week_days,
     )
 
@@ -2774,7 +2789,6 @@ def _explicit_plan_load_check(
 ) -> dict[str, object] | None:
     """Grade a hand-written plan's weekly TSS against the ramp band (same-turn feedback)."""
     from backend.engine.load_progression import assess_planned_weeks
-    from backend.engine.sport import canonical_sport
 
     if not inputs.has_load:
         return None
@@ -2785,10 +2799,7 @@ def _explicit_plan_load_check(
         weekly.setdefault(week, 0.0)
         if entry.target_tss is not None:
             weekly[week] += entry.target_tss
-        elif (
-            entry.workout_type not in _UNSCORED_OK_WORKOUT_TYPES
-            and canonical_sport(entry.sport) not in _UNSCORED_OK_SPORTS
-        ):
+        elif _expects_tss(entry.sport, entry.workout_type):
             unscored += 1
     totals = [weekly.get(week, 0.0) for week in range(max(weekly) + 1)] if weekly else []
     return assess_planned_weeks(

@@ -97,6 +97,7 @@ export type PlanLoadCheckContext = {
   maintenance_weekly_tss: number;
   missing_reduced_week: boolean;
   projected_end_ctl: number;
+  unscored_sessions?: number;
   weeks: Array<{
     days?: number;
     planned_tss: number;

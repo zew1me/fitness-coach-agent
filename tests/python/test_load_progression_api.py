@@ -192,8 +192,12 @@ async def test_summary_checks_an_exact_active_plan_without_phases(monkeypatch) -
     )
     workouts = [
         _prescription(TODAY, 420),
+        _prescription(TODAY + timedelta(days=1), 60).model_copy(update={"target_tss": None}),
         _prescription(TODAY + timedelta(days=2), 120, status="skipped"),
-        _prescription(TODAY + timedelta(days=6), 0),
+        _prescription(TODAY + timedelta(days=3), 60).model_copy(
+            update={"target_tss": None, "sport": "strength"}
+        ),
+        _prescription(TODAY + timedelta(days=6), 0).model_copy(update={"target_tss": None}),
     ]
     monkeypatch.setattr(api_index, "repo", LoadRepository(plan, workouts))
 
@@ -205,6 +209,7 @@ async def test_summary_checks_an_exact_active_plan_without_phases(monkeypatch) -
     check = progression["active_plan_load_check"]
     assert check["target_ctl"] is None  # The exact plan is not linked to that goal.
     assert [week["planned_tss"] for week in check["weeks"]] == [420]
+    assert check["unscored_sessions"] == 1
 
 
 @pytest.mark.usefixtures("as_athlete")
