@@ -257,9 +257,16 @@ describe("buildCoachSystemPrompt", () => {
     expect(performance).toContain("at least two concrete alternatives");
     expect(performance).toContain("later race and a shorter tune-up event");
     expect(performance).toMatch(
-      /10% above the longest completed session.*prior 30 days/,
+      /known completed session in that sport in the prior 30 days.*10% above the longest one/,
     );
     expect(performance).toContain("not a weekly increase target");
+    expect(performance).toMatch(
+      /no completed session in that sport in the prior 30 days is known.*ask about relevant experience/,
+    );
+    expect(performance).toContain("short, easy sessions with recovery days");
+    expect(performance).toContain(
+      "Do not invent a baseline or calculate a cap from another sport",
+    );
   });
 
   it("includes balance note at exactly age 65", () => {
