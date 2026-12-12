@@ -246,6 +246,28 @@ async def test_summary_does_not_grade_an_active_plan_from_stale_ctl(monkeypatch)
 
 
 @pytest.mark.usefixtures("as_athlete")
+async def test_summary_does_not_project_across_days_before_a_future_plan(monkeypatch) -> None:
+    class FuturePlan(LoadRepository):
+        async def list_plan_workouts(self, plan_id: str, *, since: date | None = None):
+            raise AssertionError("The days before the plan starts have unknown load")
+
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Starts next week",
+        plan_type="weekly",
+        start_date=TODAY + timedelta(days=7),
+        end_date=TODAY + timedelta(days=13),
+    )
+    monkeypatch.setattr(api_index, "repo", FuturePlan(plan))  # Yesterday's snapshot is fresh.
+
+    response = await _post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    assert "active_plan_load_check" not in response.json()["load_progression"]
+
+
+@pytest.mark.usefixtures("as_athlete")
 async def test_summary_omits_ramp_guidance_without_a_load_snapshot(monkeypatch) -> None:
     class SkipDensity(NoLoadRepository):
         async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):

@@ -2740,11 +2740,11 @@ async def _active_plan_load_check(
 ) -> dict[str, object] | None:
     from backend.engine.load_progression import DAYS_PER_WEEK, assess_planned_weeks
 
-    # Assess from an observed baseline, not an estimate of the load or decay
-    # between a stale snapshot and today. A snapshot already includes its own day.
-    today = date.today()
-    start = max(today, plan.start_date, snapshot_date + timedelta(days=1))
-    if plan.id is None or start > plan.end_date or snapshot_date < today - timedelta(days=1):
+    # Project only from an observed baseline that adjoins the forecast window. A gap
+    # (a stale snapshot, or a plan starting later) has unknown load and decay, so it
+    # would be guessed rather than projected. A snapshot already includes its own day.
+    start = max(date.today(), plan.start_date, snapshot_date + timedelta(days=1))
+    if plan.id is None or start > plan.end_date or start != snapshot_date + timedelta(days=1):
         return None
     try:
         # get_active_plan already scoped the plan ID to this athlete. Use its actual
