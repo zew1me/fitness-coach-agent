@@ -244,7 +244,9 @@ class TestAdjustPlan:
     async def test_unchanged_adjustment_reuses_original_load_and_duration(self, monkeypatch):
         class FractionalDensity(SupabaseRepository):
             async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
-                return [(61.2345, 3600)] * 3
+                # 60.745 TSS/h sizes at least one session a minute differently from the
+                # displayed 60.7, so a fallback to display precision changes a duration.
+                return [(60.745, 3600)] * 3
 
         client = _seeded_client()
         monkeypatch.setattr(api_index, "repo", FractionalDensity(client=client))
@@ -259,7 +261,7 @@ class TestAdjustPlan:
         generated = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
         assert generated.status_code == 200, generated.text
         plan = generated.json()
-        assert plan["load_progression"]["tss_per_hour"] == 61.2
+        assert plan["load_progression"]["tss_per_hour"] == 60.7
         before = future_targets()
         assert before
 
