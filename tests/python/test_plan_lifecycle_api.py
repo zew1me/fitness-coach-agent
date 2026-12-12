@@ -241,6 +241,35 @@ class TestAdjustPlan:
         adjustments = cast(list[dict[str, Any]], context["adjustments"])
         assert adjustments[-1]["reason"] == "Feeling flat, ease off next week."
 
+    async def test_unchanged_adjustment_reuses_original_load_and_duration(self, monkeypatch):
+        class FractionalDensity(SupabaseRepository):
+            async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+                return [(61.2345, 3600)] * 3
+
+        client = _seeded_client()
+        monkeypatch.setattr(api_index, "repo", FractionalDensity(client=client))
+
+        def future_targets():
+            return {
+                day: [(row["target_tss"], row["target_duration_minutes"]) for row in rows]
+                for day, rows in _future_planned_by_date(client).items()
+                if day > TODAY.isoformat()
+            }
+
+        generated = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
+        assert generated.status_code == 200, generated.text
+        plan = generated.json()
+        assert plan["load_progression"]["tss_per_hour"] == 61.2
+        before = future_targets()
+        assert before
+
+        adjusted = await _post(
+            "/api/engine/adjust-plan", {"plan_id": plan["plan_id"], "reason": "Check recomposition"}
+        )
+
+        assert adjusted.status_code == 200, adjusted.text
+        assert future_targets() == before
+
     async def test_adjust_plan_rejects_mismatched_plan_id(self, monkeypatch) -> None:
         client = _seeded_client()
         monkeypatch.setattr(api_index, "repo", SupabaseRepository(client=client))

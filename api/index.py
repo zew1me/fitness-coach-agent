@@ -3451,6 +3451,8 @@ def _build_composed_training_plan(  # noqa: PLR0913
             # Event phases include the taper, but the ramp models loading weeks only.
             progression["ends_before_taper"] = True
         generation_context["load_progression"] = progression
+        # Keep the composition input independent of the rounded ramp display.
+        generation_context["composer_tss_per_hour"] = skeleton.load_progression.tss_per_hour
     plan = TrainingPlan(
         user_id=user_id,
         title=(f"Plan: {target_goal.title}" if target_goal else "Rolling training plan"),
@@ -3593,7 +3595,7 @@ async def generate_plan_structure(  # noqa: C901
         "starting_weekly_tss": (
             round(plan.weekly_tss_target) if plan.weekly_tss_target is not None else None
         ),
-        "phases": plan.phases,
+        "phases": [{**p, "target_weekly_tss": round(p["target_weekly_tss"])} for p in plan.phases],
         "target_goal": target_goal.model_dump(mode="json") if target_goal else None,
         "ctl_ceiling": {
             "age_bracket": ceiling.age_bracket,
@@ -3721,13 +3723,12 @@ async def adjust_plan(
             user_id, start=from_date, end=plan.end_date
         )
         stored_context = plan.generation_context or {}
+        density = stored_context.get("composer_tss_per_hour")
         stored_progression = stored_context.get("load_progression")
-        policy = _composer_policy(
-            str(stored_context.get("training_model", "performance")),
-            stored_progression.get("tss_per_hour")
-            if isinstance(stored_progression, dict)
-            else None,
-        )
+        if density is None and isinstance(stored_progression, dict):
+            # Earlier plans persisted only the rounded ramp display.
+            density = stored_progression.get("tss_per_hour")
+        policy = _composer_policy(str(stored_context.get("training_model", "performance")), density)
 
         # Compose the replacement rows (pure computation) *before* deleting anything,
         # so a recomposition failure can never leave the plan with its future wiped.

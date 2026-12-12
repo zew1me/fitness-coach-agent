@@ -95,7 +95,8 @@ class PhasePlan:
             "start_week": self.start_week,
             "end_week": self.end_week,
             "focus": self.focus,
-            "target_weekly_tss": round(self.target_weekly_tss),
+            # Stored phases are the recomposition inputs, not display values.
+            "target_weekly_tss": self.target_weekly_tss,
             "z1_z2_pct": self.z1_z2_pct,
             "max_hiit_per_week": self.max_hiit_per_week,
             "description": self.description,
