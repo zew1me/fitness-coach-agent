@@ -107,6 +107,12 @@ class ActivitySource(BaseModel):
     updated_at: datetime | None = None
 
 
+class PendingLoadRebuild(BaseModel):
+    sport: str | None
+    pending_from: date
+    generation: UUID
+
+
 class DailyLoadSnapshot(BaseModel):
     id: str | None = None
     user_id: str

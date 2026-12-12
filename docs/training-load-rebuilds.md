@@ -1,50 +1,66 @@
-# Historical training-load rebuilds
+# Training-load scoring and rebuilds
 
-`POST /api/engine/recompute-load` rebuilds derived CTL/ATL/TSB snapshots for the authenticated
-athlete. This is the manual rebuild foundation for #447; automatic ingestion and deduplication
-triggers remain separate work.
+New single-session FIT recordings use the same scoring path for a standalone file and a ZIP
+member. Cycling uses device-reported normalized power when present, or 30-second rolling
+power from sufficiently dense one-second records. Missing samples are not zero, and rolling
+windows never span a gap. Running uses average pace (not grade-adjusted pace) when a running
+threshold is available. With neither input pair, the upload can use average HR and the athlete's
+profile HR bounds. Multisport FITs, unusable dates, and missing inputs leave TSS null rather
+than claiming zero load. See `activity_summary.load` for the method or unscored reason and
+`thresholds_used` for the inputs.
+
+Sport thresholds are looked up as of the activity's recorded date, including superseded
+versions. The coach can save explicitly reported cycling FTP through `record_cycling_ftp`.
+If the athlete does not give an effective date, the value applies from today; an older upload
+does not use it retroactively. Profile HR bounds are not versioned; the HR estimate records
+the bounds it actually used and skips a max HR known to have been measured after the ride.
+Changing FTP does not rewrite existing activity TSS.
+
+## Automatic refresh and retry
+
+An activity write that changes stored load, its date, or its sport transactionally queues
+the affected sport series and the aggregate series. An upload with scored activity tries to
+rebuild outstanding series after persistence (once for the whole ZIP). A response with
+`load_rebuild: "pending"` still means the activity was saved. A later scored upload, a read
+of the affected series by the coach, or the manual endpoint below retries outstanding work.
+There is no background worker. A coach read does not offer an older snapshot as current when
+a due rebuild fails or remains incomplete.
+
+Automatic rebuilds process up to 90 days of snapshots per series per attempt, with a
+four-second request budget and a maximum of four series per upload. If more days are needed,
+the remaining window stays queued. The first automatic rebuild includes previously scored
+activities when it has no seed. At batch boundaries the next batch seeds from the rounded
+persisted snapshot, which can differ slightly from a continuous full-precision rebuild.
+
+## Manual retry and historical rebuild
+
+`POST /api/engine/recompute-load` rebuilds one series for the authenticated athlete:
 
 ```json
 { "since": "2026-07-01", "sport": "cycling" }
 ```
 
-Omit `sport` (or use `null`) for the aggregate series. Omit `since` to rebuild today. Explicit
-historical requests are not subject to the proposed 90-day automatic-merge horizon. Future start
-dates return 422 before database access.
+Omit `sport` (or pass `null`) for the aggregate series. Omit `since` to start today unless
+there is earlier pending work. To rebuild all already-scored history, use the first recorded
+date as `since`, for the aggregate and each relevant sport. Future starts return 422. Large
+manual rebuilds still run synchronously and are subject to the request budget.
 
-## Read and write contract
+1. Request a rebuild from the earlier of the supplied date and the pending window.
+2. Seed with the latest snapshot strictly before that start, scoped to the same series.
+   Replay any gap from the seed through the rebuild window, including rest days. If there is
+   no seed, a manual rebuild starts at the requested window with zero CTL/ATL.
+3. Read all input pages before writing any snapshots. The reader pages by immutable activity
+   ID and stops only on an empty page, so PostgREST row caps don't silently truncate history.
+   Null TSS contributes zero; this endpoint does **not** derive missing scores.
+4. Publish snapshots and advance or clear the pending marker in one transaction only if
+   the captured generation still matches. Every relevant activity edit changes the
+   generation even if the earliest pending date stays the same. A rejected publish returns
+   409 (retry); it cannot overwrite a newer calculation or drop the pending work.
 
-1. Read the latest snapshot on or before the day preceding `since`, scoped to the same athlete
-   and sport series. Never seed from today's snapshot.
-2. If the seed is older than that day, replay the entire gap starting the day after the seed,
-   including both activity load and rest-day decay. With no seed, start from zero at `since`;
-   request the beginning of the athlete's history for a full-history rebuild.
-3. Read compact `id,activity_date,tss` inputs through the captured current date. The dedicated
-   repository reader uses ascending immutable UUID keys and accumulates daily totals. It does
-   not reuse the newest-first display query or its 500-row cap. Pages request 500 rows, but only
-   an empty page ends the scan, so lower PostgREST row limits are safe. Null TSS contributes zero;
-   this operation does not derive missing TSS from sensor data.
-4. Finish and validate every input page before computing and upserting the snapshots. A failed
-   page cannot cause a partially read history to overwrite existing snapshots. Transport failures
-   return 503; PostgREST errors use the shared SQLSTATE error contract. Invalid database inputs
-   fail closed.
-5. Upsert the computed window in one database request. Migration
-   `20261011183239_load_snapshot_null_identity.sql` ensures that aggregate `sport = NULL` keys
-   conflict just like concrete sport keys. Repeated requests replace the same logical rows.
+Response fields include `snapshots_written`, `rebuild_start`, `seed_date`, `seed_ctl`,
+`seed_atl`, `latest_ctl`, `latest_atl` and `latest_tsb`. A null seed date indicates the
+zero-seed fallback.
 
-The response retains `snapshots_written`, `rebuild_start`, `seed_date`, `seed_ctl`, `seed_atl`,
-`latest_ctl`, `latest_atl`, and `latest_tsb`. A null `seed_date` explicitly signals the zero-seed
-fallback. Existing snapshots round values to one decimal place; reseeding from a rounded snapshot
-can differ by that rounding from a continuous full-precision computation.
-
-## Concurrency and remaining work
-
-Pagination is not a transaction spanning all reads. Concurrent insertions, deletions, or TSS/date
-changes can invalidate a scanned window. Automatic writers must coordinate and retry invalidated
-windows using the pending-work design in `ACTIVITY_MATERIALIZATION_DESIGN.md`. This endpoint
-does not add that queue, merge/unmerge hooks, or the automatic horizon policy. It also does not
-exclude duplicate activities that have not yet been materialized under that design.
-
-All input pages are read before the single snapshot upsert. A timeout during input collection
-leaves snapshots unchanged. Large rebuilds remain synchronous and subject to the deployment's
-request budget; durable scheduling is separate work.
+This does not backfill TSS on old FIT rows (#473), synthesize missing historical planned-workout
+targets, or deduplicate recordings from different sources (#397). Apply the pending-load and
+FTP migrations before deploying the application; no historical records are rewritten at migration time.

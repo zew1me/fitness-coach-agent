@@ -143,6 +143,8 @@ function buildToolAcknowledgement(toolName: string | undefined): string {
     process_uploaded_file: "I've processed that file.",
     recalibrate_thresholds:
       "I checked your thresholds against recent efforts and noted the result.",
+    record_cycling_ftp:
+      "I couldn't confirm whether your cycling FTP was saved.",
     save_activity_from_text: "I took note of that activity.",
     update_athlete_profile:
       "Thanks, I'll keep track of that information. Anything else you'd like to share with me at this time?",

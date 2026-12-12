@@ -133,6 +133,7 @@ from backend.services.auth import (
 )
 from backend.services.chat import ChatService, ChatUnavailableError
 from backend.services.course import AthleteCourseContext, build_course_payload
+from backend.services.fit_load import score_uploaded_fit
 from backend.services.goal_service import (
     GoalService,
     InvalidGoalPayloadError,
@@ -147,6 +148,7 @@ from backend.services.intervals import (
     IntervalsSyncError,
     map_intervals_activity,
 )
+from backend.services.load_rebuild import rebuild_load
 from backend.services.r2 import R2Service
 
 ActivityPersistenceEndpoint = Literal[
@@ -2093,6 +2095,28 @@ async def decide_recalibration_candidate(
     }
 
 
+class RecordCyclingFtpRequest(BaseModel):
+    ftp_watts: int = Field(strict=True, ge=1, le=1500)
+    effective_from: date | None = None
+
+
+@app.post("/api/engine/record-cycling-ftp")
+async def record_cycling_ftp_endpoint(
+    payload: RecordCyclingFtpRequest,
+    user_context: UserContext = Depends(require_user_context),
+) -> SportThreshold:
+    today = date.today()
+    effective_from = payload.effective_from or today
+    if effective_from > today:
+        raise HTTPException(status_code=422, detail="FTP effective date must not be in the future.")
+    saved = await repo.record_cycling_ftp(user_context.user_id, payload.ftp_watts, effective_from)
+    if saved is None:
+        raise HTTPException(
+            status_code=409, detail="This FTP predates the active cycling threshold."
+        )
+    return saved
+
+
 class RecomputeLoadRequest(BaseModel):
     since: date | None = None
     sport: str | None = None
@@ -2103,75 +2127,21 @@ async def recompute_load_endpoint(
     payload: RecomputeLoadRequest,
     user_context: UserContext = Depends(require_user_context),
 ) -> Mapping[str, object]:
-    from backend.engine.training_load import recompute_load_series
-
     user_id = user_context.user_id
     today = date.today()
     since = payload.since or today
     if since > today:
         raise HTTPException(status_code=422, detail="Load rebuild start must not be in the future.")
 
-    seed = await repo.get_load_snapshot_on_or_before(
-        user_id, since - timedelta(days=1), sport=payload.sport
-    )
-    # A seed older than `since - 1 day` is stale at `since`: applying it verbatim would skip the
-    # intervening days' load and their zero-load decay, writing wrong CTL/ATL/TSB. Rebuild that
-    # gap instead of starting at `since`. The gap provably holds no snapshot for this sport --
-    # the seed is the newest one at or before `since - 1 day` -- so filling it in never
-    # overwrites recorded history. An absent seed still explicitly starts from zero at `since`;
-    # callers wanting a full-history rebuild must request the beginning of that history.
-    rebuild_start = seed.snapshot_date + timedelta(days=1) if seed else since
-    initial_ctl = seed.ctl if seed else 0.0
-    initial_atl = seed.atl if seed else 0.0
-
-    # Finish every page before writing any snapshots. A failed read must never replace load
-    # history with a series derived from partial input.
     try:
-        daily_tss = await repo.get_daily_activity_tss(
-            user_id, sport=payload.sport, since=rebuild_start, through=today
-        )
+        work = await repo.request_load_rebuild(user_id, payload.sport, since)
+        result = await rebuild_load(repo, user_id, work, today, automatic=False)
     except httpx.HTTPError as exc:  # PostgREST errors use the centralized SQLSTATE handler.
-        logger.exception("load input read unavailable user_id=%s", user_id)
-        raise HTTPException(status_code=503, detail="Unable to read training load inputs.") from exc
-    logger.debug(
-        "recompute_load user_id=%s sport=%s since=%s rebuild_start=%s activity_days=%d",
-        user_id,
-        payload.sport,
-        since,
-        rebuild_start,
-        len(daily_tss),
-    )
-
-    snapshots = recompute_load_series(daily_tss, rebuild_start, today, initial_ctl, initial_atl)
-
-    await repo.upsert_load_snapshots(user_id, snapshots, sport=payload.sport)
-
-    latest = snapshots[-1] if snapshots else {}
-    seed_date = seed.snapshot_date.isoformat() if seed else None
-    logger.info(
-        "load recomputed user_id=%s sport=%s snapshots=%d rebuild_start=%s seed_date=%s "
-        "seed_ctl=%.1f seed_atl=%.1f ctl=%.1f atl=%.1f tsb=%.1f",
-        user_id,
-        payload.sport,
-        len(snapshots),
-        rebuild_start,
-        seed_date,
-        initial_ctl,
-        initial_atl,
-        latest.get("ctl", 0),
-        latest.get("atl", 0),
-        latest.get("tsb", 0),
-    )
-    return {
-        "snapshots_written": len(snapshots),
-        "rebuild_start": rebuild_start.isoformat(),
-        "seed_date": seed_date,
-        "seed_ctl": initial_ctl,
-        "seed_atl": initial_atl,
-        "latest_ctl": latest.get("ctl", 0),
-        "latest_atl": latest.get("atl", 0),
-        "latest_tsb": latest.get("tsb", 0),
-    }
+        logger.exception("load rebuild unavailable user_id=%s", user_id)
+        raise HTTPException(status_code=503, detail="Unable to rebuild training load.") from exc
+    if not result.published:
+        raise HTTPException(status_code=409, detail="Training load inputs changed; retry rebuild.")
+    return result.to_response()
 
 
 class AnalyzeScreenshotRequest(BaseModel):
@@ -2272,6 +2242,21 @@ def _attach_fit_structure_to_raw_extraction(
         raw_extraction["interval_summary"] = parsed.interval_summary
 
 
+_MIN_FIT_RUNNING_PACE_SEC_KM = 60
+_MAX_FIT_RUNNING_PACE_SEC_KM = 3600
+
+
+def _fit_running_pace(parsed: ParsedActivity) -> int | None:
+    duration, distance = parsed.duration_seconds, parsed.distance_meters
+    if parsed.sport != "running" or not duration or distance is None or distance < 1:
+        return None
+    pace = duration * 1000 / distance
+    # Reject corrupt/trivial distances rather than treating them as running efforts.
+    if _MIN_FIT_RUNNING_PACE_SEC_KM <= pace <= _MAX_FIT_RUNNING_PACE_SEC_KM:
+        return round(pace)
+    return None
+
+
 # The keyword-only arguments keep the two upload call sites explicit.
 def _build_uploaded_activity_or_course(  # noqa: PLR0913
     *,
@@ -2312,6 +2297,10 @@ def _build_uploaded_activity_or_course(  # noqa: PLR0913
         "utc_offset_seconds": parsed.utc_offset_seconds,
     }
     _attach_fit_structure_to_raw_extraction(raw_extraction, parsed)
+    if file_format == "fit":
+        raw_extraction["fit_session_count"] = parsed.fit_session_count
+        if parsed.normalized_power_source is not None:
+            raw_extraction["normalized_power_source"] = parsed.normalized_power_source
 
     activity = Activity(
         user_id=user_id,
@@ -2324,6 +2313,8 @@ def _build_uploaded_activity_or_course(  # noqa: PLR0913
         avg_hr_bpm=parsed.avg_hr_bpm,
         max_hr_bpm=parsed.max_hr_bpm,
         avg_power_watts=parsed.avg_power_watts,
+        normalized_power_watts=parsed.normalized_power_watts,
+        avg_pace_sec_per_km=_fit_running_pace(parsed) if file_format == "fit" else None,
         avg_cadence_rpm=parsed.avg_cadence_rpm,
         source=_activity_source_for_format(file_format),
         source_file_key=object_key,
@@ -2377,14 +2368,29 @@ async def process_uploaded_file_endpoint(
             public_url=payload.public_url,
         )
     try:
-        return await _persist_extracted_activity(
-            user_context.user_id,
-            parsed,
-            calling_endpoint="process_uploaded_file",
-            content_hash=sha256(file_bytes).hexdigest(),
+        result = dict(
+            await _persist_extracted_activity(
+                user_context.user_id,
+                parsed,
+                calling_endpoint="process_uploaded_file",
+                content_hash=sha256(file_bytes).hexdigest(),
+            )
         )
     except DuplicateActivityUploadError as exc:
         raise HTTPException(status_code=409, detail=_duplicate_upload_detail(exc)) from exc
+    if _has_scored_activity(result):
+        result["load_rebuild"] = await _refresh_uploaded_load(user_context.user_id)
+    return result
+
+
+def _has_scored_activity(result: Mapping[str, object]) -> bool:
+    activity = result.get("activity")
+    return isinstance(activity, dict) and cast(dict[str, object], activity).get("tss") is not None
+
+
+async def _refresh_uploaded_load(user_id: str) -> str:
+    complete = await repo.refresh_training_load(user_id, date.today())
+    return "updated" if complete else "pending"
 
 
 def _duplicate_upload_detail(exc: DuplicateActivityUploadError) -> dict[str, str]:
@@ -2820,6 +2826,8 @@ async def process_uploaded_zip_endpoint(
         "skipped_count": skipped_count,
         "status": "ok",
     }
+    if any(_has_scored_activity(entry) for entry in processed):
+        response["load_rebuild"] = await _refresh_uploaded_load(user_id)
     if _bound_zip_fit_structure(processed):
         response["fit_structure_note"] = _FIT_STRUCTURE_NOTE
     return response
@@ -3292,6 +3300,8 @@ async def _persist_extracted_activity(
     calling_endpoint: ActivityPersistenceEndpoint,
     content_hash: str | None = None,
 ) -> Mapping[str, object]:
+    if extracted.source == "fit_upload":
+        extracted = await score_uploaded_fit(repo, extracted, date.today())
     try:
         activity = await _activity_repo_call(
             repo.create_activity(extracted, content_hash=content_hash),

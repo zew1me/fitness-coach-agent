@@ -1,0 +1,121 @@
+from datetime import UTC, date, datetime, timedelta
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from backend.engine.tss import normalized_power_from_records
+from backend.models.athlete import AthleteProfile, SportThreshold
+from backend.models.training import Activity
+from backend.repos.supabase_repo import RecordNotFoundError, SupabaseRepository
+from backend.services.fit_load import score_uploaded_fit
+
+_START = datetime(2026, 7, 12, 10, tzinfo=UTC)
+
+
+def _records(samples: list[int], step: int = 1) -> list[tuple[datetime, int]]:
+    return [(_START + timedelta(seconds=i * step), watt) for i, watt in enumerate(samples)]
+
+
+def test_normalized_power_uses_rolling_averages_and_keeps_recorded_zero() -> None:
+    samples = [0] * 40 + [240] * 40
+    windows = [sum(samples[i : i + 30]) / 30 for i in range(51)]
+    assert normalized_power_from_records(_records(samples), 80) == round(
+        (sum(window**4 for window in windows) / len(windows)) ** 0.25
+    )
+
+
+def test_normalized_power_does_not_bridge_pauses_or_invent_smart_recording_samples() -> None:
+    first = _records([100] * 30)
+    second = [(timestamp + timedelta(minutes=10), 300) for timestamp, _ in first]
+    assert normalized_power_from_records(first + second, 60) == round(
+        ((100**4 + 300**4) / 2) ** 0.25
+    )
+    assert normalized_power_from_records(first + second, 90) is None
+    assert normalized_power_from_records(_records([240] * 60, step=3), 180) is None
+    assert normalized_power_from_records(first + first, 60) is None
+
+
+def _activity(**fields) -> Activity:
+    return Activity.model_validate(
+        {
+            "user_id": "athlete",
+            "sport": "cycling",
+            "activity_date": _START.date(),
+            "started_at": _START,
+            "duration_seconds": 3600,
+            "avg_hr_bpm": 150,
+            "source": "fit_upload",
+            "raw_extraction": {"fit_session_count": 1},
+            **fields,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("sport", "method"),
+    [("cycling", "tss_power"), ("running", "tss_pace"), ("hiking", "tss_hr")],
+)
+async def test_scoring_picks_only_sport_appropriate_inputs(sport: str, method: str) -> None:
+    repo = AsyncMock(spec=SupabaseRepository)
+    repo.get_sport_threshold_on_or_before.return_value = SportThreshold(
+        id="threshold-history",
+        user_id="athlete",
+        sport=sport,
+        effective_from=date(2026, 7, 1),
+        lt2_power_watts=250,
+        lt2_pace_sec_per_km=300,
+    )
+    repo.get_athlete_profile.return_value = AthleteProfile(
+        user_id="athlete", resting_hr_bpm=50, max_hr_bpm=190
+    )
+    activity = await score_uploaded_fit(
+        repo,
+        _activity(sport=sport, normalized_power_watts=200, avg_pace_sec_per_km=375),
+        _START.date(),
+    )
+
+    assert activity.tss is not None and activity.tss > 0
+    assert activity.activity_summary["load"]["method"] == method
+    assert activity.activity_summary["load"][method] == activity.tss
+    if method == "tss_hr":
+        repo.get_sport_threshold_on_or_before.assert_not_awaited()
+        assert "ftp_w" not in activity.activity_summary["thresholds_used"]
+    else:
+        repo.get_sport_threshold_on_or_before.assert_awaited_once_with(
+            "athlete", sport, _START.date()
+        )
+        repo.get_athlete_profile.assert_not_awaited()
+        assert activity.tss == 64
+        assert (
+            activity.activity_summary["thresholds_used"]["sport_threshold_id"]
+            == "threshold-history"
+        )
+
+
+async def test_scoring_falls_back_to_hr_when_no_effective_ftp() -> None:
+    repo = AsyncMock(spec=SupabaseRepository)
+    repo.get_sport_threshold_on_or_before.return_value = None
+    repo.get_athlete_profile.return_value = AthleteProfile(
+        user_id="athlete", resting_hr_bpm=50, max_hr_bpm=190
+    )
+    scored = await score_uploaded_fit(repo, _activity(normalized_power_watts=200), _START.date())
+    assert scored.activity_summary["load"]["method"] == "tss_hr"
+    assert scored.intensity_factor is None
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (RecordNotFoundError("no profile"), "missing_load_inputs"),
+        (httpx.ReadTimeout("profile timed out"), "load_context_unavailable"),
+    ],
+)
+async def test_scoring_persists_null_not_zero_without_usable_context(
+    error: Exception, reason: str
+) -> None:
+    repo = AsyncMock(spec=SupabaseRepository)
+    repo.get_athlete_profile.side_effect = error
+    scored = await score_uploaded_fit(repo, _activity(), _START.date())
+    assert scored.tss is None
+    assert scored.activity_summary["load"] == {"unscored_reason": reason}

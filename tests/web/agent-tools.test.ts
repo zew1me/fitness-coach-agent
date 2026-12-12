@@ -88,6 +88,7 @@ describe("coachToolDefinitions", () => {
       "update_schedule",
       "update_goals",
       "update_athlete_profile",
+      "record_cycling_ftp",
       "calculate_zones",
       "estimate_thresholds",
       "analyze_w_prime_balance",

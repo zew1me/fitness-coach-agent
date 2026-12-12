@@ -344,6 +344,7 @@ function executeDeterministicEngineTool(
     get_compliance_summary: "/api/engine/get-compliance-summary",
     model_banister_performance: "/api/engine/model-banister",
     recalibrate_thresholds: "/api/engine/recalibrate-thresholds",
+    record_cycling_ftp: "/api/engine/record-cycling-ftp",
     resolve_plan_workout: "/api/engine/resolve-plan-workout",
     save_recovery_data: "/api/engine/save-recovery-data",
     update_goals: "/api/engine/update-goals",

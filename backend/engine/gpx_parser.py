@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime, timedelta
@@ -27,6 +27,7 @@ from backend.engine.sport import (
     fit_sub_sport_name,
     resolve_sport,
 )
+from backend.engine.tss import normalized_power_from_records
 
 CYCLING_INFERRED_PACE_SEC_KM = 180
 MIN_RR_INTERVAL_MS = 300
@@ -203,7 +204,10 @@ class ParsedActivity:
     max_hr_bpm: int | None = None
     avg_power_watts: int | None = None
     avg_cadence_rpm: int | None = None
-    power_stream: list[int] | None = None  # for NP calculation
+    power_stream: list[int] | None = None
+    normalized_power_watts: int | None = None
+    normalized_power_source: str | None = None
+    fit_session_count: int = 0
     rr_intervals_ms: list[int] | None = None
     hrv_summary: HRVSummary | None = None
     utc_offset_seconds: int | None = None
@@ -491,6 +495,7 @@ class _FitSessionSummary:
     avg_hr: int | None = None
     max_hr: int | None = None
     avg_power: int | None = None
+    normalized_power: int | None = None
     avg_cadence: int | None = None
     sessions: list[_FitSessionWindow] = dataclass_field(default_factory=list)
 
@@ -532,6 +537,9 @@ class _FitSessionSummary:
     def set_avg_power(self, value: Any) -> None:
         self.avg_power = int(value)
 
+    def set_normalized_power(self, value: Any) -> None:
+        self.normalized_power = _fit_int(value)
+
     def set_avg_cadence(self, value: Any) -> None:
         self.avg_cadence = int(value)
 
@@ -547,6 +555,7 @@ _FIT_SESSION_FIELD_APPLIERS: dict[str, _FitFieldApplier] = {
     "avg_heart_rate": _FitSessionSummary.set_avg_hr,
     "max_heart_rate": _FitSessionSummary.set_max_hr,
     "avg_power": _FitSessionSummary.set_avg_power,
+    "normalized_power": _FitSessionSummary.set_normalized_power,
     "avg_cadence": _FitSessionSummary.set_avg_cadence,
 }
 
@@ -698,16 +707,26 @@ def _fit_course_points(fit: Any) -> list[Any]:
     return build_course_points(segments)
 
 
-def _extract_fit_power_stream(fit: Any) -> list[int]:
-    """Per-record power, for normalized-power calculation."""
-    power_stream: list[int] = []
+def _fit_power_records(fit: Any) -> Iterator[tuple[datetime, int]]:
     for record in fit.get_messages("record"):
-        power_stream.extend(
-            int(field.value)
-            for field in record.fields
-            if field.name == "power" and field.value is not None
-        )
-    return power_stream
+        timestamp = _fit_field(record, "timestamp")
+        watts = _fit_int(_fit_field(record, "power"))
+        if isinstance(timestamp, datetime) and watts is not None and watts >= 0:
+            yield _as_naive_utc(timestamp), watts
+
+
+def _fit_normalized_power(
+    fit: Any, session: _FitSessionSummary, moving_seconds: int | None
+) -> tuple[int | None, str | None]:
+    if len(session.sessions) != 1 or session.resolved_sport != "cycling":
+        return None, None
+    if session.normalized_power is not None and session.normalized_power > 0:
+        return session.normalized_power, "fit_session"
+    if moving_seconds and (
+        watts := normalized_power_from_records(_fit_power_records(fit), moving_seconds)
+    ):
+        return watts, "fit_1hz_records"
+    return None, None
 
 
 def _extract_fit_rr_intervals(fit: Any) -> list[int]:
@@ -1326,7 +1345,6 @@ def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
 
     session_summary = _extract_fit_session_summary(fit)
     utc_offset_seconds = _extract_fit_utc_offset_seconds(fit)
-    power_stream = _extract_fit_power_stream(fit)
     rr_intervals = _extract_fit_rr_intervals(fit)
     step_intensities = _extract_fit_workout_step_intensities(fit)
     extracted_laps = _extract_fit_laps(fit, step_intensities)
@@ -1346,6 +1364,7 @@ def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
         moving_duration_seconds if moving_duration_seconds is not None else elapsed_duration_seconds
     )
 
+    np_watts, np_source = _fit_normalized_power(fit, session_summary, moving_duration_seconds)
     activity_date = datetime.now(UTC).date()
     if session_summary.start_time is not None:
         local_start_time = _as_naive_utc(session_summary.start_time)
@@ -1372,7 +1391,9 @@ def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
         max_hr_bpm=session_summary.max_hr,
         avg_power_watts=session_summary.avg_power,
         avg_cadence_rpm=session_summary.avg_cadence,
-        power_stream=power_stream if power_stream else None,
+        normalized_power_watts=np_watts,
+        normalized_power_source=np_source,
+        fit_session_count=len(session_summary.sessions),
         rr_intervals_ms=rr_intervals if rr_intervals else None,
         hrv_summary=summarize_hrv(rr_intervals) if rr_intervals else None,
         utc_offset_seconds=utc_offset_seconds,

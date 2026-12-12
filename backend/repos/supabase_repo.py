@@ -1,9 +1,11 @@
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, TypeVar
 from uuid import UUID, uuid4
 
+import httpx
 from postgrest.exceptions import APIError as PostgRESTAPIError
 
 from backend.config import settings
@@ -31,9 +33,11 @@ from backend.models.training import (
     ActivitySource,
     DailyLoadSnapshot,
     Goal,
+    PendingLoadRebuild,
     PlanWorkout,
     TrainingPlan,
 )
+from backend.services.load_rebuild import rebuild_load
 from supabase import AsyncClient as SupabaseAsyncClient
 
 
@@ -52,6 +56,10 @@ class DuplicateActivityUploadError(Exception):
 class RecordNotFoundError(LookupError):
     """Raised when a requested record is absent in persistence."""
 
+
+logger = logging.getLogger(__name__)
+_AUTO_LOAD_BUDGET_SECONDS = 4
+_AUTO_LOAD_SERIES_LIMIT = 4
 
 _DROP_FIELD = object()
 SUMMARY_SCHEMA_VERSION = 1
@@ -406,6 +414,42 @@ class SupabaseRepository:
             .order("effective_from", desc=True)
         ).execute()
         return [SportThreshold.model_validate(r) for r in (response.data or [])]
+
+    async def get_sport_threshold_on_or_before(
+        self, user_id: str, sport: str, on_date: date
+    ) -> SportThreshold | None:
+        """Select the version in effect on the activity date, including superseded rows."""
+        response = await (
+            self._require_client()
+            .table("sport_thresholds")
+            .select("*")
+            .eq("user_id", user_id)
+            .eq("sport", sport)
+            .lte("effective_from", on_date.isoformat())
+            .order("effective_from", desc=True)
+            .order("created_at", desc=True)
+            .order("id", desc=True)
+            .limit(1)
+        ).execute()
+        rows = response.data or []
+        return SportThreshold.model_validate(rows[0]) if rows else None
+
+    async def record_cycling_ftp(
+        self, user_id: str, ftp_watts: int, effective_from: date
+    ) -> SportThreshold | None:
+        response = (
+            await self._require_client()
+            .rpc(
+                "record_cycling_ftp",
+                {
+                    "p_user_id": user_id,
+                    "p_ftp_watts": ftp_watts,
+                    "p_effective_from": effective_from.isoformat(),
+                },
+            )
+            .execute()
+        )
+        return SportThreshold.model_validate(response.data) if response.data else None
 
     async def confirm_active_threshold(self, user_id: str, sport: str) -> None:
         """Mark the athlete's active threshold for ``sport`` as user-confirmed."""
@@ -769,6 +813,112 @@ class SupabaseRepository:
 
     # ── Daily Load Snapshots ──────────────────────────────────
 
+    async def request_load_rebuild(
+        self, user_id: str, sport: str | None, since: date
+    ) -> PendingLoadRebuild:
+        response = (
+            await self._require_client()
+            .rpc(
+                "request_load_rebuild",
+                {
+                    "p_user_id": user_id,
+                    "p_sport": sport,
+                    "p_since": since.isoformat(),
+                },
+            )
+            .execute()
+        )
+        return PendingLoadRebuild.model_validate(response.data)
+
+    async def _pending_load_rebuilds(self, user_id: str, today: date) -> list[PendingLoadRebuild]:
+        response = await (
+            self._require_client()
+            .table("load_rebuild_pending")
+            .select("sport,pending_from,generation")
+            .eq("user_id", user_id)
+            .lte("pending_from", today.isoformat())
+            .order("pending_from")
+            .order("sport")
+            .limit(_AUTO_LOAD_SERIES_LIMIT + 1)
+        ).execute()
+        return [PendingLoadRebuild.model_validate(row) for row in response.data or []]
+
+    async def _pending_load_rebuild(
+        self, user_id: str, today: date, sport: str | None
+    ) -> PendingLoadRebuild | None:
+        query = (
+            self._require_client()
+            .table("load_rebuild_pending")
+            .select("sport,pending_from,generation")
+            .eq("user_id", user_id)
+            .lte("pending_from", today.isoformat())
+        )
+        query = query.is_("sport", "null") if sport is None else query.eq("sport", sport)
+        response = await query.limit(1).execute()
+        return PendingLoadRebuild.model_validate(response.data[0]) if response.data else None
+
+    async def get_first_scored_activity_date(
+        self, user_id: str, *, sport: str | None, before: date
+    ) -> date | None:
+        if before == date.min:
+            return None
+        query = (
+            self._require_client()
+            .table("activities")
+            .select("activity_date")
+            .eq("user_id", user_id)
+            .lte("activity_date", (before - timedelta(days=1)).isoformat())
+            .gt("tss", 0)
+        )
+        if sport is not None:
+            query = query.eq("sport", sport)
+        response = await query.order("activity_date").limit(1).execute()
+        rows = response.data or []
+        return date.fromisoformat(rows[0]["activity_date"]) if rows else None
+
+    async def finish_load_rebuild(
+        self,
+        user_id: str,
+        work: PendingLoadRebuild,
+        snapshots: list[dict],
+        *,
+        through: date,
+        today: date,
+    ) -> bool:
+        response = (
+            await self._require_client()
+            .rpc(
+                "finish_load_rebuild",
+                {
+                    "p_user_id": user_id,
+                    "p_sport": work.sport,
+                    "p_generation": str(work.generation),
+                    "p_snapshots": [
+                        {**row, "snapshot_date": row["snapshot_date"].isoformat()}
+                        for row in snapshots
+                    ],
+                    "p_through": through.isoformat(),
+                    "p_today": today.isoformat(),
+                },
+            )
+            .execute()
+        )
+        return response.data is True
+
+    async def refresh_training_load(self, user_id: str, today: date) -> bool:
+        """Advance due series after an upload without making persistence depend on the rebuild."""
+        try:
+            async with asyncio.timeout(_AUTO_LOAD_BUDGET_SECONDS):
+                pending = await self._pending_load_rebuilds(user_id, today)
+                complete = len(pending) <= _AUTO_LOAD_SERIES_LIMIT
+                for work in pending[:_AUTO_LOAD_SERIES_LIMIT]:
+                    result = await rebuild_load(self, user_id, work, today, automatic=True)
+                    complete = complete and result.complete
+                return complete
+        except (TimeoutError, httpx.HTTPError, PostgRESTAPIError, ValueError):
+            logger.exception("training load remains queued after upload user_id=%s", user_id)
+            return False
+
     async def upsert_load_snapshots(
         self, user_id: str, snapshots: list[dict], sport: str | None = None
     ) -> None:
@@ -792,6 +942,19 @@ class SupabaseRepository:
     async def get_latest_load(
         self, user_id: str, sport: str | None = None
     ) -> DailyLoadSnapshot | None:
+        # Reads used by the coach retry outstanding work, including from other writers.
+        # Don't present an older snapshot as current if only part of a rebuild finished.
+        try:
+            async with asyncio.timeout(_AUTO_LOAD_BUDGET_SECONDS):
+                today = date.today()
+                if work := await self._pending_load_rebuild(user_id, today, sport):
+                    result = await rebuild_load(self, user_id, work, today, automatic=True)
+                    if not result.complete:
+                        return None
+        except (TimeoutError, httpx.HTTPError, PostgRESTAPIError, ValueError):
+            logger.exception("unable to refresh current training load user_id=%s", user_id)
+            return None
+
         client = self._require_client()
         query = client.table("daily_load_snapshots").select("*").eq("user_id", user_id)
         query = query.is_("sport", "null") if sport is None else query.eq("sport", sport)

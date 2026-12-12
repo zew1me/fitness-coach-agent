@@ -247,6 +247,7 @@ class FakeSupabaseClient:
             "activities": FakeTableQuery(activity_rows or []),
             "activity_sources": FakeTableQuery(activity_source_rows or []),
             "daily_load_snapshots": FakeTableQuery(daily_load_snapshot_rows or []),
+            "load_rebuild_pending": FakeTableQuery([]),
             "chat_threads": FakeTableQuery(chat_thread_rows or []),
             "chat_messages": FakeTableQuery(chat_message_rows or []),
             "chat_model_states": FakeTableQuery(chat_model_state_rows or []),
