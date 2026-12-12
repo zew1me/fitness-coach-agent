@@ -1,3 +1,4 @@
+import type { CoachingMemoryRecord } from "../../lib/agent/coaching-memory";
 import type { AthleteContextBundle } from "../../lib/agent/types";
 import type { CoachDataChanges } from "../../lib/schemas";
 
@@ -90,3 +91,17 @@ export const athleteContextFixture: AthleteContextBundle = {
     },
   ],
 };
+
+/** An active coaching-memory record with defaults for the required fields. */
+export function memoryRecord(
+  overrides: Partial<CoachingMemoryRecord> & Pick<CoachingMemoryRecord, "id">,
+): CoachingMemoryRecord {
+  return {
+    category: "preference",
+    statement: `Statement for ${overrides.id}`,
+    confidence: 0.9,
+    sourceMessageIds: ["message-1"],
+    lifecycle: "active",
+    ...overrides,
+  };
+}

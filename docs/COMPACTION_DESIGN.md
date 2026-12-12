@@ -70,7 +70,10 @@ This compaction slice writes the extracted records into the existing
 New records use `compaction:<key>`. A later cited span can refresh an active
 automatic record, but extraction cannot overwrite explicit edits or reactivate
 resolved records. Authoritative plan/profile facts are not memory candidates.
-Existing explicit memory operations still go through `update_coaching_memory`. The per-user
+Existing explicit memory operations still go through `update_coaching_memory`.
+The tool exports a strict provider schema from the same Zod validator it uses
+for writes, preserving constraints such as a nonempty source-message ID list.
+Validation reports field paths and codes without arguments. The per-user
 store, progressive disclosure, embeddings, and pruning elsewhere in #563 are
 separate work. Older turns remain in the transcript even when no memory was
 extracted; a general transcript search tool is tracked separately in #292.
@@ -157,6 +160,107 @@ from old chat upload status. This is application-context delivery, not a visible
 an exactly-once guarantee of what the model chooses to say. Activity-file deduplication and import
 batch failure tracking remain separate concerns.
 
+## Context tiers: what is always in the coach's context (#668)
+
+Compaction can replace older items in `chat_model_states.items` with a summary. Anything
+the coach must know on **every** turn therefore cannot live only in `items`.
+The lead coach's context has three tiers, ordered by how reliably each reaches
+the model:
+
+| Tier                     | Contents                                                                                                                               | Where it lives                                                                      | Survives compaction                | Budget                                  |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------- | --------------------------------------- |
+| 1. Authoritative context | Profile, goals, thresholds, load, recovery, schedule, data-change notices                                                              | `get-athlete-summary`, rendered into the lead instructions every turn               | Yes: never stored in `items`       | Fixed by the summary shape              |
+| 2. Coaching memory       | Facts the athlete told the coach that have no authoritative home: name and pronouns, routines and personal variants, dated constraints | `chat_model_states.coaching_memory`, rendered into the lead instructions every turn | Yes: stored separately from replay | ~2k tokens (8,000 chars), pinned ≤ ~500 |
+| 3. Conversation history  | Recent turns verbatim, older turns in a structured summary                                                                             | `chat_model_states.items`                                                           | Lossy by design                    | 60k-token compaction trigger            |
+
+Tiers 1 and 2 are rebuilt into the lead instructions on every turn, outside
+`items`, the same way the #591 data-change snapshot is delivered. A compaction
+write may add cited records to memory, but the summary and tail cannot remove
+the memory block from the prompt. Tier 3 is a recall aid for conversational
+continuity, never the only home of a fact the coach must keep using.
+
+### Why #668 failed
+
+Before this change the lead coach never saw coaching-memory records. It
+received only the statement of the oldest _due_ follow-up; full records went
+to the delegation planner, and on to a specialist only if the planner picked
+one and cited the record id. In `physiology-modifiers/pronoun-persistence-across-compaction`
+the athlete's name and pronouns were a `preference` record with no follow-up
+date, the profile display name was the placeholder "Athlete", and the turn did
+not delegate. The lead therefore had no path to "Maya, she/her" and wrote
+"[Name]" and "[they]". Saved routines (#672) reached the lead only by the same
+planner-and-specialist chance.
+
+### The memory block (tier 2)
+
+`lib/agent/memory-context.ts` selects the records and `buildLeadCoachPrompt`
+renders them as one untrusted data block (`<coaching_memory_data>`, escaped
+with `promptSafeJson`) with three lists:
+
+- **`pinned`**: records with `pinned: true`, admitted first, up to 2,000
+  characters. The coach sets `pinned` for the athlete's name, form of address
+  and pronouns, and for a standing fact the athlete asks it to always keep in
+  mind. Pinning only changes priority under the budget: unpinned records are
+  still rendered while the block has room, so records written before the flag
+  existed (such as an identity `preference`) are not lost.
+- **`active`**: every other in-force record, the due follow-up first, then
+  newest first (records are appended on write, so array order is recency).
+- **`expired`**: active records whose `effectiveUntil` date is before the
+  athlete's local "today" (see below).
+
+Each entry carries `id`, `category`, `statement`, and any of `effectiveFrom`,
+`effectiveUntil`, `plannedDate` and `followUpAt`. Showing the ids is what lets
+the coach supersede or resolve a record rather than guess an id (#563's
+production failure). Statements are never truncated: a truncated routine or
+identity fact is worse than an omitted one. When the budget is exhausted,
+whole records are omitted, oldest first, and the block says how many, so the
+coach says it can't see a saved item instead of reconstructing it. The budget
+is a guard: production threads hold few records today. If the oldest due
+follow-up does not fit, the prompt distinguishes it from no follow-up being
+due and tells the coach not to guess or ask about it that turn.
+
+The rules that accompany the block tell the coach to use recorded name and
+pronouns for every mention of the athlete (overriding the profile display
+name), never to infer pronouns from sex or hormone status, never to emit
+bracketed placeholders for a fact in memory, and to reproduce a saved routine
+in its saved order and content.
+
+### Freshness and temporal staleness (#610 decision 19)
+
+The block is rebuilt from the stored records on every turn, so it is as fresh
+as the last write. "Today" comes from the same browser-timezone date the
+prompt's `Current date` line uses (`lib/agent/athlete-time.ts`).
+
+`effectiveUntil` is inclusive and compared on its `YYYY-MM-DD` prefix: a trip
+"through Saturday" is still in force on Saturday. A value without an ISO date
+prefix is never classified as expired. Expiry is classification, not deletion:
+nothing is resolved server-side. The coach is told that an expired record must
+not shape today's advice, and that in the same reply it either resolves the
+record by id or asks one brief confirmation. A record without `effectiveUntil`,
+such as an ongoing injury, stays in force until the athlete says otherwise.
+Expiry only works if a dated constraint is stored with its end date, so the
+coach is also told to save travel, illness and short breaks as a `constraint`
+with `effectiveFrom` and `effectiveUntil` (a first slice of #563's proactive
+writes); dated availability still goes through `update_schedule`.
+The planner and specialists receive raw records, so the orchestrator adds
+`expired: true` to the same records before briefing them
+(`annotateMemoryExpiry`).
+
+### What this does not do yet
+
+- **Stateless turns have no memory.** Memory is read from the durable session.
+  When durable setup degrades (or `COACH_CONTEXT_STRATEGY=full_history`), the
+  lead sees no memory block. Moving memory into `get-athlete-summary`, which
+  every turn fetches, would close this.
+- **No read tool or recall layer.** Records past the budget are not shown to
+  the lead; #563 tracks future index, recall and `load_memory` layers.
+- **Explicit write source ids are still model-supplied.** Unlike citations
+  checked during compaction, explicit `update_coaching_memory` operations do
+  not attach `sourceMessageIds` server-side.
+- **Name and pronouns have no profile field.** They live in memory because
+  `athlete_profiles` has no pronouns column; a profile field would move them to
+  tier 1.
+
 ## Verification
 
 - `tests/web/compaction-history.test.ts`: cut rules, tool-pair preservation,
@@ -167,6 +271,11 @@ batch failure tracking remain separate concerns.
 - `tests/web/supabase-agent-session.test.ts` and
   `tests/web/{orchestrator,chat-route}.test.ts`: CAS, tool replay, stateless
   degradation, and lease ownership after the stream ends.
+- `tests/web/memory-context.test.ts` and `tests/web/agent-system-prompt.test.ts`:
+  pinned-first admission, omission counts, inclusive expiry, and escaped memory
+  and follow-ups in the lead instructions.
+- `tests/web/agent-tools.test.ts` and `tests/web/coaching-memory.test.ts`:
+  explicit memory writes, merge behavior, and validation.
 - `bun run eval --scenario compaction/limber-11-head-tail`: real-model recall
   against local Supabase, with a >60k user-only window, verified provenance, an
   intact transcript, and no new compaction on the follow-up.
