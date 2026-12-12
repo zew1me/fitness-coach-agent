@@ -358,6 +358,32 @@ class TestUpdateScheduleValidation:
         )
         assert negative.status_code == 422
 
+    async def test_monday_only_pattern_caps_generated_workouts_at_one_hour(self, monkeypatch):
+        repo = SupabaseRepository(client=_seeded_client())
+        monkeypatch.setattr(api_index, "repo", repo)
+        weekly_pattern = {"monday": {"available": True, "max_hours": 1.0}}
+        weekly_pattern.update(
+            {
+                day: {"available": False}
+                for day in ("tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+            }
+        )
+        saved = await _post("/api/engine/update-schedule", {"weekly_pattern": weekly_pattern})
+        assert saved.status_code == 200, saved.text
+        schedule = await repo.get_schedule("athlete-1")
+        assert schedule is not None
+        assert schedule.weekly_pattern["monday"]["max_hours"] == 1.0
+
+        generated = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
+
+        assert generated.status_code == 200, generated.text
+        body = generated.json()
+        assert body["load_progression"]["available_hours"] == 1.0
+        workouts = await repo.list_plan_workouts(body["plan_id"])
+        training = [w for w in workouts if w.workout_type != "rest"]
+        assert {w.workout_date.weekday() for w in training} == {0}
+        assert max(w.target_duration_minutes or 0 for w in training) == 60
+
     async def test_update_schedule_validation_accepts_valid_pattern_and_override(
         self, monkeypatch
     ) -> None:

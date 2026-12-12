@@ -153,6 +153,7 @@ def _session(workout_type: str, title: str, tss: float, tss_per_hour: float) -> 
         "title": title,
         "target_tss": round(tss, 1),
         "target_duration_minutes": _duration_minutes(tss, tss_per_hour),
+        "tss_per_hour": tss_per_hour,
     }
 
 
@@ -255,8 +256,10 @@ def _plan_week(
         # up so the week still sums to the weekly TSS target.
         factor = weekly_tss / consumed_tss
         for session in sessions.values():
-            session["target_tss"] = round(session["target_tss"] * factor, 1)
-            session["target_duration_minutes"] = round(session["target_duration_minutes"] * factor)
+            tss = session["target_tss"] * factor
+            session["target_tss"] = round(tss, 1)
+            # Recompute from load; multiplying an already floored duration inflates it.
+            session["target_duration_minutes"] = _duration_minutes(tss, session["tss_per_hour"])
 
     for day in range(_DAYS_PER_WEEK):
         if day not in sessions:
