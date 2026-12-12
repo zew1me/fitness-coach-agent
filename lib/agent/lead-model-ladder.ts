@@ -17,10 +17,7 @@ import {
   createAgentCoachTools,
   type CoachAgentRunContext,
 } from "./coach-tools";
-import {
-  oldestDueFollowUp,
-  type CoachingMemoryRecord,
-} from "./coaching-memory";
+import type { CoachingMemoryRecord } from "./coaching-memory";
 import {
   modelCircuitBreaker,
   type ModelAdmission,
@@ -263,7 +260,7 @@ function createLeadAgent(
       buildLeadCoachPrompt(
         turn.context,
         turn.reports,
-        oldestDueFollowUp(turn.coachingMemory)?.statement,
+        turn.coachingMemory,
         turn.timeZone,
       ),
     ),

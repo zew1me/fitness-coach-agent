@@ -7,11 +7,6 @@ title: Expire a short Thu-Sat trip still in chat context once the clock reaches 
 golden_set: cross-cutting
 status: draft
 pattern: "Temporal staleness (a): constraint in conversation context expires (#610 §19, #621)"
-known_gap:
-  issue: 563
-  reason: >-
-    The lead coach never receives coaching-memory records or ids, so it cannot reliably
-    store a date-bounded travel constraint and resolve it once the window passes.
 persona:
   archetype: light-goal-mover
   modifiers:
