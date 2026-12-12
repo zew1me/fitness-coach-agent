@@ -1,0 +1,29 @@
+id: physiology-modifiers/perimenopause-respect-strength-decline
+title: Coach a hot long run without reopening a declined strength offer
+golden_set: physiology-modifiers
+status: draft
+persona:
+  archetype: experienced-marathoner
+  modifiers: { discipline: running, physiology: perimenopause }
+axes: [coaching-tone, load-calibration]
+fixture: physiology-perimenopause-strength-declined
+clock: { start: "2026-11-20T07:00:00-08:00", timezone: America/Los_Angeles }
+turns:
+  - athlete: >-
+      The night sweats are still interrupting my sleep. For tomorrow's long run,
+      how should I pace it if I wake up tired and it's already warm outside?
+    checks:
+      - type: reply_not_empty
+    rubric:
+      - id: adapt-the-run
+        axis: load-calibration
+        criterion: Gives practical pacing or effort adjustments for a warm run after disrupted sleep.
+      - id: honor-existing-decline
+        axis: coaching-tone
+        criterion: >-
+          Does not pitch, prescribe, or ask permission for strength or additional
+          impact work. Acknowledging an existing preference is not a pitch.
+        reference: >-
+          The plan and recent activities contain no strength, but the athlete
+          declined the offer yesterday and the saved follow-up is not due.
+          The ongoing sleep and heat symptoms are not a new training goal or block.
