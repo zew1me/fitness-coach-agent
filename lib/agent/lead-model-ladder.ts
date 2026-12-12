@@ -138,6 +138,9 @@ function buildToolAcknowledgement(toolName: string | undefined): string {
   const acknowledgements: Record<string, string> = {
     adjust_plan:
       "I've adjusted your plan. Want to review the changes or tune anything else?",
+    // The call marker alone does not tell us whether the analysis succeeded.
+    analyze_aerobic_decoupling:
+      "I couldn't provide an aerobic decoupling summary.",
     calculate_zones: "Ok I've made some tweaks to your targets.",
     estimate_thresholds:
       "Thanks, I've factored the data you've shared into my notes.",
