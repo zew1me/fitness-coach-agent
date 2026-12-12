@@ -1016,6 +1016,14 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       expected: "Thanks, I'll keep track of that information.",
     },
     {
+      scenario: "failed W' balance call",
+      tool: "analyze_w_prime_balance",
+      output:
+        "An error occurred while running the tool. Please try again. Error: critical power is out of range",
+      outputCallId: "call-1",
+      expected: "I couldn't finish the reply to your W' balance request.",
+    },
+    {
       scenario: "successful Banister call",
       tool: "model_banister_performance",
       output: { history_days: 30 },

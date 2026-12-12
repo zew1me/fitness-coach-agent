@@ -131,6 +131,9 @@ function buildToolAcknowledgement(toolName: string | undefined): string {
     analyze_aerobic_decoupling:
       "I couldn't provide an aerobic decoupling summary.",
     analyze_hrv_baseline: "I checked your HRV readings for a trend.",
+    // The fallback knows which tool was called, not whether it succeeded.
+    analyze_w_prime_balance:
+      "I couldn't finish the reply to your W' balance request.",
     calculate_zones: "Ok I've made some tweaks to your targets.",
     estimate_thresholds:
       "Thanks, I've factored the data you've shared into my notes.",
