@@ -32,6 +32,11 @@ class LoadRepository(EngineRepository):
         return self.active_plan
 
 
+class NoLoadRepository(LoadRepository):
+    async def get_latest_load(self, user_id: str, sport: str | None = None):
+        return None
+
+
 @pytest.fixture
 def as_athlete():
     api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
@@ -103,16 +108,69 @@ async def test_summary_assesses_only_remaining_plan_weeks(monkeypatch) -> None:
 
 @pytest.mark.usefixtures("as_athlete")
 async def test_summary_omits_ramp_guidance_without_a_load_snapshot(monkeypatch) -> None:
-    class NoLoad(LoadRepository):
-        async def get_latest_load(self, user_id: str, sport: str | None = None):
-            return None
+    class SkipDensity(NoLoadRepository):
+        async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+            pytest.fail("No summary ramp is calculated without a CTL snapshot")
 
-    monkeypatch.setattr(api_index, "repo", NoLoad())
+    monkeypatch.setattr(api_index, "repo", SkipDensity())
 
     response = await _post("/api/engine/get-athlete-summary")
 
     assert response.status_code == 200
     assert response.json()["load_progression"] is None
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_explicit_plan_without_snapshot_skips_unused_calibration_reads(monkeypatch) -> None:
+    class SkipCalibration(NoLoadRepository):
+        async def get_schedule(self, user_id: str):
+            pytest.fail("The explicit schedule does not need composition inputs")
+
+        async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+            pytest.fail("No plan grade is calculated without a CTL snapshot")
+
+    monkeypatch.setattr(api_index, "repo", SkipCalibration())
+    workout = {
+        "description": None,
+        "phase_name": "Base",
+        "sport": "cycling",
+        "target_distance_meters": None,
+        "target_duration_minutes": 60,
+        "target_tss": 60,
+        "title": "Easy ride",
+        "workout_date": TODAY.isoformat(),
+        "workout_type": "endurance",
+    }
+
+    response = await _post("/api/engine/generate-plan-structure", {"workouts": [workout]})
+
+    assert response.status_code == 200
+    assert response.json()["workouts_created"] == 1
+    assert "load_check" not in response.json()
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_generated_performance_plan_can_use_density_without_snapshot(monkeypatch) -> None:
+    monkeypatch.setattr(api_index, "repo", NoLoadRepository())
+
+    response = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
+
+    assert response.status_code == 200
+    assert response.json()["load_progression"]["tss_per_hour"] == 60.0
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_density_transport_error_keeps_summary_with_default_density(monkeypatch) -> None:
+    class FailingDensity(LoadRepository):
+        async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+            raise ReadTimeout("samples unavailable")
+
+    monkeypatch.setattr(api_index, "repo", FailingDensity())
+
+    response = await _post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    assert response.json()["load_progression"]["tss_per_hour"] == 50.0
 
 
 @pytest.mark.usefixtures("as_athlete")

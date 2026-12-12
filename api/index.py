@@ -2584,22 +2584,30 @@ class _LoadInputs:
     tss_per_hour: float | None
 
 
-async def _load_inputs(
-    user_id: str,
+async def _load_density(user_id: str) -> float | None:
+    from backend.engine.load_progression import observed_tss_per_hour
+
+    cutoff = datetime.now(UTC).date() - timedelta(days=_LOAD_DENSITY_LOOKBACK_DAYS)
+    try:
+        samples = await repo.list_activity_load_samples(
+            user_id, since=cutoff, limit=_LOAD_DENSITY_ACTIVITY_LIMIT
+        )
+    except httpx.HTTPError:
+        logger.warning("load density unavailable user_id=%s; using default", user_id, exc_info=True)
+        return None
+    return observed_tss_per_hour(samples)
+
+
+def _load_inputs(
     *,
     profile: _AthleteProfile,
     schedule: ScheduleAvailability | None,
     latest_load: DailyLoadSnapshot | None,
     target_ctl: float | None,
+    tss_per_hour: float | None,
 ) -> _LoadInputs:
-    from backend.engine.load_progression import effective_weekly_hours, observed_tss_per_hour
+    from backend.engine.load_progression import effective_weekly_hours
 
-    cutoff = datetime.now(UTC).date() - timedelta(days=_LOAD_DENSITY_LOOKBACK_DAYS)
-    density = observed_tss_per_hour(
-        await repo.list_activity_load_samples(
-            user_id, since=cutoff, limit=_LOAD_DENSITY_ACTIVITY_LIMIT
-        )
-    )
     hours = effective_weekly_hours(
         profile.weekly_available_hours, schedule.weekly_pattern if schedule else None
     )
@@ -2608,21 +2616,16 @@ async def _load_inputs(
         has_load=latest_load is not None,
         target_ctl=target_ctl,
         available_hours=hours if hours is not None else _DEFAULT_WEEKLY_HOURS,
-        tss_per_hour=density,
+        tss_per_hour=tss_per_hour,
     )
 
 
 def _summary_load_progression(
     inputs: _LoadInputs, active_plan: TrainingPlan | None
-) -> dict[str, object] | None:
-    """Ramp guidance for the coach: band, maintenance, availability, next block.
-
-    Omitted without a load snapshot: a band computed from CTL 0 would be fiction.
-    """
+) -> dict[str, object]:
+    """Ramp guidance for the coach: band, maintenance, availability, next block."""
     from backend.engine.load_progression import assess_planned_weeks, plan_load_progression
 
-    if not inputs.has_load:
-        return None
     progression = plan_load_progression(
         current_ctl=inputs.current_ctl,
         target_ctl=inputs.target_ctl,
@@ -2723,13 +2726,16 @@ async def get_athlete_summary(
 
     age = profile.age
     ctl_ceiling = estimate_ctl_ceiling(age, profile.biological_sex or "not_specified")
-    load_inputs = await _load_inputs(
-        user_id,
-        profile=profile,
-        schedule=schedule,
-        latest_load=latest_load,
-        target_ctl=next((g.target_ctl for g in goals if g.target_ctl is not None), None),
-    )
+    load_progression = None
+    if latest_load is not None:
+        load_inputs = _load_inputs(
+            profile=profile,
+            schedule=schedule,
+            latest_load=latest_load,
+            target_ctl=next((g.target_ctl for g in goals if g.target_ctl is not None), None),
+            tss_per_hour=await _load_density(user_id),
+        )
+        load_progression = _summary_load_progression(load_inputs, active_plan)
 
     logger.debug(
         "athlete summary assembled user_id=%s state=%s thresholds=%d goals=%d has_load=%s",
@@ -2746,7 +2752,7 @@ async def get_athlete_summary(
         "fitness_metrics": _build_fitness_metrics(profile, thresholds),
         "goals": [g.model_dump(mode="json") for g in goals],
         "current_load": latest_load.model_dump(mode="json") if latest_load else None,
-        "load_progression": _summary_load_progression(load_inputs, active_plan),
+        "load_progression": load_progression,
         "recent_recovery": [r.model_dump(mode="json") for r in recent_recovery],
         "hrv_history": hrv_history,
         "data_changes": data_changes,
@@ -3350,6 +3356,16 @@ async def _persist_training_plan_with_workouts(
     return persisted_plan, persisted_workouts
 
 
+async def _load_plan_schedule(user_id: str) -> ScheduleAvailability | None:
+    try:
+        return await repo.get_schedule(user_id)
+    except RepositoryNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        logger.exception("generate_plan: failed to load schedule user_id=%s", user_id)
+        raise HTTPException(status_code=503, detail="Failed to persist training plan.") from exc
+
+
 async def _load_plan_overrides(user_id: str, *, start: date, end: date) -> list[ScheduleOverride]:
     try:
         return await repo.list_schedule_overrides_between(user_id, start=start, end=end)
@@ -3482,23 +3498,24 @@ async def generate_plan_structure(  # noqa: C901
         payload.training_model, target_goal
     )
 
-    try:
-        schedule = await repo.get_schedule(user_id)
-    except RepositoryNotConfiguredError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except httpx.HTTPError as exc:
-        logger.exception("generate_plan: failed to load schedule user_id=%s", user_id)
-        raise HTTPException(status_code=503, detail="Failed to persist training plan.") from exc
-    load_inputs = await _load_inputs(
-        user_id,
+    explicit_entries = payload.workouts
+    schedule = (
+        await _load_plan_schedule(user_id)
+        if explicit_entries is None or latest_load is not None
+        else None
+    )
+    needs_density = (
+        training_model == "performance" if explicit_entries is None else latest_load is not None
+    )
+    load_inputs = _load_inputs(
         profile=profile,
         schedule=schedule,
         latest_load=latest_load,
         target_ctl=target_goal.target_ctl if target_goal else None,
+        tss_per_hour=await _load_density(user_id) if needs_density else None,
     )
     ceiling = estimate_ctl_ceiling(profile.age, profile.biological_sex or "not_specified")
 
-    explicit_entries = payload.workouts
     load_check: dict[str, object] | None = None
     if explicit_entries is not None:
         plan, plan_sport, total_weeks = _build_explicit_training_plan(
