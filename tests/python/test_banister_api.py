@@ -275,6 +275,33 @@ async def test_model_banister_rejects_invalid_inputs_with_422(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tau_fitness_days,tau_fatigue_days", [(20.0, 30.0), (25.0, 25.0)])
+async def test_model_banister_rejects_invalid_time_constants_before_reading_history(
+    monkeypatch: pytest.MonkeyPatch,
+    tau_fitness_days: float,
+    tau_fatigue_days: float,
+) -> None:
+    stored_loads = AsyncMock(side_effect=httpx.ConnectError("upstream down"))
+    monkeypatch.setattr(api_index.repo, "get_daily_activity_tss", stored_loads)
+
+    response = await _post_model_banister(
+        {
+            "daily_loads": None,
+            "as_of_date": _AS_OF.isoformat(),
+            "tau_fitness_days": tau_fitness_days,
+            "tau_fatigue_days": tau_fatigue_days,
+        }
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "Fatigue time constant (tau_fatigue_days) must be shorter than fitness "
+        "time constant (tau_fitness_days)."
+    )
+    stored_loads.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_model_banister_returns_503_when_load_read_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

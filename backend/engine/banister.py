@@ -72,6 +72,11 @@ class BanisterParams:
     k_fatigue: float = DEFAULT_K_FATIGUE
     baseline_performance: float = DEFAULT_BASELINE_PERFORMANCE
 
+    def validate(self) -> None:
+        """Reject invalid parameters without loading or simulating training history."""
+        _validate_time_constants(self)
+        _validate_gains_and_baseline(self)
+
     def to_dict(self) -> dict[str, float]:
         return {
             "tau_fitness_days": self.tau_fitness_days,
@@ -156,7 +161,7 @@ def model_banister(
 ) -> BanisterAnalysis:
     """Run the Banister recurrence through ``as_of_date`` and project a taper horizon."""
     resolved_params = params if params is not None else BanisterParams()
-    _validate_params(resolved_params)
+    resolved_params.validate()
     _validate_projection_days(projection_days)
 
     history = _aggregate_loads(daily_loads)
@@ -186,11 +191,6 @@ def model_banister(
         historical_peak_performance=peak.performance,
         projection=projection,
     )
-
-
-def _validate_params(params: BanisterParams) -> None:
-    _validate_time_constants(params)
-    _validate_gains_and_baseline(params)
 
 
 def _validate_time_constants(params: BanisterParams) -> None:

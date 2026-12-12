@@ -1554,6 +1554,11 @@ async def model_banister_endpoint(
 ) -> Mapping[str, object]:
     """Model fitness, fatigue, performance and taper timing with the Banister recurrence."""
     params = _resolve_banister_params(payload)
+    try:
+        params.validate()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     projection_days = (
         payload.projection_days if payload.projection_days is not None else DEFAULT_PROJECTION_DAYS
     )
