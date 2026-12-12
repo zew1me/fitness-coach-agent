@@ -11,8 +11,8 @@ than claiming zero load. See `activity_summary.load` for the method or unscored 
 
 Sport thresholds are looked up as of the activity's recorded date, including superseded
 versions. The coach can save explicitly reported cycling FTP through `record_cycling_ftp`.
-If the athlete does not give an effective date, the value applies from today; an older upload
-does not use it retroactively. Profile HR bounds are not versioned; the HR estimate records
+If the athlete does not give an effective date, the coach uses today in the browser's timezone
+(UTC if unavailable). An older upload does not use it retroactively. Profile HR bounds are not versioned; the HR estimate records
 the bounds it actually used and skips a max HR known to have been measured after the ride.
 Changing FTP does not rewrite existing activity TSS.
 

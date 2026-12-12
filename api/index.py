@@ -2097,7 +2097,7 @@ async def decide_recalibration_candidate(
 
 class RecordCyclingFtpRequest(BaseModel):
     ftp_watts: int = Field(strict=True, ge=1, le=1500)
-    effective_from: date | None = None
+    effective_from: date
 
 
 @app.post("/api/engine/record-cycling-ftp")
@@ -2105,11 +2105,12 @@ async def record_cycling_ftp_endpoint(
     payload: RecordCyclingFtpRequest,
     user_context: UserContext = Depends(require_user_context),
 ) -> SportThreshold:
-    today = date.today()
-    effective_from = payload.effective_from or today
-    if effective_from > today:
+    # This is an athlete-local date. Some browser timezones are already a day ahead of UTC.
+    if payload.effective_from > datetime.now(UTC).date() + timedelta(days=1):
         raise HTTPException(status_code=422, detail="FTP effective date must not be in the future.")
-    saved = await repo.record_cycling_ftp(user_context.user_id, payload.ftp_watts, effective_from)
+    saved = await repo.record_cycling_ftp(
+        user_context.user_id, payload.ftp_watts, payload.effective_from
+    )
     if saved is None:
         raise HTTPException(
             status_code=409, detail="This FTP predates the active cycling threshold."

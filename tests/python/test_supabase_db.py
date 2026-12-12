@@ -926,7 +926,8 @@ async def test_power_fit_upload_writes_tss_and_snapshots(
             )
             assert ftp_response.status_code == 200, ftp_response.text
             latest_ftp = await client.post(
-                "/api/engine/record-cycling-ftp", json={"ftp_watts": 300}
+                "/api/engine/record-cycling-ftp",
+                json={"ftp_watts": 300, "effective_from": today.isoformat()},
             )
             assert latest_ftp.status_code == 200, latest_ftp.text
             payload = {"filename": filename, "object_key": key, "content_type": content_type}

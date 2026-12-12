@@ -287,6 +287,7 @@ function createLeadAgent(
       ...createAgentCoachTools({
         accessToken: turn.accessToken,
         baseUrl: turn.baseUrl,
+        ...(turn.timeZone ? { timeZone: turn.timeZone } : {}),
         ...(turn.extraHeaders ? { extraHeaders: turn.extraHeaders } : {}),
         ...(turn.underlyingSession
           ? { modelSession: turn.underlyingSession }

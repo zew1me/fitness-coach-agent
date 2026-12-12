@@ -2764,6 +2764,27 @@ async def test_compute_tss_returns_power_based_score() -> None:
 
 
 @pytest.mark.asyncio
+async def test_record_cycling_ftp_accepts_adjacent_athlete_local_date(monkeypatch) -> None:
+    day = datetime.now(UTC).date() + timedelta(days=1)
+    threshold = SportThreshold(
+        user_id="athlete-1", sport="cycling", lt2_power_watts=250, effective_from=day
+    )
+    save = AsyncMock(return_value=threshold)
+    monkeypatch.setattr(api_index.repo, "record_cycling_ftp", save)
+    context = UserContext(user_id="athlete-1", scopes=[], client_id="test", grant_id="test")
+    payload = api_index.RecordCyclingFtpRequest(ftp_watts=250, effective_from=day)
+    assert await api_index.record_cycling_ftp_endpoint(payload, context) == threshold
+    save.assert_awaited_once_with("athlete-1", 250, day)
+
+    future = api_index.RecordCyclingFtpRequest(
+        ftp_watts=250, effective_from=day + timedelta(days=1)
+    )
+    with pytest.raises(HTTPException) as error:
+        await api_index.record_cycling_ftp_endpoint(future, context)
+    assert error.value.status_code == 422
+    save.assert_awaited_once()
+
+
 async def test_estimate_thresholds_returns_running_paces() -> None:
     api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
         user_id="athlete-1",
