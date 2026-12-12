@@ -145,7 +145,10 @@ class HrvBaselineAnalysis:
     guidance: str
 
     def to_dict(self) -> dict[str, object]:
-        return {key: _jsonable(value) for key, value in asdict(self).items()}
+        payload = {key: _jsonable(value) for key, value in asdict(self).items()}
+        # The establishment threshold is smaller than the default rounding precision.
+        payload["baseline_ln_sd"] = self.baseline_ln_sd
+        return payload
 
 
 @dataclass(frozen=True)

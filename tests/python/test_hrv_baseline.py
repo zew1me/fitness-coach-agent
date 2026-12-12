@@ -226,6 +226,14 @@ def test_zero_variance_baseline_is_guarded() -> None:
     assert "spread" in analysis.guidance
 
 
+def test_serialization_preserves_small_nonzero_baseline_sd() -> None:
+    baseline = [_reading(offset, 60.0 + 0.001 * (offset % 2)) for offset in BASELINE_OFFSETS]
+    analysis = _analyze([*baseline, *_acute_at_z(0.0)])
+
+    assert analysis.status == "ready"
+    assert analysis.to_dict()["baseline_ln_sd"] == pytest.approx(analysis.baseline_ln_sd)
+
+
 def test_time_aware_ewma_accounts_for_irregular_gaps() -> None:
     # Offsets from AS_OF: 20, 19 (dt=1), 12 (dt=7), 9 (dt=3), 0 (dt=9).
     series = [
