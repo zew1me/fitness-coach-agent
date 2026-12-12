@@ -112,6 +112,19 @@ class TestRegenerateCleansCalendar:
         active_plan_id = second.json()["plan_id"]
         assert all(w["plan_id"] == active_plan_id for w in planned if w["status"] == "scheduled")
 
+    async def test_event_load_projection_identifies_the_pre_taper_horizon(self, monkeypatch):
+        monkeypatch.setattr(api_index, "repo", SupabaseRepository(client=_seeded_client()))
+
+        response = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
+
+        assert response.status_code == 200, response.text
+        plan = response.json()
+        progression = plan["load_progression"]
+        assert progression["ends_before_taper"] is True
+        first_taper = next(p["start_week"] for p in plan["phases"] if p["focus"] == "taper")
+        assert progression["weeks"][-1]["week"] == first_taper - 1
+        assert plan["phases"][-1]["end_week"] == plan["total_weeks"]
+
     async def test_regenerate_preserves_completed_history(self, monkeypatch) -> None:
         client = _seeded_client()
         monkeypatch.setattr(api_index, "repo", SupabaseRepository(client=client))

@@ -3446,7 +3446,11 @@ def _build_composed_training_plan(  # noqa: PLR0913
         "training_model_source": training_model_source,
     }
     if skeleton.load_progression is not None:
-        generation_context["load_progression"] = skeleton.load_progression.to_dict()
+        progression = skeleton.load_progression.to_dict()
+        if len(skeleton.load_progression.weeks) < skeleton.total_weeks:
+            # Event phases include the taper, but the ramp models loading weeks only.
+            progression["ends_before_taper"] = True
+        generation_context["load_progression"] = progression
     plan = TrainingPlan(
         user_id=user_id,
         title=(f"Plan: {target_goal.title}" if target_goal else "Rolling training plan"),
