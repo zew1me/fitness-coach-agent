@@ -407,10 +407,10 @@ OpenAI's Responses API ingests images natively and can also accept PDFs via `inp
 
 Contract: every non-image, non-rejected file part (i.e. `.fit` / `.gpx` activity files) is converted to an `input_text` description that **preserves the link** (`public_url` / `object_key`) so the coach can still resolve it — files are never dropped silently. This is centralized at the `toAgentInputItems` chokepoint (`lib/agent/agent-input.ts`), reusing `convertUnsupportedFilePartsToText` (`lib/agent/message-context.ts`). Never reintroduce a path that emits `input_file` for these types.
 
-**Durable session caveat.** The durable model state (`chat_model_states.items`, used when `COACH_CONTEXT_STRATEGY` ≠ `full_history`) replays every stored item each turn, so one poisoned `input_file` breaks the thread permanently. Two defenses, both required:
-
-- `SupabaseAgentSession.prepareHistoryItemForModelInput` (`lib/agent/supabase-agent-session.ts`) strips `input_image` and rewrites any already-stored `input_file` → link-preserving text. The SDK applies this to history before every model turn, so old threads self-heal on the run path.
-- The delegation planner reads `getItems()` **raw**, so legacy poisoned rows also need a one-time data rewrite of `chat_model_states.items` (per environment — preview and production are separate Supabase projects).
+**Durable session caveat.** The durable model state (`chat_model_states.items`, used when `COACH_CONTEXT_STRATEGY` ≠ `full_history`) replays every stored item each turn, so one poisoned `input_file` breaks the thread permanently. `SupabaseAgentSession.prepareHistoryItemForModelInput` (`lib/agent/supabase-agent-session.ts`)
+strips `input_image` and rewrites already-stored `input_file` → link-preserving text on replay.
+The delegation planner and summarizer use a bounded text representation, not raw stored
+items as model input. `compaction-history.ts` preserves uploaded file references in that text.
 
 ## Environment Variables
 

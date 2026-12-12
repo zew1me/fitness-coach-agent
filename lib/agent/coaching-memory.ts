@@ -23,6 +23,7 @@ export const coachingMemoryRecordSchema = z.object({
     .transform((value) => new Date(value).toISOString())
     .optional(),
   outcome: z.string().optional(),
+  extractedByCompaction: z.literal(true).optional(),
 });
 
 export type CoachingMemoryRecord = z.infer<typeof coachingMemoryRecordSchema>;
@@ -44,7 +45,7 @@ function unusedAsUndefined<T extends z.ZodType<string>>(
 }
 
 const newRecordSchema = coachingMemoryRecordSchema
-  .omit({ lifecycle: true })
+  .omit({ lifecycle: true, extractedByCompaction: true })
   .extend({
     effectiveFrom: unusedAsUndefined(z.string()),
     effectiveUntil: unusedAsUndefined(z.string()),
@@ -170,6 +171,34 @@ export function applyMemoryOperation(
         }
       : item,
   );
+}
+
+export function mergeCompactionMemories(
+  records: Record<string, unknown>[],
+  extracted: CoachingMemoryRecord[],
+): Record<string, unknown>[] {
+  const newById = new Map(extracted.map((memory) => [memory.id, memory]));
+  const merged = records.map((record) => {
+    const id = record["id"];
+    if (typeof id !== "string") return record;
+    const next = newById.get(id);
+    newById.delete(id);
+    if (
+      !next ||
+      record["extractedByCompaction"] !== true ||
+      record["lifecycle"] !== "active"
+    )
+      return record;
+    const prev = coachingMemoryRecordSchema.safeParse(record);
+    if (!prev.success) return record;
+    const previousSources = new Set(prev.data.sourceMessageIds);
+    if (next.sourceMessageIds.every((ref) => previousSources.has(ref)))
+      return record;
+    // The new extraction is from a later evicted span. An explicit upsert
+    // removes the extraction marker, and resolve/dismiss leaves it inactive.
+    return next;
+  });
+  return [...merged, ...newById.values()];
 }
 
 export function oldestDueFollowUp(

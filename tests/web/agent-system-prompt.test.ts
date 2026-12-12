@@ -189,6 +189,19 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("analysis_unavailable_reason");
   });
 
+  it("welcomes training computation but declines clearly unrelated work (#666)", () => {
+    // The guardrail is deliberately light: code that serves the athlete's own
+    // training stays in scope, and only clearly unrelated work is declined.
+    const prompt = buildCoachSystemPrompt(context);
+
+    expect(prompt).toContain("in scope and welcome");
+    expect(prompt).toContain("analysing their own training export");
+    expect(prompt).toContain("Clearly unrelated work");
+    expect(prompt).toContain("decline in one short, friendly sentence");
+    expect(prompt).toContain("redirect in one line to their training");
+    expect(prompt).toContain("never mention scope or add disclaimers");
+  });
+
   it("includes both training models and age-specific balance note for classification by the LLM", () => {
     const longevityContext: AthleteContextBundle = {
       ...context,
@@ -493,6 +506,74 @@ describe("buildCoachSystemPrompt", () => {
     );
     expect(prompt).toContain(
       "Resolve safety conflicts conservatively for red flags, acute illness, or new/worsening >5/10 pain, without cutting global training load for known stable chronic conditions or single-day metric noise.",
+    );
+  });
+
+  it("prefaces scoped medication, hormone and supplement dosing answers with a clinician disclaimer and cited sources", () => {
+    const prompt = buildLeadCoachPrompt(context);
+
+    // #610 decision 18: dosing/timing questions get the disclaimer first.
+    expect(prompt).toContain(
+      "Applies ONLY when the athlete asks about the dose, timing, schedule, splitting, skipping or starting of a medication, hormone",
+    );
+    expect(prompt).toContain(
+      "Open the reply with one plain sentence, before any dosing or timing content: this is not medical advice, and they should speak with their prescribing clinician",
+    );
+    // Scoped so ordinary training, fueling and pain advice stays boilerplate-free (#660).
+    expect(prompt).toContain(
+      "It does not apply to ordinary fueling, hydration, electrolyte or sports-nutrition targets, to an athlete merely mentioning that they are on HRT",
+    );
+    expect(prompt).toContain(
+      "or to pain reports; never add a medical disclaimer to those.",
+    );
+    expect(prompt).toContain(
+      "Keep it to that one sentence, not a safety paragraph.",
+    );
+    // Cited, never fabricated; search when the cache does not cover it.
+    expect(prompt).toContain(
+      "When a reputable source covers the question, give brief general, evidence-based context",
+    );
+    expect(prompt).toContain(
+      "cite at least one identifiable source by name (organization or authors, title, year) in the reply",
+    );
+    expect(prompt).toContain(
+      "when they do not and no other applicable source is in context, use web search if available to find a reputable clinical source. Never fabricate or guess a citation",
+    );
+    expect(prompt).toContain(
+      "Never tell the athlete to change, split, skip or re-time a prescribed dose themselves, and never give a personal supplement amount",
+    );
+    expect(prompt).toContain("frame HRT-related changes positively");
+    for (const doi of [
+      "https://doi.org/10.1210/jc.2017-01658",
+      "https://doi.org/10.1080/26895269.2022.2100644",
+      "https://doi.org/10.1210/jc.2018-00229",
+      "https://doi.org/10.1136/bjsports-2018-099027",
+      "https://doi.org/10.1007/s00421-019-04157-y",
+      "https://doi.org/10.1210/clinem/dgae290",
+    ]) {
+      expect(prompt).toContain(doi);
+    }
+  });
+
+  it("keeps testosterone peak and trough timing specific to formulation and route", () => {
+    const prompt = buildLeadCoachPrompt(context);
+
+    expect(prompt).not.toContain(
+      "weekly testosterone injections peaking a few days after the shot",
+    );
+    expect(prompt).toContain(
+      "peak and trough timing for testosterone injections depends on the formulation and route, so don't assume specific timing when those are unknown",
+    );
+  });
+
+  it("defers dosing details when no reputable source is available", () => {
+    const prompt = buildLeadCoachPrompt(context);
+
+    expect(prompt).toContain(
+      "If no applicable source is available after checking the cache and context, and web search is unavailable, fails, or finds no applicable reputable source",
+    );
+    expect(prompt).toContain(
+      "say you could not verify the dosing or timing context. Omit unverified dosing or timing claims, defer those details to the clinician, and continue with safe training advice based on the athlete's own data and reported patterns.",
     );
   });
 

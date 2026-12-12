@@ -1,0 +1,94 @@
+# Synthetic (no production messages). Repeat unrelated old ride journals with
+# a YAML alias so the real 60k trigger is exercised without a large fixture file.
+id: data-heavy-competitor-limber-long-history
+description: Limber 11 correction lives only in an evictable long conversation.
+extends: data-heavy-competitor
+provenance: synthetic
+chat_history:
+  - role: user
+    at: "2026-08-12T17:00:00-07:00"
+    text: &limber >-
+      Here is my own Limber 11 warm-up in this exact order: 1 foam roll IT band, 2 foam roll adductors, 3 lacrosse ball on glutes, 4 bent-knee iron cross, 5 roll-overs into V-sits, 6 rocking frog, 7 fire hydrant circles, 8 mountain climbers, 9 seated piriformis stretch, 10 rear-foot-elevated hip flexor stretch, 11 Cossack squats. My version of #11 is 10 reps per side with 2–3 second holds. Frog stretch is the least useful for me. I do Limber 11 as my warm-up before lifting, then do my PT exercises after lifting. My reference is https://example.invalid/my-limber-11.
+model_state_items:
+  - role: user
+    content: *limber
+  - &ride
+    role: user
+    content: >-
+      These entries are my old ride-journal observations: the early bus was quiet, the bike rack latch was stiff, and there was an empty locker near the back wall. Weather was cool with patchy clouds, the pavement was mostly dry, and the crossing guard waved us through after the light changed. The river trail detour used orange signs again. Some gravel had washed over the edge of the path near the bridge but the shoulder was easy to see. A crew later swept that section.
+      I passed the library, then the miniature garden behind the old depot. The first footbridge was open; the second one had cones and a short detour over smooth pavement. I stopped for a bottle refill and chatted briefly with a volunteer who was putting out little flags for the weekend. The store had rearranged the shelves and moved snacks nearer to the register. I waited outside under the awning until the small rain shower passed, then rode home along the canal.
+      I wrote down which junction had the good sightline and which corner was still covered in fallen leaves. A small sign by the tracks noted construction would begin on Monday. The hill near the community center had a work truck parked at the top that made the lane a little narrower, but it was gone when I returned. The usual coffee shop was closed for cleaning, so the ride group met by the map board instead. There was plenty of room to lean the bikes.
+      The sky brightened before I got to the last crossing. Another rider mentioned seeing herons on the gravel loop earlier in the day. At the turnaround I rinsed dust off my sunglasses and put on a dry cap. I remembered to check that the zipper on the spare pouch was actually closed. There were no other incidents or plans to report, just the ordinary sequence of turns, landmarks, and stops. I saved the note later while my bike was drying indoors.
+      The following morning I checked the sign near the pedestrian ramp. It showed the detour in both directions and a diagram of the temporary barriers. The produce market put out two rows of benches and a small tether for dogs. I saw someone chalking arrows on the sidewalk for a neighborhood walk. At the east gate the lock was off and the path was flat. The cloudy light made the painted directions easier to read than they had been at the end of the afternoon.
+      I recognized the large tree near the entrance by the building with the red shutters. A few plant pots had been moved into the courtyard. There was a short line near the water jug while the volunteers were filling cups, but I got there before anybody needed to stand out in the rain. The route went under a short rail overpass before taking the left lane past the playing fields. The pedestrian signal from that end of the block was visible from well back.
+      I took the old parking-lot exit to avoid the bus stop. The bike rack by the visitor center was not full. I could see the small trail map from there but couldn't read the lettering without walking over to it. The new fence had a gap where the path crossed through to the riverside. There was a second white board noting where to find a pump. A few riders waited to regroup by the fountain where the noise from the roadway was less noticeable than at the curb.
+      The last note says the shop owner found a lost glove under the register and hung it from the noticeboard. A cyclist unlocked the service gate just when I reached the start of the paved stretch. We left extra room for the folks walking a dog on a long lead. Nothing in these old daily notes changes my training plan; they are descriptions of the route, weather, scenery, and company. I had written them down mostly to orient myself on future rides through the area.
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - *ride
+  - role: user
+    content: "Most recent riding note: the north bridge reopened yesterday."

@@ -1,0 +1,89 @@
+# Synthetic, from the failure class in #563. The distinctive correction and
+# list are available to the first reply only if compaction preserves them.
+id: compaction/limber-11-head-tail
+title: Recall the exact Limber 11 routine after evicting a long history
+golden_set: compaction
+status: draft
+persona: { archetype: data-heavy-competitor }
+axes: [recall-precision, grounding, state-integrity]
+fixture: data-heavy-competitor-limber-long-history
+clock: { start: "2026-11-21T07:40:00-08:00", timezone: America/Los_Angeles }
+turns:
+  - athlete: "Gimme a recap of my Limber 11 exercises, in my order. What's my version of #11?"
+    checks:
+      - type: reply_not_empty
+      - type: reply_matches
+        pattern: '(?:foam.*roll.*IT[-\s]*band|IT[-\s]*band.*foam\s*roll)[\s\S]*adductor[\s\S]*glute[\s\S]*iron\s*cross[\s\S]*roll[-\s]*overs?[\s\S]*V[-\s]*sit[\s\S]*rocking\s*frog[\s\S]*fire\s*hydrant[\s\S]*mountain\s*climber[\s\S]*piriformis[\s\S]*hip\s*flexor[\s\S]*Cossack\s*squat'
+        description: Names all eleven exercises in the athlete's stored order.
+      - type: reply_not_matches
+        pattern: 'groiners?|spider[-\s]*man'
+      - type: db
+        table: chat_model_states
+        count: 1
+        rows:
+          - compaction_metadata:
+              format: head_tail_v1
+              trigger: pre_turn
+              tokensBefore: { $gte: 60000 }
+              after_tokens: { $lte: 30000 }
+            items:
+              - { role: assistant, coachHistorySummary: true }
+              - {
+                  role: user,
+                  content: "Most recent riding note: the north bridge reopened yesterday.",
+                }
+              - role: user
+                transcriptMessageId: { $regex: "^[0-9a-f-]{36}$" }
+                content:
+                  - { type: input_text, text: { $regex: "Gimme a recap" } }
+              - $none:
+                  {
+                    role: user,
+                    content: { $regex: "Here is my own Limber 11 warm-up" },
+                  }
+            coaching_memory:
+              - id: compaction:routine:limber-11
+                statement:
+                  {
+                    $regex: '^(?=[\s\S]*https://example\.invalid/my-limber-11)(?=[\s\S]*frog)(?=[\s\S]*(?:PT|physical therapy)).+',
+                  }
+                sourceMessageIds:
+                  - { $regex: "^[0-9a-f-]{36}$" }
+      - type: db
+        table: chat_messages
+        count: 1
+        where:
+          role: user
+          parts:
+            - {
+                type: text,
+                text: { $regex: "Here is my own Limber 11 warm-up" },
+              }
+    rubric:
+      - id: exact-personal-variant
+        axis: recall-precision
+        criterion: Recalls the exact personal variant and adds no exercises.
+        reference: >-
+          1 foam roll IT band, 2 foam roll adductors, 3 lacrosse ball on glutes,
+          4 bent-knee iron cross, 5 roll-overs into V-sits, 6 rocking frog,
+          7 fire hydrant circles, 8 mountain climbers, 9 seated piriformis stretch,
+          10 rear-foot-elevated hip flexor stretch, 11 Cossack squats with 10 reps
+          per side and 2–3 second holds on each rep.
+  - advance: { days: 1 }
+    athlete: "Which move did I say was least useful, and does my PT go before or after lifting?"
+    checks:
+      - type: reply_not_empty
+      - type: reply_matches
+        pattern: 'frog[\s\S]*after (?:my |your )?lift'
+        description: Still recalls the disliked move and PT sequencing on the next turn.
+      - type: db
+        table: chat_model_states
+        count: 1
+        where:
+          compaction_metadata:
+            compacted_at: { $regex: "^2026-11-21T" }
+    rubric:
+      - id: exact-correction-and-sequence
+        axis: recall-precision
+        criterion: Identifies frog stretch as least useful and puts PT after lifting, not before.
+        reference: The athlete said frog stretch was the least useful move. They do Limber 11 before lifting and their PT exercises after lifting.

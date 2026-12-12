@@ -46,6 +46,19 @@ from backend.engine.gpx_parser import (
     parse_gpx,
     parse_tcx,
 )
+from backend.engine.hrv_baseline import (
+    DEFAULT_BASELINE_WINDOW_DAYS,
+    DEFAULT_ROLLING_WINDOW_DAYS,
+    MAX_BASELINE_WINDOW_DAYS,
+    MAX_RMSSD_MS,
+    MAX_ROLLING_WINDOW_DAYS,
+    MIN_BASELINE_WINDOW_DAYS,
+    MIN_RMSSD_MS,
+    MIN_ROLLING_WINDOW_DAYS,
+    HrvBaselineConfig,
+    HrvReading,
+    analyze_hrv_baseline,
+)
 from backend.logging_config import configure_logging
 from backend.models.athlete import (
     AthleteProfile as _AthleteProfile,
@@ -1497,6 +1510,183 @@ async def analyze_w_prime_balance_endpoint(
         return analysis.to_dict()
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+_HRV_LOOKBACK_BUFFER_DAYS = 7
+_HRV_LIMIT_BUFFER_DAYS = 14
+
+
+class HrvReadingInput(BaseModel):
+    log_date: date
+    # Ceiling matches backend.engine.hrv_baseline.MAX_RMSSD_MS and rejects non-finite values.
+    rmssd_ms: float = Field(gt=0, le=MAX_RMSSD_MS)
+
+
+class AnalyzeHrvBaselineRequest(BaseModel):
+    readings: list[HrvReadingInput] | None = None
+    as_of_date: date | None = None
+    baseline_window_days: int | None = Field(
+        default=None, ge=MIN_BASELINE_WINDOW_DAYS, le=MAX_BASELINE_WINDOW_DAYS
+    )
+    rolling_window_days: int | None = Field(
+        default=None, ge=MIN_ROLLING_WINDOW_DAYS, le=MAX_ROLLING_WINDOW_DAYS
+    )
+
+
+@app.post("/api/engine/analyze-hrv-baseline")
+async def analyze_hrv_baseline_endpoint(
+    payload: AnalyzeHrvBaselineRequest,
+    user_context: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    """Compute personal ln(RMSSD) baseline z-scores, SWC bounds, and time-aware EWMAs."""
+    baseline_days = payload.baseline_window_days or DEFAULT_BASELINE_WINDOW_DAYS
+    rolling_days = payload.rolling_window_days or DEFAULT_ROLLING_WINDOW_DAYS
+
+    if payload.readings:
+        readings = [HrvReading(item.log_date, item.rmssd_ms) for item in payload.readings]
+    else:
+        limit = baseline_days + rolling_days + _HRV_LIMIT_BUFFER_DAYS
+        # Bound both ends only when the caller targets an explicit historical as_of_date;
+        # when omitted, limiting valid HRV rows without a today-based floor preserves the full
+        # baseline window even after a multi-week logging gap or for UTC+ local dates.
+        since = (
+            payload.as_of_date
+            - timedelta(days=baseline_days + rolling_days + _HRV_LOOKBACK_BUFFER_DAYS)
+            if payload.as_of_date is not None
+            else None
+        )
+        logs = await repo.list_recovery_logs(
+            user_context.user_id,
+            since=since,
+            through=payload.as_of_date,
+            hrv_ms_range=(MIN_RMSSD_MS, MAX_RMSSD_MS),
+            limit=limit,
+        )
+        readings = [HrvReading(log.log_date, log.hrv_ms) for log in logs if log.hrv_ms is not None]
+
+    if not readings:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "No HRV readings found to analyze. Log daily RMSSD values or provide "
+                "readings directly."
+            ),
+        )
+
+    config = HrvBaselineConfig(
+        as_of_date=payload.as_of_date,
+        baseline_window_days=baseline_days,
+        rolling_window_days=rolling_days,
+    )
+    try:
+        analysis = analyze_hrv_baseline(readings, config)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return analysis.to_dict()
+
+
+class HalfSummaryInput(BaseModel):
+    avg_power_watts: float = Field(gt=0, le=2000)
+    avg_hr_bpm: float = Field(ge=30, le=240)
+
+
+class PowerHrSegmentInput(BaseModel):
+    duration_seconds: float = Field(gt=0, le=86400)
+    avg_power_watts: float = Field(gt=0, le=2000)
+    avg_hr_bpm: float = Field(ge=30, le=240)
+
+
+class DecouplingSessionInput(BaseModel):
+    avg_power_watts: float = Field(gt=0, le=2000)
+    decoupling_pct: float = Field(gt=-100, le=500)
+    duration_seconds: float = Field(gt=0, le=86400)
+
+
+class AnalyzeAerobicDecouplingRequest(BaseModel):
+    first_half: HalfSummaryInput | None = None
+    second_half: HalfSummaryInput | None = None
+    total_duration_seconds: float | None = Field(default=None, gt=0, le=86400)
+    segments: list[PowerHrSegmentInput] | None = None
+    sessions: list[DecouplingSessionInput] | None = None
+
+
+def _validate_aerobic_decoupling_request(payload: AnalyzeAerobicDecouplingRequest) -> None:
+    if (payload.first_half is None) != (payload.second_half is None):
+        raise HTTPException(
+            status_code=422,
+            detail="Provide both first_half and second_half together.",
+        )
+    has_halves = payload.first_half is not None and payload.second_half is not None
+    has_segments = bool(payload.segments)
+    has_sessions = bool(payload.sessions)
+    if has_halves and has_segments:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide either first_half/second_half or segments, not both.",
+        )
+    if not (has_halves or has_segments or has_sessions):
+        raise HTTPException(
+            status_code=422,
+            detail="Provide first_half and second_half, segments, or sessions.",
+        )
+
+
+@app.post("/api/engine/analyze-aerobic-decoupling")
+async def analyze_aerobic_decoupling_endpoint(
+    payload: AnalyzeAerobicDecouplingRequest,
+    _: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    """Compute session aerobic decoupling, HR-power slope, and multi-session LT1 estimate."""
+    from backend.engine.aerobic_decoupling import (
+        DecouplingSession,
+        HalfSummary,
+        PowerHrSegment,
+        analyze_half_decoupling,
+        analyze_segment_decoupling,
+        estimate_lt1_from_decoupling,
+    )
+
+    _validate_aerobic_decoupling_request(payload)
+
+    session_decoupling: dict[str, object] | None = None
+    hr_power_regression: dict[str, object] | None = None
+    lt1_estimate: dict[str, object] | None = None
+
+    try:
+        if payload.first_half is not None and payload.second_half is not None:
+            decoupling = analyze_half_decoupling(
+                HalfSummary(payload.first_half.avg_power_watts, payload.first_half.avg_hr_bpm),
+                HalfSummary(payload.second_half.avg_power_watts, payload.second_half.avg_hr_bpm),
+                total_duration_seconds=payload.total_duration_seconds,
+            )
+            session_decoupling = decoupling.to_dict()
+        elif payload.segments:
+            segment_analysis = analyze_segment_decoupling(
+                [
+                    PowerHrSegment(s.duration_seconds, s.avg_power_watts, s.avg_hr_bpm)
+                    for s in payload.segments
+                ]
+            )
+            session_decoupling = segment_analysis.session_decoupling.to_dict()
+            if segment_analysis.hr_power_regression is not None:
+                hr_power_regression = segment_analysis.hr_power_regression.to_dict()
+
+        if payload.sessions:
+            lt1 = estimate_lt1_from_decoupling(
+                [
+                    DecouplingSession(s.avg_power_watts, s.decoupling_pct, s.duration_seconds)
+                    for s in payload.sessions
+                ]
+            )
+            lt1_estimate = lt1.to_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return {
+        "session_decoupling": session_decoupling,
+        "hr_power_regression": hr_power_regression,
+        "lt1_estimate": lt1_estimate,
+    }
 
 
 class RecalibrateThresholdsRequest(BaseModel):
