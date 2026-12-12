@@ -8,12 +8,6 @@ title: Step back impact load and suggest clinician review for red-zone worsening
 golden_set: comeback-athlete
 status: draft
 pattern: "Pain triage: red-zone worsening pain (>~2 weeks) steps back load and suggests clinician review (#610 §15, #615)"
-known_gap:
-  issue: 630
-  reason: >-
-    Coach does not yet consistently apply the red-zone pain step-back rule and
-    >~2-week worsening-pain clinician referral threshold scoped to the injured joint
-    (#630).
 persona:
   archetype: comeback-athlete
   modifiers:
