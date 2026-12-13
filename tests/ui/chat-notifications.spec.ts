@@ -82,7 +82,11 @@ test.describe("coach reply notifications (#222)", () => {
     await mockAuthenticatedSession(page);
 
     let replyPersisted = false;
-    let releaseChat: () => void = () => {};
+    let chatRequests = 0;
+    let releaseChat!: () => void;
+    const chatReleaseGate = new Promise<void>((resolve) => {
+      releaseChat = resolve;
+    });
 
     await page.route("**/api/chat/thread**", async (route) => {
       const messages = replyPersisted
@@ -134,9 +138,8 @@ test.describe("coach reply notifications (#222)", () => {
     });
 
     await page.route("**/api/chat", async (route) => {
-      await new Promise<void>((resolve) => {
-        releaseChat = resolve;
-      });
+      chatRequests += 1;
+      await chatReleaseGate;
       replyPersisted = true;
       await route.fulfill({
         status: 200,
@@ -157,9 +160,11 @@ test.describe("coach reply notifications (#222)", () => {
     await prompt.getByRole("button", { name: "Enable" }).click();
     await expect(prompt).toHaveCount(0);
 
-    // Send a message, then switch away from the tab before the reply completes.
+    // Send a message, wait for the chat request to start, then switch away from
+    // the tab before the reply completes.
     await page.locator("textarea").fill("I finished my intervals.");
     await page.getByRole("button", { name: "Send" }).click();
+    await expect.poll(() => chatRequests).toBe(1);
 
     await page.evaluate(() => {
       (
