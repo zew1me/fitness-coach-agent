@@ -121,7 +121,7 @@ class EngineRepository:
                 goal_type="event",
                 sport="running",
                 title="Hill climb race",
-                target_date=datetime.fromisoformat("2026-07-01T00:00:00+00:00").date(),
+                target_date=date.today() + timedelta(weeks=4),
                 course_distance_meters=14_000,
                 course_elevation_gain_meters=700,
                 priority=1,
@@ -163,6 +163,9 @@ class EngineRepository:
         return None
 
     async def list_activities(self, user_id: str, *, sport=None, limit: int = 50):
+        return []
+
+    async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
         return []
 
     async def create_activity(
@@ -4777,7 +4780,7 @@ async def test_save_activity_from_text_update_maps_repository_failures_to_503(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("has_history, expected_tss", [(True, 294), (False, 100)])
+@pytest.mark.parametrize("has_history, expected_tss", [(True, 375), (False, 135)])
 async def test_generate_plan_structure_uses_goal_and_load(
     monkeypatch, has_history: bool, expected_tss: int
 ) -> None:
@@ -4804,7 +4807,14 @@ async def test_generate_plan_structure_uses_goal_and_load(
     assert response.status_code == 200
     body = response.json()
     assert body["target_goal"]["title"] == "Hill climb race"
+    # CTL 42 needs ~429 TSS for +3 CTL/week; 7.5 h at the default 50 TSS/h caps it
+    # at 375, so the plan says it is availability-limited rather than flat (#631).
+    # Without history (CTL 0), +3 CTL/week needs ~135 TSS and fits inside 7.5 h.
     assert body["starting_weekly_tss"] == expected_tss
+    assert body["load_progression"]["availability_limited"] is has_history
+    assert body["load_progression"]["weeks"][0]["limited_by"] == (
+        "availability" if has_history else None
+    )
     assert body["phases"]
     assert body["plan_id"] == "plan-1"
     assert body["sport"] == "running"
@@ -4972,7 +4982,7 @@ async def test_generate_plan_structure_persists_explicit_mixed_sport_schedule(
 
     assert response.status_code == 200
     body = response.json()
-    read_load.assert_not_called()
+    assert "load_check" not in body
     assert body["plan_mode"] == "explicit"
     assert body["plan_id"] == "plan-explicit"
     assert body["start_date"] == "2026-07-14"
