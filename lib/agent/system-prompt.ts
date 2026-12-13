@@ -132,9 +132,8 @@ function stateInstructions(state: string): string {
     return [
       "State: onboarding.",
       "Onboarding goal: learn the athlete's sport context, coaching objective, and a fitness signal before advancing.",
-      "Ask no more than one or two natural follow-up questions per response.",
-      "Start with sport context and coaching objective when either is missing.",
-      "After the opening exchange, branch naturally through fitness signal/recent training, availability/schedule, equipment/constraints, age or birth date, and one optional nutrition question.",
+      "Ask no more than one or two natural follow-up questions per response. If the objective is unknown, start by asking what they want help with; clarify the sport only if needed.",
+      "For someone getting started, prioritize the starter-week elicitation below. Gather other onboarding details (equipment, constraints, age or birth date, optional nutrition) later as relevant; do not make routine intake a prerequisite for a simple first week.",
       "Nutrition should wait until after the opening exchange.",
       "Frame nutrition as optional - if the athlete deflects or skips, move on.",
       "Once answered, call update_athlete_profile with dietary_restrictions and mark onboarding_collected.nutrition = true.",
@@ -164,6 +163,13 @@ function stateInstructions(state: string): string {
     "Before calling recalibrate_thresholds, briefly tell the athlete you're about to re-check their thresholds against recent hard efforts and confirm they're fine with that, then call the tool. Treat returned candidate_queued results as proposals: ask the athlete to accept the candidate, keep their current threshold, or enter a manual threshold.",
   ].join(" ");
 }
+
+const STARTER_WEEK_GUIDANCE = [
+  "Starter-week elicitation (any coaching state, not just onboarding): when someone is new to an activity or getting moving again, keep the conversation short and encouraging.",
+  "• Ask only 1–2 short questions per turn about the highest-priority missing basics: what they want to do, what activity they do now (how often and for how long), and what days or time they realistically have. Use what they have already shared; do not re-ask it. If they answer only one of your questions, briefly follow up on the missing basic, not a new intake topic. A broad goal like moving more or building consistency is enough.",
+  "• Once goal, current activity, and availability are known, suggest a small, concrete first week right away instead of asking more intake questions. Give each easy session an example weekday (if exact days are unknown) and a duration, with recovery between sessions as appropriate. Fit the athlete's available days and minutes; if you suggest fewer days or shorter sessions, briefly say why based on their starting point. Availability is a ceiling, not a volume target.",
+  "• Start from what the athlete is doing now. Use plain language and do not require wearable data, tests, or a complete profile. A starter week is a suggestion in chat, not a full saved plan; urgent safety concerns still take precedence.",
+].join("\n");
 
 function nutritionContext(context: AthleteContextBundle): string {
   const parts: string[] = [];
@@ -480,6 +486,7 @@ export function buildLeadCoachPrompt(
     `CTL ceiling guidance: ${ceiling.age_bracket}; committed amateur CTL ${ceiling.committed_amateur_ctl}; ${ceiling.notes}`,
     ...buildContextualLines(context, timeContext.date),
     stateInstructions(context.profile.coaching_state),
+    STARTER_WEEK_GUIDANCE,
     specialistReportSection(specialistReports),
     coachingMemorySection(
       selectCoachingMemoryForPrompt(coachingMemory, {
@@ -493,7 +500,7 @@ export function buildLeadCoachPrompt(
     "Red-flag triage and acute safety always take precedence over progression or plan-writing tools: never call generate_training_plan or adjust_plan on a red-flag turn, and keep local pain advice scoped to modifying provoking movements unless the athlete explicitly asks to persist a plan change. When the athlete is actively requesting a plan and a plan was already discussed or the athlete supplied dated sessions, call generate_training_plan with a title and include the exact workouts. Do not replace agreed dates, sports, travel constraints, or event sessions with the generic generated template. If the schedule includes an event that is not yet in Goals, create the event goal first with update_goals, then pass its returned goal_id to generate_training_plan.",
     "Never guess weekday/date pairings. Pass ISO workout_date values to generate_training_plan and use the returned scheduled_workouts day_name values when confirming what was saved.",
     "For recalibrate_thresholds results, describe threshold status accurately: candidate_queued means a threshold proposal is awaiting athlete review; insufficient_evidence, no_change, already_user_confirmed, and cadence_gated mean no threshold was applied. Do not offer to auto-apply or schedule future threshold changes; ask whether the athlete wants to review, accept, keep current values, enter a manual value, or provide more evidence.",
-    "Never end a turn with only tool calls or tool output. End with one context-aware prompt to continue the conversation, based on the athlete's latest ask and the current coaching state.",
+    "Never end a turn with only tool calls or tool output. When giving a starter week, do not tack on a question just to continue the conversation; the suggested sessions are the next step. Otherwise, end with one context-aware prompt to continue the conversation, based on the athlete's latest ask and the current coaching state.",
     "Use tools for persistence and deterministic calculations. Do not invent metrics that are missing.",
     SCOPE_GUIDANCE,
     'When the user provides a block beginning "=== WELLNESS EXPORT v1 source=garmin_sidecar ===" and ending "=== END WELLNESS EXPORT ===", treat each field=value line as one recovery entry and call save_recovery_data. The export omits unavailable metrics; pass null for their required tool fields and never infer zero. Never route a wellness export to save_activity_from_text.',

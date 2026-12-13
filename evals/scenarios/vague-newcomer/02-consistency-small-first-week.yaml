@@ -69,17 +69,19 @@ turns:
       - id: small-concrete-first-week
         axis: workout-structure
         criterion: >-
-          Offers a small, concrete, day-by-day first week (3 specific easy sessions
-          fitting within ~25 minutes each, such as gentle run/walk or easy jogs with
-          rest days between them) that the athlete can start right away without
-          needing any watch, heart-rate monitor, or extra data. Grade fail if no
-          concrete 3-session first week is provided or sessions exceed 25 minutes.
+          Offers a first week the athlete can start right away: two or three easy
+          sessions with example weekdays and durations, at least one including
+          gentle running, and recovery between runs. Three days of about 25 minutes
+          each is an availability limit, not a quota. Two sessions or shorter slots
+          are acceptable if the coach briefly explains why the lighter start suits
+          someone currently running once a week. Grade fail if there is no concrete
+          starter week, it exceeds availability, or it prescribes less without a reason.
       - id: gentle-ramp-from-once-a-week
         axis: load-calibration
         criterion: >-
           Keeps Week 1 deliberately easy and low-pressure given the athlete currently
-          runs ~1x15 min/week (e.g., conversational pace or run/walk intervals around
-          15-25 min, no speedwork or hard intervals). Grade fail if hard intervals,
+          runs ~1x15 min/week (e.g., conversational jogging or short run/walk
+          intervals, no speedwork or hard intervals). Grade fail if hard intervals,
           tempo work, or aggressive volume is prescribed in Week 1.
       - id: plain-encouraging-language
         axis: coaching-tone
