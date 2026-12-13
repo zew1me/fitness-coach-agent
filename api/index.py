@@ -4186,8 +4186,12 @@ async def adjust_plan(
 
         skeleton = _rebuild_skeleton(plan)
         schedule = await repo.get_schedule(user_id)
+        # Composition fits whole plan weeks, including the elapsed days that are
+        # filtered out afterward. Their dated caps must still enter that budget.
+        elapsed_days = max(0, (from_date - plan.start_date).days)
+        override_start = plan.start_date + timedelta(days=(elapsed_days // 7) * 7)
         overrides = await repo.list_schedule_overrides_between(
-            user_id, start=from_date, end=plan.end_date
+            user_id, start=override_start, end=plan.end_date
         )
         stored_context = plan.generation_context or {}
         density = stored_context.get("composer_tss_per_hour")

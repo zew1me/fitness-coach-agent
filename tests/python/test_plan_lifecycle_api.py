@@ -272,6 +272,25 @@ class TestAdjustPlan:
         assert adjusted.status_code == 200, adjusted.text
         assert future_targets() == before
 
+    async def test_adjust_reads_overrides_from_affected_week_start(self, monkeypatch):
+        class RecordOverrides(SupabaseRepository):
+            async def list_schedule_overrides_between(self, user_id: str, *, start, end):
+                starts.append(start)
+                return await super().list_schedule_overrides_between(user_id, start=start, end=end)
+
+        starts = []
+        client = _seeded_client()
+        repo = RecordOverrides(client=client)
+        monkeypatch.setattr(api_index, "repo", repo)
+        generated = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
+        assert generated.status_code == 200
+        starts.clear()
+        response = await _post(
+            "/api/engine/adjust-plan", {"plan_id": generated.json()["plan_id"], "reason": "test"}
+        )
+        assert response.status_code == 200, response.text
+        assert starts == [TODAY]
+
     async def test_adjust_plan_rejects_mismatched_plan_id(self, monkeypatch) -> None:
         client = _seeded_client()
         monkeypatch.setattr(api_index, "repo", SupabaseRepository(client=client))
