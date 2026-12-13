@@ -716,14 +716,14 @@ def _fit_power_records(fit: Any) -> Iterator[tuple[datetime, int]]:
 
 
 def _fit_normalized_power(
-    fit: Any, session: _FitSessionSummary, moving_seconds: int | None
+    fit: Any, session: _FitSessionSummary, duration_seconds: int | None
 ) -> tuple[int | None, str | None]:
     if len(session.sessions) != 1 or session.resolved_sport != "cycling":
         return None, None
     if session.normalized_power is not None and session.normalized_power > 0:
         return session.normalized_power, "fit_session"
-    if moving_seconds and (
-        watts := normalized_power_from_records(_fit_power_records(fit), moving_seconds)
+    if duration_seconds and (
+        watts := normalized_power_from_records(_fit_power_records(fit), duration_seconds)
     ):
         return watts, "fit_1hz_records"
     return None, None
@@ -1364,7 +1364,7 @@ def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
         moving_duration_seconds if moving_duration_seconds is not None else elapsed_duration_seconds
     )
 
-    np_watts, np_source = _fit_normalized_power(fit, session_summary, moving_duration_seconds)
+    np_watts, np_source = _fit_normalized_power(fit, session_summary, duration)
     activity_date = datetime.now(UTC).date()
     if session_summary.start_time is not None:
         local_start_time = _as_naive_utc(session_summary.start_time)
