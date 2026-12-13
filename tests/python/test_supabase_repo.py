@@ -24,7 +24,9 @@ from backend.repos.supabase_repo import (
     RecordNotFoundError,
     RepositoryNotConfiguredError,
     SupabaseRepository,
+    TrainingLoadUnavailableError,
 )
+from backend.services.load_rebuild import LoadRebuildResult
 
 
 class FakeResponse:
@@ -682,6 +684,41 @@ async def test_upsert_load_snapshots_handles_batch_payloads() -> None:
     assert [row["snapshot_date"] for row in rows] == ["2026-06-28", "2026-06-29"]
     assert all(row["user_id"] == "athlete-1" for row in rows)
     assert all(row["sport"] == "cycling" for row in rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rebuild_error", [None, TimeoutError("refresh timed out")])
+async def test_get_latest_load_rejects_stale_snapshot_when_refresh_is_incomplete(
+    monkeypatch, rebuild_error: TimeoutError | None
+) -> None:
+    client = FakeSupabaseClient(daily_load_snapshot_rows=[_daily_load_snapshot_row(ctl=60)])
+    pending_from = date.today() - timedelta(days=100)
+    client._tables["load_rebuild_pending"]._rows.append(
+        {
+            "user_id": "athlete-1",
+            "sport": None,
+            "pending_from": pending_from.isoformat(),
+            "generation": str(uuid4()),
+        }
+    )
+    repo = SupabaseRepository(client=client)
+    rebuild = AsyncMock(
+        return_value=LoadRebuildResult(pending_from, None, [], published=True, complete=False),
+        side_effect=rebuild_error,
+    )
+    monkeypatch.setattr(supabase_repo, "rebuild_load", rebuild)
+
+    with pytest.raises(TrainingLoadUnavailableError):
+        await repo.get_latest_load("athlete-1")
+
+    rebuild.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_latest_load_returns_none_when_no_history_or_pending_work() -> None:
+    repo = SupabaseRepository(client=FakeSupabaseClient())
+
+    assert await repo.get_latest_load("athlete-1") is None
 
 
 @pytest.mark.asyncio

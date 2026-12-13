@@ -119,6 +119,7 @@ from backend.repos.supabase_repo import (
     RecordNotFoundError,
     RepositoryNotConfiguredError,
     SupabaseRepository,
+    TrainingLoadUnavailableError,
     build_activity_summary_from_fields,
 )
 from backend.services.auth import (
@@ -2902,7 +2903,11 @@ async def get_athlete_summary(
 
     thresholds = await repo.get_active_thresholds(user_id)
     goals = await repo.list_active_goals(user_id)
-    latest_load = await repo.get_latest_load(user_id)
+    try:
+        latest_load = await repo.get_latest_load(user_id)
+    except TrainingLoadUnavailableError:
+        # The rest of the athlete context is still usable; leave current load unset.
+        latest_load = None
     # Recovery values for captured events must be read after the event snapshot.
     data_changes = await repo.get_coach_data_changes(user_id)
     recovery_logs = await repo.list_recovery_logs(user_id, limit=_SUMMARY_HRV_LOOKBACK_LIMIT)
@@ -3576,7 +3581,6 @@ async def generate_plan_structure(  # noqa: C901
     user_id = user_context.user_id
     profile = await repo.get_athlete_profile(user_id)
     goals = await repo.list_active_goals(user_id)
-    latest_load = await repo.get_latest_load(user_id)
 
     target_goal = None
     if payload.goal_id:
@@ -3599,7 +3603,6 @@ async def generate_plan_structure(  # noqa: C901
         payload.training_model, target_goal
     )
 
-    current_ctl = latest_load.ctl if latest_load else 0.0
     available_hours = profile.weekly_available_hours or 6.0
     age = profile.age
     ceiling = estimate_ctl_ceiling(age, profile.biological_sex or "not_specified")
@@ -3614,8 +3617,15 @@ async def generate_plan_structure(  # noqa: C901
         )
         skeleton = None
     else:
+        try:
+            latest_load = await repo.get_latest_load(user_id)
+        except TrainingLoadUnavailableError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Current training load is unavailable. Try again shortly.",
+            ) from exc
         skeleton = build_plan_skeleton(
-            current_ctl=current_ctl,
+            current_ctl=latest_load.ctl if latest_load is not None else 0.0,
             target_date=target_goal.target_date if target_goal else None,
             available_hours_per_week=available_hours,
             goal_type=target_goal.goal_type if target_goal else "maintenance",

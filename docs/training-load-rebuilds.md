@@ -27,7 +27,9 @@ ahead of UTC can be scored, but its snapshots stay pending until that date is du
 A later scored upload, a read
 of the affected series by the coach, or the manual endpoint below retries outstanding work.
 There is no background worker. A coach read does not offer an older snapshot as current when
-a due rebuild fails or remains incomplete.
+a due rebuild fails or remains incomplete. Generated plans return a retryable 503 in that
+case instead of starting from zero CTL. The zero fallback still applies when no history
+exists, and explicitly scheduled plans do not require a current load snapshot.
 
 Automatic rebuilds process up to 90 days of snapshots per series per attempt, with a
 four-second request budget and a maximum of four series per upload. If more days are needed,

@@ -57,6 +57,10 @@ class RecordNotFoundError(LookupError):
     """Raised when a requested record is absent in persistence."""
 
 
+class TrainingLoadUnavailableError(RuntimeError):
+    """Current load could not be refreshed; distinct from no snapshot history."""
+
+
 logger = logging.getLogger(__name__)
 _AUTO_LOAD_BUDGET_SECONDS = 4
 _AUTO_LOAD_SERIES_LIMIT = 4
@@ -950,10 +954,11 @@ class SupabaseRepository:
                 if work := await self._pending_load_rebuild(user_id, today, sport):
                     result = await rebuild_load(self, user_id, work, today, automatic=True)
                     if not result.complete:
-                        return None
-        except (TimeoutError, httpx.HTTPError, PostgRESTAPIError, ValueError):
+                        raise TrainingLoadUnavailableError("Load rebuild is incomplete.")
+        # Refresh errors (including PostgREST) mean unavailable load, not absent history.
+        except (TimeoutError, httpx.HTTPError, PostgRESTAPIError, ValueError) as exc:
             logger.exception("unable to refresh current training load user_id=%s", user_id)
-            return None
+            raise TrainingLoadUnavailableError("Load refresh failed.") from exc
 
         client = self._require_client()
         query = client.table("daily_load_snapshots").select("*").eq("user_id", user_id)

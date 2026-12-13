@@ -31,7 +31,11 @@ from backend.models.auth import (
 from backend.models.chat import ChatModelState, ChatModelStateReplaceRequest, ChatTurnLeaseStatus
 from backend.models.training import Activity, DailyLoadSnapshot, Goal, PlanWorkout, TrainingPlan
 from backend.repos.oauth_repo import OAuthRepositoryNotConfiguredError
-from backend.repos.supabase_repo import RecordNotFoundError, RepositoryNotConfiguredError
+from backend.repos.supabase_repo import (
+    RecordNotFoundError,
+    RepositoryNotConfiguredError,
+    TrainingLoadUnavailableError,
+)
 from backend.services.auth import AuthService
 
 
@@ -2923,14 +2927,20 @@ async def test_estimate_thresholds_does_not_fit_power_efforts_for_other_sports()
 
 
 @pytest.mark.asyncio
-async def test_get_athlete_summary_returns_context_bundle(monkeypatch) -> None:
+@pytest.mark.parametrize("load_unavailable", [False, True])
+async def test_get_athlete_summary_returns_context_bundle(monkeypatch, load_unavailable) -> None:
     api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
         user_id="athlete-1",
         scopes=["profile:read"],
         client_id="test-client",
         grant_id="grant-1",
     )
-    monkeypatch.setattr(api_index, "repo", EngineRepository())
+    repository = EngineRepository()
+    if load_unavailable:
+        monkeypatch.setattr(
+            repository, "get_latest_load", AsyncMock(side_effect=TrainingLoadUnavailableError)
+        )
+    monkeypatch.setattr(api_index, "repo", repository)
 
     transport = ASGITransport(app=api_index.app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
@@ -2943,7 +2953,10 @@ async def test_get_athlete_summary_returns_context_bundle(monkeypatch) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["profile"]["primary_sports"] == ["running", "cycling"]
-    assert body["current_load"]["ctl"] == 42
+    if load_unavailable:
+        assert body["current_load"] is None
+    else:
+        assert body["current_load"]["ctl"] == 42
     assert body["goals"][0]["course_distance_meters"] == 14_000
     assert body["ctl_ceiling_guidance"]["committed_amateur_ctl"] > 0
 
@@ -4764,14 +4777,20 @@ async def test_save_activity_from_text_update_maps_repository_failures_to_503(
 
 
 @pytest.mark.asyncio
-async def test_generate_plan_structure_uses_goal_and_load(monkeypatch) -> None:
+@pytest.mark.parametrize("has_history, expected_tss", [(True, 294), (False, 100)])
+async def test_generate_plan_structure_uses_goal_and_load(
+    monkeypatch, has_history: bool, expected_tss: int
+) -> None:
     api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
         user_id="athlete-1",
         scopes=["plans:write"],
         client_id="test-client",
         grant_id="grant-1",
     )
-    monkeypatch.setattr(api_index, "repo", EngineRepository())
+    repository = EngineRepository()
+    if not has_history:
+        monkeypatch.setattr(repository, "get_latest_load", AsyncMock(return_value=None))
+    monkeypatch.setattr(api_index, "repo", repository)
 
     transport = ASGITransport(app=api_index.app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
@@ -4785,11 +4804,43 @@ async def test_generate_plan_structure_uses_goal_and_load(monkeypatch) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["target_goal"]["title"] == "Hill climb race"
-    assert body["starting_weekly_tss"] == 294
+    assert body["starting_weekly_tss"] == expected_tss
     assert body["phases"]
     assert body["plan_id"] == "plan-1"
     assert body["sport"] == "running"
     assert body["workouts_created"] == body["total_weeks"] * 7
+
+
+@pytest.mark.asyncio
+async def test_generate_plan_structure_does_not_persist_when_load_is_unavailable(
+    monkeypatch,
+) -> None:
+    repository = EngineRepository()
+    create_plan = AsyncMock(wraps=repository.create_training_plan)
+    create_workouts = AsyncMock(wraps=repository.create_plan_workouts)
+    monkeypatch.setattr(repository, "create_training_plan", create_plan)
+    monkeypatch.setattr(repository, "create_plan_workouts", create_workouts)
+    monkeypatch.setattr(
+        repository, "get_latest_load", AsyncMock(side_effect=TrainingLoadUnavailableError)
+    )
+    monkeypatch.setattr(api_index, "repo", repository)
+    monkeypatch.setitem(
+        api_index.app.dependency_overrides,
+        api_index.require_user_context,
+        lambda: UserContext(
+            user_id="athlete-1", scopes=["plans:write"], client_id="test-client", grant_id="grant-1"
+        ),
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=api_index.app), base_url="http://testserver"
+    ) as client:
+        response = await client.post("/api/engine/generate-plan-structure", json={})
+
+    assert response.status_code == 503
+    assert "try again" in response.json()["detail"].lower()
+    create_plan.assert_not_called()
+    create_workouts.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -4859,6 +4910,8 @@ async def test_generate_plan_structure_persists_explicit_mixed_sport_schedule(
             return list(reversed(workouts))
 
     recording_repo = RecordingRepository()
+    read_load = AsyncMock(side_effect=TrainingLoadUnavailableError)
+    monkeypatch.setattr(recording_repo, "get_latest_load", read_load)
     api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
         user_id="athlete-1",
         scopes=["plans:write"],
@@ -4919,6 +4972,7 @@ async def test_generate_plan_structure_persists_explicit_mixed_sport_schedule(
 
     assert response.status_code == 200
     body = response.json()
+    read_load.assert_not_called()
     assert body["plan_mode"] == "explicit"
     assert body["plan_id"] == "plan-explicit"
     assert body["start_date"] == "2026-07-14"
