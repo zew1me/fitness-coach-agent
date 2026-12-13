@@ -2801,3 +2801,25 @@ async def test_load_sample_limit_counts_only_usable_activities() -> None:
     assert await repo.list_activity_load_samples("athlete", since=date(2026, 12, 1), limit=1) == [
         (40, 1200)
     ]
+
+
+async def test_list_plan_load_prescriptions_respects_horizon_and_limit() -> None:
+    start = date(2026, 12, 1)
+    rows = [
+        {
+            "plan_id": "other" if offset == 0 else "plan",
+            "workout_date": (start + timedelta(days=offset)).isoformat(),
+            "sport": "running",
+            "workout_type": "endurance",
+            "target_tss": 40,
+            "status": "scheduled",
+            "actual_activity_id": None,
+        }
+        for offset in range(-1, 4)
+    ]
+    repo = SupabaseRepository(client=FakeSupabaseClient(plan_workout_rows=rows))
+    assert not await repo.list_plan_load_prescriptions("plan", start=start, end=start, limit=1)
+    workouts = await repo.list_plan_load_prescriptions(
+        "plan", start=start, end=start + timedelta(days=2), limit=1
+    )
+    assert [w.workout_date for w in workouts] == [start + timedelta(days=1)]

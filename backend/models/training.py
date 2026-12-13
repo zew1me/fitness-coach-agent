@@ -223,6 +223,17 @@ class TrainingPlan(BaseModel):
     updated_at: datetime | None = None
 
 
+class PlanLoadPrescription(BaseModel):
+    """Only the planned-workout fields used by the CTL projection."""
+
+    workout_date: date
+    sport: str
+    workout_type: str
+    target_tss: float | None
+    status: str
+    actual_activity_id: str | None
+
+
 class PlanWorkout(BaseModel):
     id: str | None = None
     plan_id: str

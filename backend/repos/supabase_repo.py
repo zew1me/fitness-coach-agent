@@ -32,6 +32,7 @@ from backend.models.training import (
     ActivitySource,
     DailyLoadSnapshot,
     Goal,
+    PlanLoadPrescription,
     PlanWorkout,
     TrainingPlan,
 )
@@ -1106,6 +1107,22 @@ class SupabaseRepository:
             query = query.gte("workout_date", since.isoformat())
         response = await query.order("workout_date").execute()
         return [PlanWorkout.model_validate(r) for r in (response.data or [])]
+
+    async def list_plan_load_prescriptions(
+        self, plan_id: str, *, start: date, end: date, limit: int
+    ) -> list[PlanLoadPrescription]:
+        client = self._require_client()
+        response = await (
+            client.table("plan_workouts")
+            .select("workout_date,sport,workout_type,target_tss,status,actual_activity_id")
+            .eq("plan_id", plan_id)
+            .gte("workout_date", start.isoformat())
+            .lte("workout_date", end.isoformat())
+            .order("workout_date")
+            .limit(limit)
+            .execute()
+        )
+        return [PlanLoadPrescription.model_validate(row) for row in (response.data or [])]
 
     async def get_plan_workout(self, user_id: str, workout_id: str) -> PlanWorkout:
         client = self._require_client()

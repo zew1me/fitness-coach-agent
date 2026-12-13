@@ -2871,6 +2871,10 @@ _SUMMARY_PROGRESSION_WEEKS = 8
 # only its entry count), so the weekly grade must not grow with the date span; a year
 # covers any realistic build.
 _LOAD_CHECK_MAX_WEEKS = 52
+# Exact schedules may pack the entire request quota into one week. Read one
+# extra row to detect truncation rather than grading a partial schedule.
+_MAX_EXPLICIT_PLAN_WORKOUTS = 366
+_LOAD_CHECK_ROW_LIMIT = _MAX_EXPLICIT_PLAN_WORKOUTS + 1
 # Sports and workout types that legitimately carry no endurance TSS target.
 _UNSCORED_OK_SPORTS = frozenset({"strength", "yoga", "mobility"})
 _UNSCORED_OK_WORKOUT_TYPES = frozenset({"rest", "strength", "mobility"})
@@ -2963,23 +2967,26 @@ async def _active_plan_load_check(
     start = max(date.today(), plan.start_date, snapshot_date + timedelta(days=1))
     if plan.id is None or start > plan.end_date or start != snapshot_date + timedelta(days=1):
         return None
-    try:
-        # get_active_plan already scoped the plan ID to this athlete. Use its actual
-        # prescriptions: explicit plans have no phases and overrides alter workouts.
-        workouts = await repo.list_plan_workouts(plan.id, since=start)
-    except httpx.HTTPError:
-        logger.warning("active plan load check unavailable plan_id=%s", plan.id, exc_info=True)
-        return None
-    workouts = [w for w in workouts if w.workout_date <= plan.end_date]
-    if not workouts:
-        return None
     plan_start = plan.start_date
     first_week, first_day = divmod((start - plan_start).days, DAYS_PER_WEEK)
     horizon_end = plan_start + timedelta(
         days=(first_week + _LOAD_CHECK_MAX_WEEKS) * DAYS_PER_WEEK - 1
     )
-    end = min(max(w.workout_date for w in workouts), horizon_end)
-    workouts = [w for w in workouts if w.workout_date <= end]
+    forecast_end = min(plan.end_date, horizon_end)
+    try:
+        # The active plan has already been scoped to this athlete. Read only the
+        # prescriptions inside the forecast, not whole workouts or phase targets.
+        workouts = await repo.list_plan_load_prescriptions(
+            plan.id, start=start, end=forecast_end, limit=_LOAD_CHECK_ROW_LIMIT
+        )
+    except httpx.HTTPError:
+        logger.warning("active plan load check unavailable plan_id=%s", plan.id, exc_info=True)
+        return None
+    if not workouts or len(workouts) >= _LOAD_CHECK_ROW_LIMIT:
+        return None
+    # If the plan crosses the horizon, include the intervening days as the
+    # projection did before the database read itself was bounded.
+    end = forecast_end if plan.end_date > forecast_end else max(w.workout_date for w in workouts)
     # Work completed after the snapshot carries load the baseline does not include yet
     # (resolving a workout does not recompute CTL, and an athlete-confirmed one may
     # have no activity). Counting it as zero would project a drop; wait for the
@@ -3566,7 +3573,7 @@ class GeneratePlanStructureRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1)
     training_model: TrainingModelRequest = "auto"
     workouts: list[ExplicitPlanWorkoutRequest] | None = Field(
-        default=None, min_length=1, max_length=366
+        default=None, min_length=1, max_length=_MAX_EXPLICIT_PLAN_WORKOUTS
     )
 
 

@@ -39,12 +39,12 @@ class LoadRepository(EngineRepository):
     async def get_active_plan(self, user_id: str):
         return self.active_plan
 
-    async def list_plan_workouts(self, plan_id: str, *, since: date | None = None):
+    async def list_plan_load_prescriptions(
+        self, plan_id: str, *, start: date, end: date, limit: int
+    ):
         return [
-            w
-            for w in self.plan_workouts
-            if w.plan_id == plan_id and (since is None or w.workout_date >= since)
-        ]
+            w for w in self.plan_workouts if w.plan_id == plan_id and start <= w.workout_date <= end
+        ][:limit]
 
 
 class NoLoadRepository(LoadRepository):
@@ -224,7 +224,9 @@ async def test_summary_does_not_grade_an_active_plan_from_stale_ctl(monkeypatch)
             load = await super().get_latest_load(user_id, sport)
             return load.model_copy(update={"snapshot_date": TODAY - timedelta(days=3)})
 
-        async def list_plan_workouts(self, plan_id: str, *, since: date | None = None):
+        async def list_plan_load_prescriptions(
+            self, plan_id: str, *, start: date, end: date, limit: int
+        ):
             raise AssertionError("No active plan check should use a stale CTL baseline")
 
     plan = TrainingPlan(
@@ -271,7 +273,9 @@ async def test_summary_waits_for_ctl_to_include_work_completed_after_the_snapsho
 @pytest.mark.usefixtures("as_athlete")
 async def test_summary_does_not_project_across_days_before_a_future_plan(monkeypatch) -> None:
     class FuturePlan(LoadRepository):
-        async def list_plan_workouts(self, plan_id: str, *, since: date | None = None):
+        async def list_plan_load_prescriptions(
+            self, plan_id: str, *, start: date, end: date, limit: int
+        ):
             raise AssertionError("The days before the plan starts have unknown load")
 
     plan = TrainingPlan(
