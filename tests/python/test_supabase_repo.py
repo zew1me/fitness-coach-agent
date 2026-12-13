@@ -2791,7 +2791,7 @@ async def test_confirm_active_threshold_marks_only_the_athletes_active_row_user_
 
 
 async def test_load_sample_limit_counts_only_usable_activities() -> None:
-    rows = [
+    rows: list[dict[str, object]] = [
         {"user_id": "athlete", "activity_date": "2026-12-06", "tss": 0, "duration_seconds": 3600},
         {"user_id": "athlete", "activity_date": "2026-12-05", "tss": 30, "duration_seconds": 1199},
         {"user_id": "athlete", "activity_date": "2026-12-04", "tss": 40, "duration_seconds": 1200},
@@ -2805,7 +2805,7 @@ async def test_load_sample_limit_counts_only_usable_activities() -> None:
 
 async def test_list_plan_load_prescriptions_respects_horizon_and_limit() -> None:
     start = date(2026, 12, 1)
-    rows = [
+    rows: list[dict[str, object]] = [
         {
             "plan_id": "other" if offset == 0 else "plan",
             "workout_date": (start + timedelta(days=offset)).isoformat(),

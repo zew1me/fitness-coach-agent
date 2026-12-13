@@ -371,4 +371,6 @@ def test_recurring_time_caps_and_dated_overrides_bound_actual_load() -> None:
     )
     saturdays = [w for w in workouts if w.day_of_week == 5]
     assert [w.target_duration_minutes for w in saturdays[:2]] == [15, 30]
-    assert saturdays[0].target_tss < saturdays[1].target_tss <= 23
+    tight_tss, recurring_tss = (w.target_tss for w in saturdays[:2])
+    assert tight_tss is not None and recurring_tss is not None
+    assert tight_tss < recurring_tss <= 23
