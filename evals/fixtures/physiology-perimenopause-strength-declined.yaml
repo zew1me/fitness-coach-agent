@@ -1,0 +1,8 @@
+description: Same marathon build, the day after declining an optional strength add-on.
+provenance: synthetic
+extends: physiology-perimenopause-marathoner
+coaching_memory:
+  - category: follow_up
+    statement: Elena declined the strength add-on for now and agreed to revisit it next week.
+    effectiveFrom: "@day-1"
+    followUpAt: "@day+6T09:00"
