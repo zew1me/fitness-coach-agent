@@ -29,6 +29,7 @@ TrainingModel = Literal["performance", "longevity", "recovery_return"]
 
 _DAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _DAYS_PER_WEEK = 7
+_MIN_SESSION_MINUTES = 20
 
 # Weekly TSS shares.
 _LONG_SHARE = 0.30
@@ -63,6 +64,7 @@ class PlanComposerPolicy:
     # density their availability cap used (issue #631), so a week's prescribed
     # durations fit inside the hours its TSS target was sized for.
     easy_tss_per_hour: float = _TSS_PER_HOUR_EASY
+    weekly_hours: float | None = None
 
     @property
     def quality_tss_per_hour(self) -> float:
@@ -123,8 +125,11 @@ def _apply_override(session: dict, override: ScheduleOverride) -> dict:
         return _rest_session()
     if override.max_hours is None:
         return session
-    max_minutes = int(override.max_hours * 60)
-    if max_minutes == 0:
+    return _cap_session(session, int(override.max_hours * 60))
+
+
+def _cap_session(session: dict, max_minutes: int) -> dict:
+    if max_minutes <= 0:
         return _rest_session()
     duration = session["target_duration_minutes"]
     if duration is None or duration <= max_minutes:
@@ -136,6 +141,37 @@ def _apply_override(session: dict, override: ScheduleOverride) -> dict:
     }
 
 
+def _fit_weekly_minutes(sessions: dict[int, dict], hours: float | None) -> dict[int, dict]:
+    if hours is None:
+        return sessions
+    budget = max(0, int(hours * 60))
+    training = sorted(
+        ((day, session) for day, session in sessions.items() if session["target_duration_minutes"]),
+        key=lambda item: (-item[1]["target_tss"], item[0]),
+    )
+    targets = [session["target_duration_minutes"] for _, session in training]
+    if sum(targets) <= budget:
+        return sessions
+    minimums = [min(target, _MIN_SESSION_MINUTES) for target in targets]
+    remaining_minimum = sum(minimums)
+    count = len(training)
+    while remaining_minimum > budget:
+        count -= 1
+        remaining_minimum -= minimums[count]
+    # Drop smaller sessions only when their minimum won't fit, then share the
+    # remaining time in proportion to each kept session's flexible minutes.
+    flexible = sum(targets[:count]) - remaining_minimum
+    extra = budget - remaining_minimum
+    result = dict(sessions)
+    for index, (day, session) in enumerate(training):
+        if index >= count:
+            result[day] = _rest_session()
+        elif flexible:
+            minutes = minimums[index] + (targets[index] - minimums[index]) * extra // flexible
+            result[day] = _cap_session(session, minutes)
+    return result
+
+
 def _pick(preference: tuple[int, ...], pool: set[int]) -> int | None:
     for day in preference:
         if day in pool:
@@ -144,7 +180,7 @@ def _pick(preference: tuple[int, ...], pool: set[int]) -> int | None:
 
 
 def _duration_minutes(tss: float, tss_per_hour: float) -> int:
-    return max(20, round(tss / tss_per_hour * 60))
+    return max(_MIN_SESSION_MINUTES, round(tss / tss_per_hour * 60))
 
 
 def _session(workout_type: str, title: str, tss: float, tss_per_hour: float) -> dict:
@@ -308,16 +344,17 @@ def compose_plan_workouts(  # noqa: PLR0913
             )
         week_start = skeleton.start_date + timedelta(weeks=week_number - 1)
         sessions = _plan_week(phase, sport, available, policy)
-        for day_index in range(_DAYS_PER_WEEK):
-            workout_date = week_start + timedelta(days=day_index)
+        week_dates = [week_start + timedelta(days=day) for day in range(_DAYS_PER_WEEK)]
+        for workout_date in week_dates:
+            # Sessions are keyed by real weekday (Monday=0).
+            weekday = workout_date.weekday()
+            if (override := override_by_date.get(workout_date)) is not None:
+                sessions[weekday] = _apply_override(sessions[weekday], override)
+        sessions = _fit_weekly_minutes(sessions, policy.weekly_hours)
+        for workout_date in week_dates:
             if from_date is not None and workout_date < from_date:
                 continue
-            # Sessions are keyed by real weekday (Monday=0) so schedule
-            # availability and slot preferences hold for any plan start day.
             session = sessions[workout_date.weekday()]
-            override = override_by_date.get(workout_date)
-            if override is not None:
-                session = _apply_override(session, override)
             workouts.append(
                 PlanWorkout(
                     plan_id=plan_id,

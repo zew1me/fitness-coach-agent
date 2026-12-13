@@ -3782,7 +3782,9 @@ async def _load_plan_overrides(user_id: str, *, start: date, end: date) -> list[
         raise HTTPException(status_code=503, detail="Failed to persist training plan.") from exc
 
 
-def _composer_policy(training_model: str, tss_per_hour: object) -> PlanComposerPolicy:
+def _composer_policy(
+    training_model: str, tss_per_hour: object, *, weekly_hours: float | None = None
+) -> PlanComposerPolicy:
     """Composer policy for a plan; a stored ramp density sizes session durations (#631)."""
     model = cast(
         TrainingModel,
@@ -3791,8 +3793,10 @@ def _composer_policy(training_model: str, tss_per_hour: object) -> PlanComposerP
         else "performance",
     )
     if isinstance(tss_per_hour, int | float) and tss_per_hour > 0:
-        return PlanComposerPolicy(training_model=model, easy_tss_per_hour=float(tss_per_hour))
-    return PlanComposerPolicy(training_model=model)
+        return PlanComposerPolicy(
+            training_model=model, easy_tss_per_hour=float(tss_per_hour), weekly_hours=weekly_hours
+        )
+    return PlanComposerPolicy(training_model=model, weekly_hours=weekly_hours)
 
 
 def _select_training_model(
@@ -3988,7 +3992,9 @@ async def generate_plan_structure(  # noqa: C901
             sport=plan_sport,
             weekly_pattern=schedule.weekly_pattern if schedule else None,
             overrides=overrides,
-            policy=_composer_policy(training_model, composer_density),
+            policy=_composer_policy(
+                training_model, composer_density, weekly_hours=load_inputs.available_hours
+            ),
         )
 
     persisted_plan, persisted_workouts = await _persist_training_plan_with_workouts(
@@ -4144,7 +4150,11 @@ async def adjust_plan(
         if density is None and isinstance(stored_progression, dict):
             # Earlier plans persisted only the rounded ramp display.
             density = stored_progression.get("tss_per_hour")
-        policy = _composer_policy(str(stored_context.get("training_model", "performance")), density)
+        policy = _composer_policy(
+            str(stored_context.get("training_model", "performance")),
+            density,
+            weekly_hours=plan.weekly_hours_target,
+        )
 
         # Compose the replacement rows (pure computation) *before* deleting anything,
         # so a recomposition failure can never leave the plan with its future wiped.

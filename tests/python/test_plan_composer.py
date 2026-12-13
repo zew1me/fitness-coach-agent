@@ -330,3 +330,18 @@ def test_composition_is_deterministic() -> None:
     assert [w.model_dump(exclude={"id"}) for w in first] == [
         w.model_dump(exclude={"id"}) for w in second
     ]
+
+
+def test_weekly_budget_reduces_number_of_sessions_if_minimum_durations_do_not_fit() -> None:
+    skeleton = _skeleton()
+    skeleton.phases[0].target_weekly_tss = 45
+    workouts = compose_plan_workouts(
+        skeleton,
+        user_id="athlete-1",
+        plan_id="plan-1",
+        sport="cycling",
+        policy=PlanComposerPolicy(weekly_hours=1),
+    )
+    first_week = [w for w in workouts if w.week_number == 1 and w.workout_type != "rest"]
+    assert len(first_week) == 3
+    assert sum(w.target_duration_minutes or 0 for w in first_week) == 60
