@@ -488,15 +488,25 @@ describe("buildCoachSystemPrompt", () => {
       pinned: [],
       active: [{ id: "pre-ride-three", category: "preference", statement }],
     });
-    expect(prompt).toContain("even when the athlete refers to it only by name");
-    expect(prompt).toContain(
-      "one numbered entry per saved item, in exactly the saved order",
+    const routineRule = prompt
+      .split("\n")
+      .find((line) =>
+        line.startsWith("• Saved routines and personal versions:"),
+      );
+    expect(routineRule).toContain(
+      "even when the athlete refers to it only by name",
     );
-    expect(prompt).toContain(
+    expect(routineRule).toContain("in the saved order");
+    expect(routineRule).toContain(
       "Keep exercise names and personal modifications as written",
     );
-    expect(prompt).toContain("not from activity logs or a published version");
-    expect(prompt).toContain("rather than filling gaps from general knowledge");
+    expect(routineRule).toContain(
+      "Do not add, drop, merge, swap, or reorder items",
+    );
+    expect(routineRule).toContain(
+      "not from activity logs or a published version",
+    );
+    expect(routineRule).toContain("If the saved version is incomplete, say so");
   });
 
   it("distinguishes a due follow-up omitted by the budget from no due follow-up", () => {
