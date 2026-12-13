@@ -214,14 +214,28 @@ export function NotificationsProvider({
   }, [enabled, pathname]);
 
   useEffect(() => {
-    const syncPermission = (): void => {
-      setPermission(getNotificationPermission());
+    const syncState = (): void => {
+      const nextPermission = getNotificationPermission();
+      const nextPreference = readNotificationPreference();
+      const nextDismissed = readNotificationPromptDismissed();
+      setPermission(nextPermission);
+      setPreference(nextPreference);
+      setPromptDismissed(nextDismissed);
+      enabledRef.current = isNotificationsEnabled(
+        nextPermission,
+        nextPreference,
+      );
+      if (!enabledRef.current) {
+        setToast(null);
+      }
     };
-    window.addEventListener("focus", syncPermission);
-    document.addEventListener("visibilitychange", syncPermission);
+    window.addEventListener("focus", syncState);
+    window.addEventListener("storage", syncState);
+    document.addEventListener("visibilitychange", syncState);
     return (): void => {
-      window.removeEventListener("focus", syncPermission);
-      document.removeEventListener("visibilitychange", syncPermission);
+      window.removeEventListener("focus", syncState);
+      window.removeEventListener("storage", syncState);
+      document.removeEventListener("visibilitychange", syncState);
     };
   }, []);
 

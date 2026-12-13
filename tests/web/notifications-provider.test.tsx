@@ -24,6 +24,7 @@ import {
   NotificationsProvider,
   useNotifications,
 } from "../../components/notifications-provider";
+import { NOTIFICATION_PREFERENCE_STORAGE_KEY } from "../../lib/notifications";
 
 import { createLocalStorageMock } from "./test-utils";
 
@@ -252,5 +253,29 @@ describe("NotificationsProvider", () => {
     expect(focusSpy).toHaveBeenCalledOnce();
     expect(navigateSpy).toHaveBeenCalledOnce();
     expect(createdNotifications[0]?.close).toHaveBeenCalledOnce();
+  });
+
+  it("syncs preference changes from another tab via storage events", () => {
+    installMockNotification("granted");
+    setVisibility("hidden");
+
+    render(
+      <NotificationsProvider>
+        <Harness />
+      </NotificationsProvider>,
+    );
+
+    act(() => {
+      localStorage.setItem(NOTIFICATION_PREFERENCE_STORAGE_KEY, "disabled");
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: NOTIFICATION_PREFERENCE_STORAGE_KEY,
+          newValue: "disabled",
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Trigger reply" }));
+    expect(createdNotifications).toHaveLength(0);
   });
 });
