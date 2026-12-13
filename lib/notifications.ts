@@ -23,14 +23,20 @@ export function getNotificationPermission(): NotificationPermissionState {
   return Notification.permission;
 }
 
-export function readNotificationPreference(): NotificationPreference {
+/**
+ * Returns `"enabled"` or `"disabled"` when stored, `null` when absent, or
+ * `undefined` when `localStorage` cannot be read (SSR, private browsing).
+ */
+export function readNotificationPreference():
+  | NotificationPreference
+  | undefined {
   try {
     const saved = localStorage.getItem(NOTIFICATION_PREFERENCE_STORAGE_KEY);
     if (saved === "enabled" || saved === "disabled") return saved;
+    return null;
   } catch {
-    // localStorage unavailable (SSR, private browsing)
+    return undefined;
   }
-  return null;
 }
 
 export function writeNotificationPreference(
@@ -43,13 +49,17 @@ export function writeNotificationPreference(
   }
 }
 
-export function readNotificationPromptDismissed(): boolean {
+/**
+ * Returns whether the prompt was dismissed, or `undefined` when `localStorage`
+ * cannot be read so callers can preserve in-memory state.
+ */
+export function readNotificationPromptDismissed(): boolean | undefined {
   try {
     return (
       localStorage.getItem(NOTIFICATION_PROMPT_DISMISSED_STORAGE_KEY) === "true"
     );
   } catch {
-    return false;
+    return undefined;
   }
 }
 

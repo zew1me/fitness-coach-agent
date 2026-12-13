@@ -278,4 +278,36 @@ describe("NotificationsProvider", () => {
     fireEvent.click(screen.getByRole("button", { name: "Trigger reply" }));
     expect(createdNotifications).toHaveLength(0);
   });
+
+  it("preserves an in-memory opt-out on focus when localStorage is unreadable", () => {
+    installMockNotification("granted");
+    setVisibility("hidden");
+    const getItemSpy = vi
+      .spyOn(localStorageMock, "getItem")
+      .mockImplementation(() => {
+        throw new Error("storage blocked");
+      });
+
+    render(
+      <NotificationsProvider>
+        <Harness />
+      </NotificationsProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+    fireEvent.click(
+      screen.getByRole("menuitemcheckbox", { name: "Notifications: On" }),
+    );
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Notifications: Off" }),
+    ).not.toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Trigger reply" }));
+    expect(createdNotifications).toHaveLength(0);
+    getItemSpy.mockRestore();
+  });
 });

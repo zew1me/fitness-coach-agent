@@ -196,31 +196,41 @@ export function NotificationsProvider({
     getNotificationPermission,
   );
   const [preference, setPreference] = useState<NotificationPreference>(
-    readNotificationPreference,
+    () => readNotificationPreference() ?? null,
   );
   const [promptDismissed, setPromptDismissed] = useState<boolean>(
-    readNotificationPromptDismissed,
+    () => readNotificationPromptDismissed() ?? false,
   );
   const [toast, setToast] = useState<CoachReplyToastState | null>(null);
   const toastIdRef = useRef(0);
   const pathnameRef = useRef<string | null>(pathname);
+  const preferenceRef = useRef<NotificationPreference>(preference);
 
   const enabled = isNotificationsEnabled(permission, preference);
   const enabledRef = useRef(enabled);
 
   useEffect(() => {
     pathnameRef.current = pathname;
+    preferenceRef.current = preference;
     enabledRef.current = enabled;
-  }, [enabled, pathname]);
+  }, [enabled, pathname, preference]);
 
   useEffect(() => {
     const syncState = (): void => {
       const nextPermission = getNotificationPermission();
-      const nextPreference = readNotificationPreference();
-      const nextDismissed = readNotificationPromptDismissed();
+      const storedPreference = readNotificationPreference();
+      const storedDismissed = readNotificationPromptDismissed();
+      const nextPreference =
+        storedPreference === undefined
+          ? preferenceRef.current
+          : storedPreference;
       setPermission(nextPermission);
-      setPreference(nextPreference);
-      setPromptDismissed(nextDismissed);
+      if (storedPreference !== undefined) {
+        setPreference(storedPreference);
+      }
+      if (storedDismissed !== undefined) {
+        setPromptDismissed(storedDismissed);
+      }
       enabledRef.current = isNotificationsEnabled(
         nextPermission,
         nextPreference,
