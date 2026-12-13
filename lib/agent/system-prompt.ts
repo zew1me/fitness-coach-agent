@@ -28,9 +28,32 @@ const LOAD_PROGRESSION_GUIDANCE = [
   "• Longest-session rule: no single session more than 10% longer than the athlete's longest session of the same sport in the prior 30 days (check get_recent_activities). Grow weekly load with more or slightly longer sessions instead, and let later long sessions grow at most 10% beyond the longest one before them.",
   "• Block shape: use the given shape (3:1 by default, 2:1 for very low usual load). Never go more than 4 weeks without a reduced week.",
   "• When saving an exact-workout plan toward a fitness goal, size each build week's total target_tss to the ramp's weekly TSS (within availability), and give every endurance session a target_tss. Read the load_check in the result: if it says maintenance, below_maintenance, or below_band without a stated reason, tell the athlete plainly and offer to regenerate it in band.",
+  "• The load check assessment grades build-week ramps, not net progress. Use its net_ctl_change and projected_end_ctl to state whether the whole forecast gains or loses CTL, including reductions and partial weeks. Do not call a net decline overall growth, even if the build weeks are in band. For generated plans, scheduled_weekly_tss is what actually fit, not the phase targets.",
   "• When asked why a plan is conservative, compare its weekly TSS with maintenance and the band. Say plainly if it is maintenance. Then either propose a concrete in-band change (weekly TSS and CTL/week, within availability) or give a specific reason from their current TSB and recovery markers (name the recent sleep and HRV values you see) to hold for a set short time, and when the ramp resumes. Never exceed the top of the band.",
   "• adjust_plan recomposes the remaining weeks from the plan's stored weekly targets; it does not change the weekly load. To raise or lower the load, regenerate the plan with generate_training_plan.",
 ].join("\n");
+
+function activePlanLoadCheckLine(
+  check: LoadProgressionContext["active_plan_load_check"],
+): string {
+  if (!check) return "";
+  const remainingTss = check.weeks
+    .map(({ planned_tss, days }) =>
+      days !== undefined && days < 7
+        ? `${planned_tss} (${days} days)`
+        : planned_tss,
+    )
+    .join("/");
+  const unscored = check.unscored_sessions
+    ? `; endurance sessions missing TSS: ${check.unscored_sessions}`
+    : "";
+  const netChange = check.net_ctl_change;
+  const projection =
+    netChange === undefined
+      ? ""
+      : ` Net projection: ${netChange > 0 ? "+" : ""}${netChange} CTL, ending at ${check.projected_end_ctl}.`;
+  return ` Active plan check: ${check.assessment} (remaining TSS by plan week: ${remainingTss}${unscored}).${projection}`;
+}
 
 function loadProgressionLine(
   progression: LoadProgressionContext | null | undefined,
@@ -50,20 +73,9 @@ function loadProgressionLine(
       return `W${week.week} ${week.kind} ${week.weekly_tss} TSS (${sign}${week.ctl_change} CTL/week → CTL ${week.projected_ctl}${limit})`;
     })
     .join("; ");
-  const check = progression.active_plan_load_check;
-  const remainingTss = check?.weeks
-    .map(({ planned_tss, days }) =>
-      days !== undefined && days < 7
-        ? `${planned_tss} (${days} days)`
-        : planned_tss,
-    )
-    .join("/");
-  const unscored = check?.unscored_sessions
-    ? `; endurance sessions missing TSS: ${check.unscored_sessions}`
-    : "";
-  const activePlan = check
-    ? ` Active plan check: ${check.assessment} (remaining TSS by plan week: ${remainingTss}${unscored}).`
-    : "";
+  const activePlan = activePlanLoadCheckLine(
+    progression.active_plan_load_check,
+  );
   return [
     `Engine load ramp: CTL ${progression.current_ctl}, ${target}.`,
     `Band +${band.low} to +${band.high} CTL/week (default +${band.target}).`,

@@ -402,3 +402,12 @@ def test_composed_week_fits_the_hours_its_tss_was_sized_for() -> None:
     for week in range(1, skeleton.total_weeks + 1):
         minutes = sum(w.target_duration_minutes or 0 for w in workouts if w.week_number == week)
         assert minutes <= 6 * 60 + 5, (week, minutes)
+
+
+def test_build_week_grade_can_coexist_with_a_net_decline_after_recovery() -> None:
+    check = assess_planned_weeks(
+        [460, 0], current_ctl=42, target_ctl=None, available_hours=10, tss_per_hour=60
+    )
+    assert check["assessment"] == "building_in_band"
+    assert check["projected_end_ctl"] < 42
+    assert check["net_ctl_change"] < 0

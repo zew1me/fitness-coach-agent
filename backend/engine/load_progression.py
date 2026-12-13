@@ -479,6 +479,7 @@ def assess_planned_weeks(  # noqa: PLR0913
         and not goal_reached
         and assessment in {"building_in_band", "maintenance", "below_maintenance"},
         "projected_end_ctl": round(ctl, 1),
+        "net_ctl_change": round(ctl - start_ctl, 1),
         "target_ctl": target_ctl,
         "weeks": [check.to_dict() for check in checks],
         "longest_stretch_without_reduced_week": longest_run,

@@ -924,6 +924,7 @@ describe("load progression guidance (#631)", () => {
         assessment: "maintenance",
         maintenance_weekly_tss: 250,
         missing_reduced_week: false,
+        net_ctl_change: -3.7,
         projected_end_ctl: 35.2,
         unscored_sessions: 1,
         weeks: [
@@ -980,6 +981,7 @@ describe("load progression guidance (#631)", () => {
     expect(prompt).toContain(
       "Active plan check: maintenance (remaining TSS by plan week: 100 (3 days)/175; endurance sessions missing TSS: 1)",
     );
+    expect(prompt).toContain("Net projection: -3.7 CTL, ending at");
   });
 
   it("tells the coach to state the ramp, justify shortfalls, and not call maintenance a build", () => {
