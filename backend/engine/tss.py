@@ -23,43 +23,47 @@ def normalized_power_from_records(
     """Fourth-power mean of 30-second rolling averages on sufficiently dense 1 Hz data.
 
     Don't bridge gaps or compress smart-recorded samples into a fake 1 Hz stream. Count
-    coverage only in contiguous runs long enough for a full window. Recorded zero means
-    coasting and is included; a missing sample is a gap, not zero.
+    usable coverage only in contiguous runs long enough for a full window. For the
+    upper bound, count the one-second intervals in every run: a run can have samples
+    at both endpoints. Recorded zero means coasting and is included; a missing sample
+    is a gap, not zero.
     """
-    if moving_seconds < _NP_WINDOW_SECONDS or (totals := _np_record_totals(records)) is None:
+    if moving_seconds < _NP_WINDOW_SECONDS:
         return None
-    fourth_power_sum, windows, covered = totals
-    if not windows or not moving_seconds * _MIN_POWER_COVERAGE <= covered <= moving_seconds + 1:
-        return None
-    return round((fourth_power_sum / windows) ** 0.25)
 
-
-def _np_record_totals(records: Iterable[tuple[datetime, int]]) -> tuple[float, int, int] | None:
     window: deque[int] = deque()
     previous = None
-    rolling = windows = covered = 0
+    one_second = timedelta(seconds=1)
+    rolling = windows = covered = recorded_seconds = 0
     fourth_power_sum = 0.0
     for timestamp, watts in records:
-        if previous is not None:
-            interval = timestamp - previous
-            if interval <= timedelta(0):
-                return None
-            if interval != timedelta(seconds=1):
-                window.clear()
-                rolling = 0
+        interval = one_second if previous is None else timestamp - previous
+        if interval <= timedelta(0):
+            return None
+        if interval != one_second:
+            window.clear()
+            rolling = 0
+        # A remaining window has a sample exactly one second before this one.
+        recorded_seconds += bool(window)
         previous = timestamp
-        if len(window) == _NP_WINDOW_SECONDS:
+
+        already_full = len(window) == _NP_WINDOW_SECONDS
+        if already_full:
             rolling -= window.popleft()
-            covered += 1
-        elif len(window) == _NP_WINDOW_SECONDS - 1:
-            covered += _NP_WINDOW_SECONDS
         window.append(watts)
         rolling += watts
         if len(window) == _NP_WINDOW_SECONDS:
+            covered += 1 if already_full else _NP_WINDOW_SECONDS
             fourth_power_sum += (rolling / _NP_WINDOW_SECONDS) ** 4
             windows += 1
 
-    return fourth_power_sum, windows, covered
+    if (
+        not windows
+        or covered < moving_seconds * _MIN_POWER_COVERAGE
+        or recorded_seconds > moving_seconds
+    ):
+        return None
+    return round((fourth_power_sum / windows) ** 0.25)
 
 
 def cycling_tss(
