@@ -2981,6 +2981,27 @@ def _has_complete_load_window(
     )
 
 
+async def _optional_plan_prescriptions(
+    plan_id: str, start: date, end: date
+) -> list[PlanLoadPrescription] | None:
+    try:
+        # The active plan has already been scoped to this athlete. Read only the
+        # prescriptions inside the forecast, not whole workouts or phase targets.
+        return await repo.list_plan_load_prescriptions(
+            plan_id, start=start, end=end, limit=_LOAD_CHECK_ROW_LIMIT
+        )
+    except PostgRESTAPIError as exc:
+        # This read only provides an optional grade: preserve the summary during
+        # connection/pool outages while propagating unexpected API errors.
+        if exc.code not in {"PGRST000", "PGRST001", "PGRST002", "PGRST003"}:
+            raise
+        logger.warning("active plan load check unavailable plan_id=%s", plan_id, exc_info=True)
+        return None
+    except httpx.HTTPError:
+        logger.warning("active plan load check unavailable plan_id=%s", plan_id, exc_info=True)
+        return None
+
+
 async def _active_plan_load_check(
     plan: TrainingPlan, inputs: _LoadInputs, goals: list[Goal], snapshot_date: date
 ) -> dict[str, object] | None:
@@ -3003,14 +3024,8 @@ async def _active_plan_load_check(
         days=(first_week + _LOAD_CHECK_MAX_WEEKS) * DAYS_PER_WEEK - 1
     )
     forecast_end = min(plan_last_day, horizon_end)
-    try:
-        # The active plan has already been scoped to this athlete. Read only the
-        # prescriptions inside the forecast, not whole workouts or phase targets.
-        workouts = await repo.list_plan_load_prescriptions(
-            plan.id, start=start, end=forecast_end, limit=_LOAD_CHECK_ROW_LIMIT
-        )
-    except httpx.HTTPError:
-        logger.warning("active plan load check unavailable plan_id=%s", plan.id, exc_info=True)
+    workouts = await _optional_plan_prescriptions(plan.id, start, forecast_end)
+    if workouts is None:
         return None
     # Adjust replaces rows in separate requests. Don't grade the gap between
     # delete and insert as rest or publish a grade after a partial failure.

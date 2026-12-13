@@ -871,3 +871,25 @@ async def test_density_postgrest_outage_uses_default_but_bad_data_propagates(
     assert response.status_code == status
     if status == 200:
         assert response.json()["load_progression"]["tss_per_hour"] == 50
+
+
+@pytest.mark.usefixtures("as_athlete")
+@pytest.mark.parametrize(("code", "status"), [("PGRST003", 200), ("22P02", 422)])
+async def test_prescription_outage_omits_grade_but_bad_data_propagates(monkeypatch, code, status):
+    class FailingPrescriptions(LoadRepository):
+        async def list_plan_load_prescriptions(self, plan_id: str, *, start, end, limit):
+            raise PostgRESTAPIError({"code": code, "message": "failure"})
+
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Week",
+        plan_type="weekly",
+        start_date=TODAY,
+        end_date=TODAY + timedelta(days=6),
+    )
+    monkeypatch.setattr(api_index, "repo", FailingPrescriptions(plan))
+    response = await _post("/api/engine/get-athlete-summary")
+    assert response.status_code == status
+    if status == 200:
+        assert "active_plan_load_check" not in response.json()["load_progression"]
