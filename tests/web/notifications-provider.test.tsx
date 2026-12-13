@@ -1,0 +1,256 @@
+// @vitest-environment jsdom
+
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import React, { type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const navigationMocks = vi.hoisted(() => ({
+  pathname: "/",
+}));
+
+vi.mock("next/navigation", () => ({
+  usePathname: (): string => navigationMocks.pathname,
+}));
+
+import { AccountMenuButton } from "../../components/account-menu";
+import {
+  NotificationPromptBanner,
+  NotificationsProvider,
+  useNotifications,
+} from "../../components/notifications-provider";
+
+import { createLocalStorageMock } from "./test-utils";
+
+const localStorageMock = createLocalStorageMock();
+
+type CreatedNotification = {
+  body: string | undefined;
+  close: ReturnType<typeof vi.fn>;
+  onclick: (() => void) | null;
+  title: string;
+};
+
+let createdNotifications: CreatedNotification[] = [];
+let mockPermission: NotificationPermission = "default";
+let requestPermissionMock: ReturnType<typeof vi.fn>;
+
+function installMockNotification(initial: NotificationPermission): void {
+  mockPermission = initial;
+  createdNotifications = [];
+  requestPermissionMock = vi.fn(() => Promise.resolve(mockPermission));
+
+  class MockNotification {
+    static get permission(): NotificationPermission {
+      return mockPermission;
+    }
+
+    static requestPermission = requestPermissionMock;
+
+    close = vi.fn();
+    onclick: (() => void) | null = null;
+
+    constructor(title: string, options?: NotificationOptions) {
+      const record: CreatedNotification = {
+        body: options?.body,
+        close: this.close,
+        onclick: null,
+        title,
+      };
+      Object.defineProperty(this, "onclick", {
+        get: () => record.onclick,
+        set: (fn: (() => void) | null) => {
+          record.onclick = fn;
+        },
+      });
+      createdNotifications.push(record);
+    }
+  }
+
+  Object.defineProperty(globalThis, "Notification", {
+    configurable: true,
+    value: MockNotification,
+    writable: true,
+  });
+}
+
+function setVisibility(state: DocumentVisibilityState): void {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    value: state,
+  });
+}
+
+function Harness(): ReactNode {
+  const { notifyCoachReply } = useNotifications();
+  return (
+    <div>
+      <NotificationPromptBanner />
+      <AccountMenuButton onOpenProfile={() => {}} profile={null} />
+      <button
+        onClick={() =>
+          notifyCoachReply({ preview: "Tempo intervals look sharp." })
+        }
+        type="button"
+      >
+        Trigger reply
+      </button>
+    </div>
+  );
+}
+
+describe("NotificationsProvider", () => {
+  const originalNotification = globalThis.Notification;
+
+  beforeEach(() => {
+    // Components use the classic JSX runtime under vitest and reference a global
+    // `React`, so this stub is required.
+    vi.stubGlobal("React", React);
+    vi.stubGlobal("localStorage", localStorageMock);
+    localStorageMock.clear();
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+      })),
+      writable: true,
+    });
+    navigationMocks.pathname = "/";
+    setVisibility("visible");
+    installMockNotification("default");
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    setVisibility("visible");
+    Object.defineProperty(globalThis, "Notification", {
+      configurable: true,
+      value: originalNotification,
+      writable: true,
+    });
+  });
+
+  it("shows the prompt when permission is default and hides it on dismiss", () => {
+    render(
+      <NotificationsProvider>
+        <Harness />
+      </NotificationsProvider>,
+    );
+
+    expect(screen.getByTestId("notification-prompt")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    expect(screen.queryByTestId("notification-prompt")).toBeNull();
+  });
+
+  it("requests permission when Enable is clicked and notifies when tab is hidden", async () => {
+    requestPermissionMock.mockImplementation(() => {
+      mockPermission = "granted";
+      return Promise.resolve("granted");
+    });
+
+    render(
+      <NotificationsProvider>
+        <Harness />
+      </NotificationsProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Enable" }));
+      await Promise.resolve();
+    });
+
+    expect(requestPermissionMock).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("notification-prompt")).toBeNull();
+
+    // Visible on chat page: no notification or toast.
+    fireEvent.click(screen.getByRole("button", { name: "Trigger reply" }));
+    expect(createdNotifications).toHaveLength(0);
+    expect(screen.queryByTestId("coach-reply-toast")).toBeNull();
+
+    // Hidden tab: fires browser notification with reply preview.
+    setVisibility("hidden");
+    fireEvent.click(screen.getByRole("button", { name: "Trigger reply" }));
+    expect(createdNotifications).toHaveLength(1);
+    expect(createdNotifications[0]?.title).toBe("Coach Arden");
+    expect(createdNotifications[0]?.body).toBe("Tempo intervals look sharp.");
+  });
+
+  it("shows an in-app toast when on another route and clears it on return to chat", () => {
+    installMockNotification("granted");
+    navigationMocks.pathname = "/calendar";
+
+    const { rerender } = render(
+      <NotificationsProvider>
+        <Harness />
+      </NotificationsProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Trigger reply" }));
+    const toast = screen.getByTestId("coach-reply-toast");
+    expect(toast.textContent).toContain("Coach Arden replied");
+    expect(toast.textContent).toContain("Tempo intervals look sharp.");
+
+    navigationMocks.pathname = "/";
+    rerender(
+      <NotificationsProvider>
+        <Harness />
+      </NotificationsProvider>,
+    );
+    expect(screen.queryByTestId("coach-reply-toast")).toBeNull();
+  });
+
+  it("lets the user toggle notifications off in the account menu", () => {
+    installMockNotification("granted");
+    setVisibility("hidden");
+
+    render(
+      <NotificationsProvider>
+        <Harness />
+      </NotificationsProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+    const toggle = screen.getByRole("menuitemcheckbox", {
+      name: "Notifications: On",
+    });
+    fireEvent.click(toggle);
+
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Notifications: Off" }),
+    ).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Trigger reply" }));
+    expect(createdNotifications).toHaveLength(0);
+  });
+
+  it("focuses the window and routes to chat when clicking a browser notification from another page", () => {
+    installMockNotification("granted");
+    navigationMocks.pathname = "/calendar";
+    setVisibility("hidden");
+    const focusSpy = vi.spyOn(window, "focus").mockImplementation(() => {});
+    const navigateSpy = vi.fn();
+
+    render(
+      <NotificationsProvider onNavigateToChat={navigateSpy}>
+        <Harness />
+      </NotificationsProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Trigger reply" }));
+    expect(createdNotifications).toHaveLength(1);
+    createdNotifications[0]?.onclick?.();
+
+    expect(focusSpy).toHaveBeenCalledOnce();
+    expect(navigateSpy).toHaveBeenCalledOnce();
+    expect(createdNotifications[0]?.close).toHaveBeenCalledOnce();
+  });
+});

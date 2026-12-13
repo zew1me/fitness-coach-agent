@@ -1,8 +1,20 @@
 /** @vitest-environment jsdom */
 
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import React, { type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const notificationMocks = vi.hoisted(() => ({
+  notifyCoachReply: vi.fn(),
+}));
+
+vi.mock("../../components/notifications-provider", () => ({
+  useNotifications: (): {
+    notifyCoachReply: typeof notificationMocks.notifyCoachReply;
+  } => ({
+    notifyCoachReply: notificationMocks.notifyCoachReply,
+  }),
+}));
 
 import {
   ChatTurnLeaseProvider,
@@ -85,5 +97,48 @@ describe("useChatTurnLease cancelTurn", () => {
     });
 
     expect(result.current.releaseVersion).toBe(0);
+  });
+});
+
+describe("ChatTurnLeaseProvider background completion", () => {
+  it("keeps polling and notifies when the chat consumer unmounts mid-turn", async () => {
+    vi.useFakeTimers();
+    let inFlight = false;
+    loadLeaseStatusMock.mockImplementation(() =>
+      Promise.resolve({
+        expires_at: null,
+        in_flight: inFlight,
+      }),
+    );
+
+    let triggerStartTurn: (() => void) | null = null;
+    function ChatConsumer(): ReactNode {
+      const lease = useChatTurnLease("athlete-1");
+      triggerStartTurn = lease.startTurn;
+      return null;
+    }
+
+    const { rerender } = render(
+      <ChatTurnLeaseProvider>
+        <ChatConsumer />
+      </ChatTurnLeaseProvider>,
+    );
+
+    await act(async () => Promise.resolve());
+    inFlight = true;
+    act(() => {
+      triggerStartTurn?.();
+    });
+
+    // Simulate navigating away from `/` so ChatConsumer unmounts while the turn
+    // is still running.
+    rerender(<ChatTurnLeaseProvider>{null}</ChatTurnLeaseProvider>);
+
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(notificationMocks.notifyCoachReply).not.toHaveBeenCalled();
+
+    inFlight = false;
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(notificationMocks.notifyCoachReply).toHaveBeenCalledOnce();
   });
 });

@@ -7,12 +7,50 @@ import type { AthleteProfile } from "../lib/types";
 
 // Shared chat CSS keeps the account menu styling identical on chat and calendar.
 import styles from "./coach-chat.module.css";
+import { useNotifications } from "./notifications-provider";
 import { ThemeSwitcher } from "./theme-switcher";
 
 function accountLabel(profile: AthleteProfile | null): string {
   if (profile === null) return "Account";
   const displayName = profile.display_name?.trim();
   return displayName ? displayName : "Account";
+}
+
+function NotificationMenuItem(): ReactNode {
+  const { disable, enabled, permission, requestEnable } = useNotifications();
+  if (permission === "unsupported") return null;
+
+  if (permission === "denied") {
+    return (
+      <button
+        className={styles.menuItem}
+        disabled
+        role="menuitem"
+        title="Notifications are blocked in your browser settings"
+        type="button"
+      >
+        Notifications: Blocked
+      </button>
+    );
+  }
+
+  return (
+    <button
+      aria-checked={enabled}
+      className={styles.menuItem}
+      onClick={() => {
+        if (enabled) {
+          disable();
+        } else {
+          void requestEnable();
+        }
+      }}
+      role="menuitemcheckbox"
+      type="button"
+    >
+      {enabled ? "Notifications: On" : "Notifications: Off"}
+    </button>
+  );
 }
 
 function AccountMenu({
@@ -48,6 +86,7 @@ function AccountMenu({
       <div className={styles.menuThemeRow}>
         <ThemeSwitcher />
       </div>
+      <NotificationMenuItem />
       <button
         className={styles.menuItem}
         data-menu-item

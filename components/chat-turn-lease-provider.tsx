@@ -1,5 +1,6 @@
 "use client";
 
+import { QueryClientContext } from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
@@ -11,13 +12,17 @@ import {
   useState,
 } from "react";
 
+import { chatThreadQueryKey } from "../lib/chat-thread-pages";
 import { loadChatTurnLeaseStatus } from "../lib/coach-api";
+
+import { useNotifications } from "./notifications-provider";
 
 export const LEASE_STATUS_POLL_INTERVAL_MS = 750;
 
 type ChatTurnLeaseContextValue = {
   clearPendingTurn: (_userId: string) => void;
   pendingUserIds: ReadonlySet<string>;
+  registerConsumer: (_userId: string) => () => void;
   startPendingTurn: (_userId: string) => void;
 };
 
@@ -39,9 +44,14 @@ const ChatTurnLeaseContext = createContext<ChatTurnLeaseContextValue | null>(
 export function ChatTurnLeaseProvider({
   children,
 }: ChatTurnLeaseProviderProps): ReactNode {
+  const queryClient = useContext(QueryClientContext);
+  const { notifyCoachReply } = useNotifications();
   const [pendingUserIds, setPendingUserIds] = useState<ReadonlySet<string>>(
     new Set(),
   );
+  const [consumerCounts, setConsumerCounts] = useState<
+    ReadonlyMap<string, number>
+  >(new Map());
   const startPendingTurn = useCallback((userId: string): void => {
     setPendingUserIds((current) => new Set(current).add(userId));
   }, []);
@@ -53,9 +63,92 @@ export function ChatTurnLeaseProvider({
       return next;
     });
   }, []);
+  const registerConsumer = useCallback((userId: string): (() => void) => {
+    setConsumerCounts((current) => {
+      const next = new Map(current);
+      next.set(userId, (next.get(userId) ?? 0) + 1);
+      return next;
+    });
+    return (): void => {
+      setConsumerCounts((current) => {
+        const count = current.get(userId) ?? 0;
+        if (count <= 0) return current;
+        const next = new Map(current);
+        if (count === 1) {
+          next.delete(userId);
+        } else {
+          next.set(userId, count - 1);
+        }
+        return next;
+      });
+    };
+  }, []);
+
+  const unobservedPendingUserIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const userId of pendingUserIds) {
+      if ((consumerCounts.get(userId) ?? 0) === 0) {
+        ids.push(userId);
+      }
+    }
+    return ids;
+  }, [consumerCounts, pendingUserIds]);
+
+  // When a turn is still in flight after the user navigates away from the chat
+  // page, CoachChatBody (and its useChatTurnLease hook) unmounts. Continue
+  // watching the lease at the app-shell level so we can notify the user and
+  // mark the thread stale as soon as the coach finishes replying.
+  useEffect(() => {
+    if (unobservedPendingUserIds.length === 0) return;
+
+    const controller = new AbortController();
+    let cancelled = false;
+    let completed = false;
+    const poll = async (): Promise<void> => {
+      try {
+        const status = await loadChatTurnLeaseStatus(fetch, controller.signal);
+        if (cancelled || completed || status.in_flight) return;
+        completed = true;
+
+        for (const userId of unobservedPendingUserIds) {
+          clearPendingTurn(userId);
+          if (queryClient !== undefined) {
+            void queryClient.invalidateQueries({
+              queryKey: chatThreadQueryKey(userId),
+            });
+          }
+        }
+        notifyCoachReply();
+      } catch {
+        // Retry on the next interval while the user remains away.
+      }
+    };
+
+    void poll();
+    const intervalId = window.setInterval(() => {
+      void poll();
+    }, LEASE_STATUS_POLL_INTERVAL_MS);
+
+    return (): void => {
+      cancelled = true;
+      controller.abort();
+      window.clearInterval(intervalId);
+    };
+  }, [
+    clearPendingTurn,
+    notifyCoachReply,
+    queryClient,
+    unobservedPendingUserIds,
+  ]);
+
   const value = useMemo(
-    () => ({ clearPendingTurn, pendingUserIds, startPendingTurn }),
-    [clearPendingTurn, pendingUserIds, startPendingTurn],
+    () => ({
+      clearPendingTurn,
+      pendingUserIds,
+      registerConsumer,
+      startPendingTurn,
+    }),
+    [clearPendingTurn, pendingUserIds, registerConsumer, startPendingTurn],
   );
 
   return (
@@ -76,6 +169,13 @@ export function useChatTurnLease(userId: string): ChatTurnLease {
   // sees pendingTurn, so without this it would bump releaseVersion and the
   // release refresh would clear the send error being shown.
   const turnCancelledRef = useRef(false);
+
+  // Register this chat view as an active consumer of the lease so the provider
+  // only runs its background completion poller after the user navigates away.
+  useEffect(() => {
+    if (context === null) return;
+    return context.registerConsumer(userId);
+  }, [context, userId]);
 
   // The poll interval is created conditionally, but the cleanup below always
   // aborts the fetch and clears the interval when one was started. The rule

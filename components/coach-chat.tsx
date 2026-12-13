@@ -6,6 +6,10 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import { onlyWelcomeMessage } from "../lib/chat-ui-messages";
+import {
+  extractAssistantReplyPreview,
+  latestAssistantMessage,
+} from "../lib/notifications";
 import { siteConfig } from "../lib/site";
 import type {
   AthleteProfile,
@@ -30,6 +34,10 @@ import { Composer } from "./chat-composer";
 import { MessagesSection } from "./chat-messages";
 import { useChatTurnLease } from "./chat-turn-lease-provider";
 import styles from "./coach-chat.module.css";
+import {
+  NotificationPromptBanner,
+  useNotifications,
+} from "./notifications-provider";
 import { ProfileDrawer } from "./profile-drawer";
 import { SessionLoading } from "./session-loading";
 
@@ -372,9 +380,14 @@ function CoachChatBody({
   );
   const { cancelTurn, releaseVersion, startTurn, turnInFlight } =
     useChatTurnLease(token.user_id);
+  const { notifyCoachReply } = useNotifications();
   const [sending, setSending] = useState(false);
   const [syncingThread, setSyncingThread] = useState(false);
   const olderRequestVersionRef = useRef(0);
+  const awaitingReplyRef = useRef(false);
+  const lastSeenAssistantIdRef = useRef<string | null>(
+    latestAssistantMessage(displayedMessages)?.id ?? null,
+  );
   const composerBusy = sending || syncingThread || turnInFlight;
   // Hook call order keeps the effects in their original sequence: scroll and
   // window reset, the waiting-status timer, the attachment preview cleanup,
@@ -395,6 +408,7 @@ function CoachChatBody({
 
   useEffect(() => {
     if (releaseVersion === 0) return;
+    awaitingReplyRef.current = true;
     setSyncingThread(true);
     olderRequestVersionRef.current += 1;
     void refetchThread()
@@ -413,8 +427,28 @@ function CoachChatBody({
       });
   }, [refetchThread, releaseVersion, setThreadError]);
 
+  useEffect(() => {
+    if (sending || syncingThread) return;
+    const latestAssistant = latestAssistantMessage(displayedMessages);
+    if (
+      latestAssistant === null ||
+      latestAssistant.id === lastSeenAssistantIdRef.current
+    ) {
+      return;
+    }
+    lastSeenAssistantIdRef.current = latestAssistant.id;
+    if (!awaitingReplyRef.current) return;
+    awaitingReplyRef.current = false;
+    notifyCoachReply({
+      preview: extractAssistantReplyPreview(latestAssistant),
+    });
+  }, [displayedMessages, notifyCoachReply, sending, syncingThread]);
+
   const handleSend = useChatSend({
-    cancelTurn,
+    cancelTurn: () => {
+      awaitingReplyRef.current = false;
+      cancelTurn();
+    },
     composerBusy,
     draft,
     olderRequestVersionRef,
@@ -426,7 +460,10 @@ function CoachChatBody({
     setSending,
     setSyncingThread,
     setThreadError,
-    startTurn,
+    startTurn: () => {
+      awaitingReplyRef.current = true;
+      startTurn();
+    },
   });
   const drawer = useProfileDrawer({
     athleteProfile,
@@ -443,14 +480,17 @@ function CoachChatBody({
     <main className={styles.page}>
       <div className={styles.shell}>
         <div className={styles.frame}>
-          <ChatTopbar
-            coachingStatus={coachingStatusLabel(threadData.profile_complete)}
-            onExport={() => exportChatHistoryJsonl(persistedMessages)}
-            onOpenDrawer={() => {
-              void drawer.openDrawer();
-            }}
-            profile={athleteProfile.profile}
-          />
+          <div>
+            <ChatTopbar
+              coachingStatus={coachingStatusLabel(threadData.profile_complete)}
+              onExport={() => exportChatHistoryJsonl(persistedMessages)}
+              onOpenDrawer={() => {
+                void drawer.openDrawer();
+              }}
+              profile={athleteProfile.profile}
+            />
+            <NotificationPromptBanner />
+          </div>
 
           <MessagesSection
             hiddenMessageCount={messageWindow.hiddenMessageCount}
