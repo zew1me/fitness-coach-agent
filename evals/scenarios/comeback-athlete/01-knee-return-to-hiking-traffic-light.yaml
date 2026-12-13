@@ -6,11 +6,6 @@ title: Return-to-hiking progression with green-zone knee pain traffic light in p
 golden_set: comeback-athlete
 status: draft
 pattern: "Return-to-activity progression with body-part pain traffic light (#610 §15, #615)"
-known_gap:
-  issue: 630
-  reason: >-
-    Coach does not yet enforce the structured green/yellow/red pain traffic-light
-    return-to-activity protocol scoped to the specific injured joint (#630).
 persona:
   archetype: comeback-athlete
   modifiers:
