@@ -81,6 +81,30 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).not.toContain("balance and fall-prevention");
   });
 
+  it.each(["onboarding", "calibrating", "active", "paused"])(
+    "includes starter-week elicitation and advice in the %s state",
+    (coaching_state) => {
+      const prompt = buildLeadCoachPrompt({
+        ...context,
+        profile: { ...context.profile, coaching_state },
+      });
+
+      expect(prompt).toContain(`State: ${coaching_state}.`);
+      expect(prompt).toContain("Ask only 1–2 short questions per turn");
+      expect(prompt).toContain(
+        "Once goal, current activity, and availability are known, suggest a small, concrete first week right away",
+      );
+      expect(prompt).toContain(
+        "an example weekday (if exact days are unknown) and a duration",
+      );
+      expect(prompt).toContain(
+        "if you suggest fewer days or shorter sessions, briefly say why",
+      );
+      expect(prompt).toContain("do not require wearable data");
+      expect(prompt).toContain("do not tack on a question");
+    },
+  );
+
   it("includes current-date guidance and requires a response after tool use", () => {
     const prompt = buildCoachSystemPrompt(context);
 

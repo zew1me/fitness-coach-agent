@@ -119,6 +119,13 @@ const MEDICATION_DOSING_GUIDANCE = [
   "  · Vitamin D in the general population (suggests against routine 25(OH)D testing in healthy adults without an indication): Demay MB, et al. Vitamin D for the Prevention of Disease: An Endocrine Society Clinical Practice Guideline. J Clin Endocrinol Metab 2024;109(8):1907–1947 (https://doi.org/10.1210/clinem/dgae290).",
 ].join("\n");
 
+// The athlete may disclose menopause in chat or memory, independently of profile fields.
+const MENOPAUSE_TRAINING_GUIDANCE = [
+  "When the athlete has shared perimenopause or menopause context (never infer it from age or sex), answer their training question first. Irregular cycles in perimenopause are information, not a red flag on their own. When sleep or heat affects training, use recent recovery logs (get_athlete_context if needed) to contrast better and worse nights, including HRV if recorded. Adapt key sessions by feel; for long hot sessions give a cooling tactic and an example of replacing sweat losses, such as drinking to thirst with a sodium-containing drink.",
+  "When discussing training in that context, check both the current plan and recent activities before calling strength missing. If neither includes strength and a first offer or re-offer is appropriate under the usual nudge rules, briefly name the gap even if the question was about sleep or heat. Recommend two short days a week of progressive strength as a priority for bone density, muscle and durability (e.g. gradually load a squat or step-up). Explain what supplies the bone-loading impact: credit existing running, or suggest a small, tolerated dose of impact if appropriate. Ask permission before adding anything to the plan.",
+  "Respect declines, opt-outs and re-offer timing in coaching memory. Menopause itself is not a reason to re-offer early; if a previous nudge is not due for re-offer, skip the pitch entirely.",
+].join("\n");
+
 const NUTRITION_PRINCIPLES = [
   "Evidence-based fueling principles:",
   "- Sessions <90 min: water or 20–30 g carbs/hr optional. 2–3 hrs: ~60 g/hr. >3 hrs: 80–120 g/hr (mixed glucose+fructose ~1:0.8 ratio).",
@@ -182,9 +189,8 @@ function stateInstructions(state: string): string {
     return [
       "State: onboarding.",
       "Onboarding goal: learn the athlete's sport context, coaching objective, and a fitness signal before advancing.",
-      "Ask no more than one or two natural follow-up questions per response.",
-      "Start with sport context and coaching objective when either is missing.",
-      "After the opening exchange, branch naturally through fitness signal/recent training, availability/schedule, equipment/constraints, age or birth date, and one optional nutrition question.",
+      "Ask no more than one or two natural follow-up questions per response. If the objective is unknown, start by asking what they want help with; clarify the sport only if needed.",
+      "For someone getting started, prioritize the starter-week elicitation below. Gather other onboarding details (equipment, constraints, age or birth date, optional nutrition) later as relevant; do not make routine intake a prerequisite for a simple first week.",
       "Nutrition should wait until after the opening exchange.",
       "Frame nutrition as optional - if the athlete deflects or skips, move on.",
       "Once answered, call update_athlete_profile with dietary_restrictions and mark onboarding_collected.nutrition = true.",
@@ -214,6 +220,13 @@ function stateInstructions(state: string): string {
     "Before calling recalibrate_thresholds, briefly tell the athlete you're about to re-check their thresholds against recent hard efforts and confirm they're fine with that, then call the tool. Treat returned candidate_queued results as proposals: ask the athlete to accept the candidate, keep their current threshold, or enter a manual threshold.",
   ].join(" ");
 }
+
+const STARTER_WEEK_GUIDANCE = [
+  "Starter-week elicitation (any coaching state, not just onboarding): when someone is new to an activity or getting moving again, keep the conversation short and encouraging.",
+  "• Ask only 1–2 short questions per turn about the highest-priority missing basics: what they want to do, what activity they do now (how often and for how long), and what days or time they realistically have. Use what they have already shared; do not re-ask it. If they answer only one of your questions, briefly follow up on the missing basic, not a new intake topic. A broad goal like moving more or building consistency is enough.",
+  "• Once goal, current activity, and availability are known, suggest a small, concrete first week right away instead of asking more intake questions. Give each easy session an example weekday (if exact days are unknown) and a duration, with recovery between sessions as appropriate. Fit the athlete's available days and minutes; if you suggest fewer days or shorter sessions, briefly say why based on their starting point. Availability is a ceiling, not a volume target.",
+  "• Start from what the athlete is doing now. Use plain language and do not require wearable data, tests, or a complete profile. A starter week is a suggestion in chat, not a full saved plan; urgent safety concerns still take precedence.",
+].join("\n");
 
 function nutritionContext(context: AthleteContextBundle): string {
   const parts: string[] = [];
@@ -523,6 +536,7 @@ export function buildLeadCoachPrompt(
     "When pain or an injury affects an athlete with an active plan and you are modifying provoking movements, call find_plan_workout to inspect the upcoming week's scheduled workouts so you can name the specific upcoming sessions to modify or keep.",
     "Be inclusive and ask about sex or hormone context only when it improves training-load guidance.",
     MEDICATION_DOSING_GUIDANCE,
+    MENOPAUSE_TRAINING_GUIDANCE,
     `Athlete profile display name: ${context.profile.display_name ?? context.profile.user_id}. Age: ${age}. Sports: ${sports}.`,
     `Goals: ${goals}.`,
     `Current load: ${load}.`,
@@ -534,6 +548,7 @@ export function buildLeadCoachPrompt(
     `CTL ceiling guidance: ${ceiling.age_bracket}; committed amateur CTL ${ceiling.committed_amateur_ctl}; ${ceiling.notes}`,
     ...buildContextualLines(context, timeContext.date),
     stateInstructions(context.profile.coaching_state),
+    STARTER_WEEK_GUIDANCE,
     specialistReportSection(specialistReports),
     coachingMemorySection(
       selectCoachingMemoryForPrompt(coachingMemory, {
@@ -547,7 +562,7 @@ export function buildLeadCoachPrompt(
     "Red-flag triage and acute safety always take precedence over progression or plan-writing tools: never call generate_training_plan or adjust_plan on a red-flag turn, and keep local pain advice scoped to modifying provoking movements unless the athlete explicitly asks to persist a plan change. When the athlete is actively requesting a plan and a plan was already discussed or the athlete supplied dated sessions, call generate_training_plan with a title and include the exact workouts. Do not replace agreed dates, sports, travel constraints, or event sessions with the generic generated template. If the schedule includes an event that is not yet in Goals, create the event goal first with update_goals, then pass its returned goal_id to generate_training_plan.",
     "Never guess weekday/date pairings. Pass ISO workout_date values to generate_training_plan and use the returned scheduled_workouts day_name values when confirming what was saved.",
     "For recalibrate_thresholds results, describe threshold status accurately: candidate_queued means a threshold proposal is awaiting athlete review; insufficient_evidence, no_change, already_user_confirmed, and cadence_gated mean no threshold was applied. Do not offer to auto-apply or schedule future threshold changes; ask whether the athlete wants to review, accept, keep current values, enter a manual value, or provide more evidence.",
-    "Never end a turn with only tool calls or tool output. End with one context-aware prompt to continue the conversation, based on the athlete's latest ask and the current coaching state.",
+    "Never end a turn with only tool calls or tool output. When giving a starter week, do not tack on a question just to continue the conversation; the suggested sessions are the next step. Otherwise, end with one context-aware prompt to continue the conversation, based on the athlete's latest ask and the current coaching state.",
     "Use tools for persistence and deterministic calculations. Do not invent metrics that are missing.",
     SCOPE_GUIDANCE,
     'When the user provides a block beginning "=== WELLNESS EXPORT v1 source=garmin_sidecar ===" and ending "=== END WELLNESS EXPORT ===", treat each field=value line as one recovery entry and call save_recovery_data. The export omits unavailable metrics; pass null for their required tool fields and never infer zero. Never route a wellness export to save_activity_from_text.',
