@@ -8,6 +8,7 @@ from httpx import ASGITransport, AsyncClient, ConnectError, ReadTimeout
 from postgrest.exceptions import APIError as PostgRESTAPIError
 
 import api.index as api_index
+from backend.models.athlete import ScheduleAvailability
 from backend.models.auth import UserContext
 from backend.models.training import Goal, PlanWorkout, TrainingPlan
 from tests.python.test_api import EngineRepository
@@ -761,3 +762,48 @@ async def test_generated_event_plan_rejects_a_build_that_would_run_past_the_race
     response = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
     assert response.status_code == 422
     assert "Supply an exact schedule" in response.json()["detail"]
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_generated_plan_respects_persisted_monday_only_availability(monkeypatch):
+    class MondayOnly(LoadRepository):
+        async def get_schedule(self, user_id: str) -> ScheduleAvailability:
+            return ScheduleAvailability.model_validate(
+                {
+                    "user_id": user_id,
+                    "weekly_pattern": {
+                        "monday": {"available": True, "max_hours": 1},
+                        **{
+                            day: {"available": False}
+                            for day in (
+                                "tuesday",
+                                "wednesday",
+                                "thursday",
+                                "friday",
+                                "saturday",
+                                "sunday",
+                            )
+                        },
+                    },
+                }
+            )
+
+        async def create_plan_workouts(self, workouts: list[PlanWorkout]) -> list[PlanWorkout]:
+            self.plan_workouts = await super().create_plan_workouts(workouts)
+            return self.plan_workouts
+
+    repo = MondayOnly()
+    monkeypatch.setattr(api_index, "repo", repo)
+    response = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
+    assert response.status_code == 200
+    assert response.json()["load_progression"]["available_hours"] == 1
+    assert all(
+        w.day_of_week == 0 and w.target_duration_minutes <= 60
+        for w in repo.plan_workouts
+        if w.target_duration_minutes is not None
+    )
+    scheduled = response.json()["scheduled_weekly_tss"]
+    assert scheduled[0] == sum(
+        (w.target_tss or 0) for w in repo.plan_workouts if w.week_number == 1
+    )
+    assert 0 < scheduled[0] <= 60

@@ -345,3 +345,30 @@ def test_weekly_budget_reduces_number_of_sessions_if_minimum_durations_do_not_fi
     first_week = [w for w in workouts if w.week_number == 1 and w.workout_type != "rest"]
     assert len(first_week) == 3
     assert sum(w.target_duration_minutes or 0 for w in first_week) == 60
+
+
+def test_recurring_time_caps_and_dated_overrides_bound_actual_load() -> None:
+    workouts = compose_plan_workouts(
+        _skeleton(),
+        user_id="athlete-1",
+        plan_id="plan-1",
+        sport="cycling",
+        weekly_pattern={"saturday": {"max_hours": 0.5}},
+        overrides=[
+            ScheduleOverride(
+                user_id="athlete-1",
+                override_date=START + timedelta(days=5),
+                available=True,
+                max_hours=0.25,
+            ),
+            ScheduleOverride(
+                user_id="athlete-1",
+                override_date=START + timedelta(days=12),
+                available=True,
+                max_hours=1,
+            ),
+        ],
+    )
+    saturdays = [w for w in workouts if w.day_of_week == 5]
+    assert [w.target_duration_minutes for w in saturdays[:2]] == [15, 30]
+    assert saturdays[0].target_tss < saturdays[1].target_tss <= 23

@@ -110,6 +110,16 @@ def _available_days(weekly_pattern: dict | None) -> set[int]:
     return days
 
 
+def _recurring_minutes(weekly_pattern: dict | None) -> dict[int, int]:
+    caps: dict[int, int] = {}
+    for index, name in enumerate(_DAY_NAMES):
+        entry = (weekly_pattern or {}).get(name)
+        cap = entry.get("max_hours") if isinstance(entry, dict) else None
+        if isinstance(cap, int | float):
+            caps[index] = int(cap * 60)
+    return caps
+
+
 def _rest_session() -> dict:
     return {
         "workout_type": "rest",
@@ -326,7 +336,10 @@ def compose_plan_workouts(  # noqa: PLR0913
     week 1, so adjusting future weeks stays continuous with periodization.
     """
     policy = policy or PlanComposerPolicy()
-    available = _available_days(weekly_pattern)
+    recurring = _recurring_minutes(weekly_pattern)
+    available = _available_days(weekly_pattern) - {
+        day for day, cap in recurring.items() if cap <= 0
+    }
     override_by_date = {ov.override_date: ov for ov in (overrides or [])}
     phase_by_week = {
         week: phase
@@ -348,6 +361,9 @@ def compose_plan_workouts(  # noqa: PLR0913
         for workout_date in week_dates:
             # Sessions are keyed by real weekday (Monday=0).
             weekday = workout_date.weekday()
+            # The tighter cap applies without increasing a planned session.
+            if weekday in recurring:
+                sessions[weekday] = _cap_session(sessions[weekday], recurring[weekday])
             if (override := override_by_date.get(workout_date)) is not None:
                 sessions[weekday] = _apply_override(sessions[weekday], override)
         sessions = _fit_weekly_minutes(sessions, policy.weekly_hours)

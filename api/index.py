@@ -3882,6 +3882,28 @@ def _build_composed_training_plan(  # noqa: PLR0913
     return plan, plan_sport, skeleton
 
 
+def _scheduled_plan_response(
+    workouts: list[PlanWorkout], total_weeks: int, *, explicit: bool
+) -> dict[str, object]:
+    if explicit:
+        return {
+            "scheduled_workouts": [
+                {
+                    "workout_date": workout.workout_date.isoformat(),
+                    "day_name": _WEEKDAY_NAMES[workout.day_of_week],
+                    "sport": workout.sport,
+                    "title": workout.title,
+                }
+                for workout in sorted(workouts, key=lambda item: item.workout_date)
+            ]
+        }
+    # Phase/ramp targets express intent; this is what actually fit the schedule.
+    scheduled_tss = [0.0] * total_weeks
+    for workout in workouts:
+        scheduled_tss[workout.week_number - 1] += workout.target_tss or 0.0
+    return {"scheduled_weekly_tss": [round(tss, 1) for tss in scheduled_tss]}
+
+
 # Goal resolution and the explicit-vs-composed workout branches share request-scoped
 # state; splitting them would thread that state through several helpers for no gain.
 @app.post("/api/engine/generate-plan-structure")
@@ -4027,16 +4049,11 @@ async def generate_plan_structure(  # noqa: C901
     }
     if load_check is not None:
         response["load_check"] = load_check
-    if explicit_entries is not None:
-        response["scheduled_workouts"] = [
-            {
-                "workout_date": workout.workout_date.isoformat(),
-                "day_name": _WEEKDAY_NAMES[workout.day_of_week],
-                "sport": workout.sport,
-                "title": workout.title,
-            }
-            for workout in sorted(persisted_workouts, key=lambda item: item.workout_date)
-        ]
+    response.update(
+        _scheduled_plan_response(
+            persisted_workouts, total_weeks, explicit=explicit_entries is not None
+        )
+    )
 
     logger.info(
         "plan generated user_id=%s plan_id=%s mode=%s weeks=%d workouts=%d goal_type=%s",
