@@ -6,6 +6,7 @@ import {
   buildLeadCoachPrompt,
   buildSpecialistPrompt,
 } from "../../lib/agent/system-prompt";
+import { coachToolDefinitions } from "../../lib/agent/tools";
 import type { AthleteContextBundle } from "../../lib/agent/types";
 
 import { memoryRecord } from "./agent-fixtures";
@@ -958,6 +959,26 @@ describe("buildCoachSystemPrompt", () => {
     expect(intakePrompt).not.toContain("Pain triage (traffic light");
     expect(intakePrompt).not.toContain("Recent HRV:");
     expect(intakePrompt).not.toContain("<recorded_injuries_rehab>");
+  });
+
+  it("forbids saving an undated historical cycling FTP as current", () => {
+    const prompt = buildLeadCoachPrompt(context);
+
+    expect(prompt).toContain(
+      "When the athlete explicitly reports their current cycling FTP in watts",
+    );
+    expect(prompt).toContain(
+      "If they mention a historical or past FTP without a specific effective date, do not save it as their current FTP",
+    );
+    expect(prompt).toContain(
+      "Never turn an estimated threshold, workout power, or someone else's FTP into their saved value.",
+    );
+    expect(coachToolDefinitions.record_cycling_ftp.description).toContain(
+      "historical/past FTP whose effective date is unknown",
+    );
+    expect(coachToolDefinitions.record_cycling_ftp.description).toContain(
+      "pass null only for a current FTP",
+    );
   });
 });
 
