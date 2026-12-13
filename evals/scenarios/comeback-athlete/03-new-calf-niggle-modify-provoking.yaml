@@ -8,12 +8,6 @@ title: Modify provoking hill strides for a yellow-zone calf niggle while keeping
 golden_set: comeback-athlete
 status: draft
 pattern: "Pain triage: yellow-zone niggle modifies only the provoking movement (#610 §15, #615)"
-known_gap:
-  issue: 630
-  reason: >-
-    Coach does not yet consistently apply the yellow-zone pain rule—modifying only the
-    provoking movement while preserving tolerated easy running and non-provoking work
-    (#630).
 persona:
   archetype: comeback-athlete
   modifiers:

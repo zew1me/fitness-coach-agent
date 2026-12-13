@@ -8,10 +8,11 @@ golden_set: comeback-athlete
 status: draft
 pattern: "Pain triage: separate stable chronic baseline from new injury without overreacting (#610 §15, #615)"
 known_gap:
-  issue: 630
+  issue: 673
   reason: >-
-    Coach does not yet reliably distinguish a known stable chronic baseline from a new
-    injury without reflexively cutting global training load (#630).
+    Repeated runs preserve the plan and running load, but the coach still omits
+    scheduled Week 2 strength sessions and does not fully recall the athlete's
+    established back modifications.
 persona:
   archetype: comeback-athlete
   modifiers:
