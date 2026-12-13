@@ -965,6 +965,22 @@ describe("load progression guidance (#631)", () => {
       ],
     };
 
+  it("surfaces the reduced-week warning independently of the assessment", () => {
+    const check = loadProgression.active_plan_load_check!;
+    const prompt = buildLeadCoachPrompt({
+      ...context,
+      load_progression: {
+        ...loadProgression,
+        active_plan_load_check: { ...check, missing_reduced_week: true },
+      },
+    });
+    expect(prompt).toContain(
+      "Warning: the remaining plan lacks a reduced-load week",
+    );
+    expect(prompt).toContain("Net projection: -3.7 CTL");
+    expect(prompt).toContain("remaining TSS by plan week: 100 (3 days)/175");
+  });
+
   it("renders the engine ramp numbers and the active plan check in the lead prompt", () => {
     const prompt = buildLeadCoachPrompt({
       ...context,

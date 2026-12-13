@@ -52,7 +52,10 @@ function activePlanLoadCheckLine(
     netChange === undefined
       ? ""
       : ` Net projection: ${netChange > 0 ? "+" : ""}${netChange} CTL, ending at ${check.projected_end_ctl}.`;
-  return ` Active plan check: ${check.assessment} (remaining TSS by plan week: ${remainingTss}${unscored}).${projection}`;
+  const recoveryWarning = check.missing_reduced_week
+    ? " Warning: the remaining plan lacks a reduced-load week for too long."
+    : "";
+  return ` Active plan check: ${check.assessment} (remaining TSS by plan week: ${remainingTss}${unscored}).${projection}${recoveryWarning}`;
 }
 
 function loadProgressionLine(
