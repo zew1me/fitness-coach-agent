@@ -3822,21 +3822,24 @@ def _build_composed_training_plan(  # noqa: PLR0913
     (#631); longevity and recovery-return plans keep their gentle fixed ramps.
     """
     from backend.engine.load_progression import build_weeks_per_block
-    from backend.engine.periodization import build_plan_skeleton
+    from backend.engine.periodization import EventTooSoonError, build_plan_skeleton
     from backend.services.nutrition_focus import derive_nutrition_focus
 
-    skeleton = build_plan_skeleton(
-        current_ctl=load_inputs.current_ctl,
-        target_date=target_goal.target_date if target_goal else None,
-        available_hours_per_week=load_inputs.available_hours,
-        goal_type=target_goal.goal_type if target_goal else "maintenance",
-        # Block shape follows usual load, not age (#610 decision 14): 3:1, or 2:1 for
-        # very low load. The legacy interval includes the reduced week.
-        recovery_week_frequency=build_weeks_per_block(load_inputs.current_ctl) + 1,
-        goal_directed=training_model == "performance",
-        target_ctl=load_inputs.target_ctl,
-        tss_per_hour=load_inputs.tss_per_hour,
-    )
+    try:
+        skeleton = build_plan_skeleton(
+            current_ctl=load_inputs.current_ctl,
+            target_date=target_goal.target_date if target_goal else None,
+            available_hours_per_week=load_inputs.available_hours,
+            goal_type=target_goal.goal_type if target_goal else "maintenance",
+            # Block shape follows usual load, not age (#610 decision 14): 3:1, or 2:1 for
+            # very low load. The legacy interval includes the reduced week.
+            recovery_week_frequency=build_weeks_per_block(load_inputs.current_ctl) + 1,
+            goal_directed=training_model == "performance",
+            target_ctl=load_inputs.target_ctl,
+            tss_per_hour=load_inputs.tss_per_hour,
+        )
+    except EventTooSoonError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     # Tag each phase with deterministic, athlete-tailored fueling guidance so the
     # plan itself carries nutrition context (issue #53). Stored on the phases
     # jsonb → surfaced to the coach and calendar without a schema change.

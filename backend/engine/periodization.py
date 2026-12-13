@@ -342,6 +342,13 @@ def _phase_week(name: str, week: int, tss: float) -> PhasePlan:
     )
 
 
+_MIN_GOAL_DIRECTED_EVENT_WEEKS = 4
+
+
+class EventTooSoonError(ValueError):
+    """The standard goal-directed phases cannot fit before the event."""
+
+
 # Keyword-only planning inputs forwarded from build_plan_skeleton; see the note there.
 def _goal_directed_periodization(  # noqa: PLR0913
     *,
@@ -361,7 +368,12 @@ def _goal_directed_periodization(  # noqa: PLR0913
     the block shape passes without a reduced week (the taper itself is reduced).
     """
     if target_date is not None:
-        total_weeks = max(4, (target_date - plan_start).days // 7)
+        total_weeks = (target_date - plan_start).days // 7
+        if total_weeks < _MIN_GOAL_DIRECTED_EVENT_WEEKS:
+            raise EventTooSoonError(
+                "This event is less than four weeks away. "
+                "Supply an exact schedule instead of a generated build."
+            )
         base_weeks, build_weeks, peak_weeks, taper_weeks = _event_phase_lengths(total_weeks)
     else:
         total_weeks = ROLLING_PLAN_WEEKS

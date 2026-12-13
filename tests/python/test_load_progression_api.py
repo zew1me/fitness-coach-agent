@@ -743,3 +743,21 @@ async def test_summary_omits_active_grade_while_composed_workouts_are_missing(mo
     repo.plan_workouts = workouts
     response = await _post("/api/engine/get-athlete-summary")
     assert response.json()["load_progression"]["active_plan_load_check"]["weeks"][0]["days"] == 7
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_generated_event_plan_rejects_a_build_that_would_run_past_the_race(monkeypatch):
+    class NearEvent(LoadRepository):
+        async def list_active_goals(self, user_id: str) -> list[Goal]:
+            return [
+                g.model_copy(update={"target_date": TODAY + timedelta(days=27)})
+                for g in await super().list_active_goals(user_id)
+            ]
+
+        async def create_training_plan(self, plan: TrainingPlan) -> TrainingPlan:
+            raise AssertionError("Do not persist a generated build past the event")
+
+    monkeypatch.setattr(api_index, "repo", NearEvent())
+    response = await _post("/api/engine/generate-plan-structure", {"goal_id": "goal-1"})
+    assert response.status_code == 422
+    assert "Supply an exact schedule" in response.json()["detail"]

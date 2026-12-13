@@ -117,7 +117,7 @@ class EngineRepository:
                 goal_type="event",
                 sport="running",
                 title="Hill climb race",
-                target_date=datetime.fromisoformat("2026-07-01T00:00:00+00:00").date(),
+                target_date=date.today() + timedelta(weeks=4),
                 course_distance_meters=14_000,
                 course_elevation_gain_meters=700,
                 priority=1,
