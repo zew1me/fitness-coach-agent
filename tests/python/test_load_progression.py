@@ -306,6 +306,22 @@ def test_assessment_flags_missing_reduced_weeks() -> None:
     assert endless["missing_reduced_week"] is True
 
 
+@pytest.mark.parametrize(
+    ("days", "missing", "expected"),
+    [(7, 0, "below_maintenance"), (7, 1, "unscored"), (4, 0, "unscored")],
+)
+def test_assessment_distinguishes_known_zero_from_missing_load(days, missing, expected):
+    check = assess_planned_weeks(
+        [0],
+        current_ctl=30,
+        target_ctl=None,
+        available_hours=6,
+        unscored_sessions=missing,
+        week_days=[days],
+    )
+    assert check["assessment"] == expected
+
+
 def test_repeated_zero_tss_weeks_are_not_additional_reductions() -> None:
     check = assess_planned_weeks([300, 0, 0], current_ctl=30, target_ctl=None, available_hours=6)
     assert [week["reduced_week"] for week in check["weeks"]] == [False, True, False]

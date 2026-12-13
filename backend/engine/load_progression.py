@@ -459,7 +459,7 @@ def assess_planned_weeks(  # noqa: PLR0913
         for check in build_weeks
     )
     assessment = _assessment_for(build_weeks, availability_capped=availability_capped)
-    if not any(check.planned_tss > 0 for check in full_weeks):
+    if not full_weeks or (unscored_sessions and not any(w.planned_tss > 0 for w in full_weeks)):
         assessment = "unscored"
     elif built_to_goal and assessment != "above_band":
         assessment = "building_in_band"
