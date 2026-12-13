@@ -1001,6 +1001,10 @@ describe("load progression guidance (#631)", () => {
     expect(prompt).toContain(
       "Never go more than 4 weeks without a reduced week",
     );
+    expect(prompt).toContain(
+      "ends_before_taper means the tool's ramp stops before the taper",
+    );
+    expect(prompt).toContain("rather than repeating the build pattern into it");
     expect(prompt).toContain("Read the load_check in the result");
     expect(prompt).toContain("it does not change the weekly load");
     expect(prompt).toContain(
