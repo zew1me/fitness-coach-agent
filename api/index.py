@@ -112,7 +112,14 @@ from backend.models.chat import (
     ChatTurnLeaseRequest,
 )
 from backend.models.storage import PresignUploadRequest
-from backend.models.training import Activity, DailyLoadSnapshot, Goal, PlanWorkout, TrainingPlan
+from backend.models.training import (
+    Activity,
+    DailyLoadSnapshot,
+    Goal,
+    PlanLoadPrescription,
+    PlanWorkout,
+    TrainingPlan,
+)
 from backend.repos.intervals_repo import IntervalsRepositoryNotConfiguredError
 from backend.repos.oauth_repo_base import OAuthRepositoryNotConfiguredError
 from backend.repos.supabase_repo import (
@@ -2956,6 +2963,14 @@ async def _summary_load_progression(
     return result
 
 
+def _has_complete_load_window(
+    workouts: list[PlanLoadPrescription], start: date, end: date, *, composed: bool
+) -> bool:
+    if not workouts or len(workouts) >= _LOAD_CHECK_ROW_LIMIT:
+        return False
+    return not composed or len({w.workout_date for w in workouts}) == (end - start).days + 1
+
+
 async def _active_plan_load_check(
     plan: TrainingPlan, inputs: _LoadInputs, goals: list[Goal], snapshot_date: date
 ) -> dict[str, object] | None:
@@ -2965,14 +2980,19 @@ async def _active_plan_load_check(
     # (a stale snapshot, or a plan starting later) has unknown load and decay, so it
     # would be guessed rather than projected. A snapshot already includes its own day.
     start = max(date.today(), plan.start_date, snapshot_date + timedelta(days=1))
-    if plan.id is None or start > plan.end_date or start != snapshot_date + timedelta(days=1):
+    generation = plan.generation_context or {}
+    composed = generation.get("plan_mode") != "explicit" and "training_model" in generation
+    # Composed skeletons have an exclusive end day and emit a row for each day,
+    # including rest. Exact plans can legitimately have gaps.
+    plan_last_day = plan.end_date - timedelta(days=int(composed))
+    if plan.id is None or start > plan_last_day or start != snapshot_date + timedelta(days=1):
         return None
     plan_start = plan.start_date
     first_week, first_day = divmod((start - plan_start).days, DAYS_PER_WEEK)
     horizon_end = plan_start + timedelta(
         days=(first_week + _LOAD_CHECK_MAX_WEEKS) * DAYS_PER_WEEK - 1
     )
-    forecast_end = min(plan.end_date, horizon_end)
+    forecast_end = min(plan_last_day, horizon_end)
     try:
         # The active plan has already been scoped to this athlete. Read only the
         # prescriptions inside the forecast, not whole workouts or phase targets.
@@ -2982,11 +3002,13 @@ async def _active_plan_load_check(
     except httpx.HTTPError:
         logger.warning("active plan load check unavailable plan_id=%s", plan.id, exc_info=True)
         return None
-    if not workouts or len(workouts) >= _LOAD_CHECK_ROW_LIMIT:
+    # Adjust replaces rows in separate requests. Don't grade the gap between
+    # delete and insert as rest or publish a grade after a partial failure.
+    if not _has_complete_load_window(workouts, start, forecast_end, composed=composed):
         return None
     # If the plan crosses the horizon, include the intervening days as the
     # projection did before the database read itself was bounded.
-    end = forecast_end if plan.end_date > forecast_end else max(w.workout_date for w in workouts)
+    end = forecast_end if plan_last_day > forecast_end else max(w.workout_date for w in workouts)
     # Work completed after the snapshot carries load the baseline does not include yet
     # (resolving a workout does not recompute CTL, and an athlete-confirmed one may
     # have no activity). Counting it as zero would project a drop; wait for the

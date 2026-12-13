@@ -721,3 +721,25 @@ async def test_generated_plan_persists_ramp_and_sizes_sessions_from_it(monkeypat
         if workout.workout_type == "endurance" and (workout.target_tss or 0) > 20
     )
     assert easy.target_duration_minutes == pytest.approx(easy.target_tss, abs=0.55)
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_summary_omits_active_grade_while_composed_workouts_are_missing(monkeypatch):
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Composed",
+        plan_type="weekly",
+        start_date=TODAY,
+        end_date=TODAY + timedelta(days=7),
+        generation_context={"training_model": "performance"},
+    )
+    workouts = [_prescription(TODAY + timedelta(days=offset), 50) for offset in range(7)]
+    repo = LoadRepository(plan, workouts[:1])
+    monkeypatch.setattr(api_index, "repo", repo)
+    response = await _post("/api/engine/get-athlete-summary")
+    assert "active_plan_load_check" not in response.json()["load_progression"]
+
+    repo.plan_workouts = workouts
+    response = await _post("/api/engine/get-athlete-summary")
+    assert response.json()["load_progression"]["active_plan_load_check"]["weeks"][0]["days"] == 7
