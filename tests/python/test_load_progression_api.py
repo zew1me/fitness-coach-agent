@@ -807,3 +807,27 @@ async def test_generated_plan_respects_persisted_monday_only_availability(monkey
         (w.target_tss or 0) for w in repo.plan_workouts if w.week_number == 1
     )
     assert 0 < scheduled[0] <= 60
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_duplicate_composed_dates_withhold_grade_but_exact_dates_are_allowed(monkeypatch):
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Week",
+        plan_type="weekly",
+        start_date=TODAY,
+        end_date=TODAY + timedelta(days=7),
+        generation_context={"training_model": "performance"},
+    )
+    workouts = [_prescription(TODAY + timedelta(days=n), 50) for n in range(7)]
+    repo = LoadRepository(plan, [*workouts, workouts[1]])
+    monkeypatch.setattr(api_index, "repo", repo)
+    response = await _post("/api/engine/get-athlete-summary")
+    assert "active_plan_load_check" not in response.json()["load_progression"]
+    repo.active_plan = plan.model_copy(update={"generation_context": {"plan_mode": "explicit"}})
+    response = await _post("/api/engine/get-athlete-summary")
+    assert (
+        response.json()["load_progression"]["active_plan_load_check"]["weeks"][0]["planned_tss"]
+        == 400
+    )

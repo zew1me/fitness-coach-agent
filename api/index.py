@@ -2968,7 +2968,10 @@ def _has_complete_load_window(
 ) -> bool:
     if not workouts or len(workouts) >= _LOAD_CHECK_ROW_LIMIT:
         return False
-    return not composed or len({w.workout_date for w in workouts}) == (end - start).days + 1
+    expected_days = (end - start).days + 1
+    return not composed or (
+        len(workouts) == expected_days and len({w.workout_date for w in workouts}) == expected_days
+    )
 
 
 async def _active_plan_load_check(
