@@ -2823,3 +2823,20 @@ async def test_list_plan_load_prescriptions_respects_horizon_and_limit() -> None
         "plan", start=start, end=start + timedelta(days=2), limit=1
     )
     assert [w.workout_date for w in workouts] == [start + timedelta(days=1)]
+
+
+async def test_has_activities_between_scopes_user_and_dates() -> None:
+    client = FakeSupabaseClient(
+        activity_rows=[
+            {"id": "old", "user_id": "athlete-1", "activity_date": "2026-01-01"},
+            {"id": "other", "user_id": "athlete-2", "activity_date": "2026-01-02"},
+            {"id": "new", "user_id": "athlete-1", "activity_date": "2026-01-03"},
+        ]
+    )
+    repo = SupabaseRepository(client=client)
+    assert not await repo.has_activities_between(
+        "athlete-1", start=date(2026, 1, 2), end=date(2026, 1, 2)
+    )
+    assert await repo.has_activities_between(
+        "athlete-1", start=date(2026, 1, 2), end=date(2026, 1, 3)
+    )

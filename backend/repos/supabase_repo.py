@@ -683,6 +683,19 @@ class SupabaseRepository:
         response = await query.order("activity_date", desc=True).limit(limit).execute()
         return [Activity.model_validate(r) for r in (response.data or [])]
 
+    async def has_activities_between(self, user_id: str, *, start: date, end: date) -> bool:
+        """Detect activity potentially missing from a CTL baseline without loading payloads."""
+        client = self._require_client()
+        response = await (
+            client.table("activities")
+            .select("id")
+            .eq("user_id", user_id)
+            .gte("activity_date", start.isoformat())
+            .lte("activity_date", end.isoformat())
+            .limit(1)
+        ).execute()
+        return bool(response.data)
+
     async def list_activity_load_samples(
         self, user_id: str, *, since: date, limit: int = 60
     ) -> list[tuple[float | None, int | None]]:

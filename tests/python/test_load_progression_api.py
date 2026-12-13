@@ -29,6 +29,9 @@ class LoadRepository(EngineRepository):
         goals = await super().list_active_goals(user_id)
         return [goals[0].model_copy(update={"target_ctl": 50.0})]
 
+    async def has_activities_between(self, user_id: str, *, start: date, end: date) -> bool:
+        return False
+
     async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
         return [(60.0, 3600)] * 3
 
@@ -893,3 +896,26 @@ async def test_prescription_outage_omits_grade_but_bad_data_propagates(monkeypat
     assert response.status_code == status
     if status == 200:
         assert "active_plan_load_check" not in response.json()["load_progression"]
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_unlinked_activity_after_snapshot_withholds_active_forecast(monkeypatch):
+    class LoggedActivity(LoadRepository):
+        async def has_activities_between(self, user_id: str, *, start: date, end: date) -> bool:
+            assert user_id == "athlete-1"
+            assert start == end == TODAY
+            return True
+
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Rest",
+        plan_type="weekly",
+        start_date=TODAY,
+        end_date=TODAY + timedelta(days=6),
+        generation_context={"plan_mode": "explicit"},
+    )
+    monkeypatch.setattr(api_index, "repo", LoggedActivity(plan, [_prescription(TODAY, 0)]))
+    response = await _post("/api/engine/get-athlete-summary")
+    assert response.status_code == 200
+    assert "active_plan_load_check" not in response.json()["load_progression"]

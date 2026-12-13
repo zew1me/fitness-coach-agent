@@ -3002,6 +3002,23 @@ async def _optional_plan_prescriptions(
         return None
 
 
+async def _baseline_has_unaccounted_activity(user_id: str, start: date, end: date) -> bool:
+    if start > end:
+        return False
+    try:
+        return await repo.has_activities_between(user_id, start=start, end=end)
+    except PostgRESTAPIError as exc:
+        # The forecast is optional and must fail closed if this guard is unavailable.
+        # Unexpected API errors retain the shared error contract.
+        if exc.code not in {"PGRST000", "PGRST001", "PGRST002", "PGRST003"}:
+            raise
+        logger.warning("activity baseline check unavailable user_id=%s", user_id, exc_info=True)
+        return True
+    except httpx.HTTPError:
+        logger.warning("activity baseline check unavailable user_id=%s", user_id, exc_info=True)
+        return True
+
+
 async def _active_plan_load_check(
     plan: TrainingPlan, inputs: _LoadInputs, goals: list[Goal], snapshot_date: date
 ) -> dict[str, object] | None:
@@ -3024,6 +3041,10 @@ async def _active_plan_load_check(
         days=(first_week + _LOAD_CHECK_MAX_WEEKS) * DAYS_PER_WEEK - 1
     )
     forecast_end = min(plan_last_day, horizon_end)
+    if await _baseline_has_unaccounted_activity(
+        plan.user_id, start, min(date.today(), forecast_end)
+    ):
+        return None
     workouts = await _optional_plan_prescriptions(plan.id, start, forecast_end)
     if workouts is None:
         return None
