@@ -503,26 +503,27 @@ function invalidToolInputResult(name: string, issues: string[]): string {
   );
 }
 
-// Activity writes have no dedup yet (docs/ACTIVITY_MATERIALIZATION_DESIGN.md), so
-// re-running one of these in a later tool round would store the same workout
-// twice and inflate training load for weeks. One round of them per reply is all a
-// legitimate upload needs.
-const FIRST_ROUND_ONLY_TOOLS: ReadonlySet<string> = new Set([
-  "process_uploaded_file",
-  "save_activity_from_text",
-]);
-
 function isCoachToolEnabled(
   name: string,
   context: CoachAgentRunContext,
 ): boolean {
-  const { toolRounds } = context;
+  const { toolRounds, hasActivityFileAttachment } = context;
   if (!toolRounds.hasRoundsLeft()) return false;
-  if (FIRST_ROUND_ONLY_TOOLS.has(name) && toolRounds.roundsUsed > 0)
-    return false;
-  return (
-    name !== "save_activity_from_text" || !context.hasActivityFileAttachment
-  );
+
+  // Don't offer activity writes again in a later round: repeating a write
+  // can duplicate a workout and inflate training load.
+  if (name === "save_activity_from_text") {
+    return toolRounds.roundsUsed === 0 && !hasActivityFileAttachment;
+  }
+  if (name === "process_uploaded_file" && toolRounds.roundsUsed > 0) {
+    // FTP is a prerequisite for scoring the attached FIT, not an upload.
+    return (
+      hasActivityFileAttachment &&
+      toolRounds.roundsUsed === 1 &&
+      toolRounds.toolNames.every((name) => name === "record_cycling_ftp")
+    );
+  }
+  return true;
 }
 
 export function createAgentCoachTools(
