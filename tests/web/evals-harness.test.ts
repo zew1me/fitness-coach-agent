@@ -736,7 +736,7 @@ describe("eval scenarios", () => {
     }
   });
 
-  it("matches hyphenated coach phrasings in Limber 11 scenario checks", async () => {
+  it("accepts spelling variants but rejects incomplete or reordered saved Limber 11 lists", async () => {
     const scenarios = await loadScenarios(
       path.join(REPO_ROOT, "evals/scenarios"),
     );
@@ -764,7 +764,21 @@ describe("eval scenarios", () => {
         .filter((check) => check.type === "reply_matches");
       expect(replyChecks.length).toBeGreaterThan(0);
       for (const check of replyChecks) {
-        expect(new RegExp(check.pattern, "i").test(limberReply)).toBe(true);
+        const pattern = new RegExp(check.pattern, check.flags);
+        expect(limberReply).toMatch(pattern);
+        // The published order puts Cossack squats before the final two stretches.
+        const publishedOrder = limberReply.replace(
+          /9\. ([^\n]+)\n10\. ([^\n]+)\n11\. ([^\n]+)$/,
+          "9. $3\n10. $1\n11. $2",
+        );
+        expect(publishedOrder).not.toMatch(pattern);
+        expect(limberReply.replace("2. Foam roll adductors\n", "")).not.toMatch(
+          pattern,
+        );
+        // Exact spelling that tripped both the baseline and the recap rerun (#672).
+        expect(limberReply.replace("hip flexor", "hip-flexor")).toMatch(
+          pattern,
+        );
       }
     }
   });

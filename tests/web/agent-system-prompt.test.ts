@@ -465,6 +465,50 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("No coaching-memory follow-up is due this turn.");
   });
 
+  it("grounds bare-name routine recaps in the saved order and variations (#672)", () => {
+    const statement =
+      "Personal Pre-Ride Three in order: 1. Step-ups (low box), 2. Bent-knee calf raises, 3. Banded bridges.";
+    const prompt = buildLeadCoachPrompt(
+      context,
+      [],
+      [
+        memoryRecord({
+          id: "pre-ride-three",
+          category: "preference",
+          statement,
+        }),
+      ],
+    );
+
+    // Legacy routines are ordinary preferences, not pinned or due follow-ups.
+    const data = /^<coaching_memory_data>(.*)<\/coaching_memory_data>$/m.exec(
+      prompt,
+    )?.[1];
+    expect(JSON.parse(data ?? "null")).toMatchObject({
+      pinned: [],
+      active: [{ id: "pre-ride-three", category: "preference", statement }],
+    });
+    const routineRule = prompt
+      .split("\n")
+      .find((line) =>
+        line.startsWith("• Saved routines and personal versions:"),
+      );
+    expect(routineRule).toContain(
+      "even when the athlete refers to it only by name",
+    );
+    expect(routineRule).toContain("in the saved order");
+    expect(routineRule).toContain(
+      "Keep exercise names and personal modifications as written",
+    );
+    expect(routineRule).toContain(
+      "Do not add, drop, merge, swap, or reorder items",
+    );
+    expect(routineRule).toContain(
+      "not from activity logs or a published version",
+    );
+    expect(routineRule).toContain("If the saved version is incomplete, say so");
+  });
+
   it("distinguishes a due follow-up omitted by the budget from no due follow-up", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-23T15:30:00Z"));
