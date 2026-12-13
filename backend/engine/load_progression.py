@@ -451,7 +451,10 @@ def assess_planned_weeks(  # noqa: PLR0913
     )
     goal_reached = target_ctl is not None and graded_end_ctl >= target_ctl - 0.5
     built_to_goal = (
-        goal_reached and target_ctl is not None and start_ctl < min(target_ctl, graded_end_ctl)
+        goal_reached
+        and target_ctl is not None
+        and bool(full_weeks)
+        and full_weeks[0].start_ctl < min(target_ctl, graded_end_ctl)
     )
     at_cap = all(cap * 0.95 <= check.planned_tss <= cap for check in build_weeks)
     availability_capped = at_cap and any(

@@ -411,3 +411,16 @@ def test_build_week_grade_can_coexist_with_a_net_decline_after_recovery() -> Non
     assert check["assessment"] == "building_in_band"
     assert check["projected_end_ctl"] < 42
     assert check["net_ctl_change"] < 0
+
+
+def test_partial_opening_week_does_not_credit_a_losing_full_week() -> None:
+    result = assess_planned_weeks(
+        [300, 200], current_ctl=42, target_ctl=45, available_hours=10, week_days=[1, 7]
+    )
+    assert result["assessment"] == "below_maintenance"
+    assert result["projected_end_ctl"] == 45.1
+
+
+def test_small_full_week_gain_to_goal_is_credited() -> None:
+    result = assess_planned_weeks([300], current_ctl=42, target_ctl=42.1, available_hours=10)
+    assert result["assessment"] == "building_in_band"
