@@ -574,13 +574,21 @@ async def test_generate_plan_maps_schedule_transport_errors_to_503(monkeypatch, 
 
 
 @pytest.mark.usefixtures("as_athlete")
-@pytest.mark.parametrize("error_type", [ConnectError, ReadTimeout])
-async def test_exact_plan_saves_without_a_grade_when_schedule_read_fails(monkeypatch, error_type):
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (ConnectError("schedule unavailable"), 200),
+        (ReadTimeout("schedule unavailable"), 200),
+        (PostgRESTAPIError({"code": "PGRST003", "message": "pool timeout"}), 200),
+        (PostgRESTAPIError({"code": "22P02", "message": "invalid input"}), 422),
+    ],
+)
+async def test_exact_plan_skips_grading_only_if_schedule_is_unavailable(monkeypatch, error, status):
     class FailingSchedule(LoadRepository):
-        saved: list[PlanWorkout]
+        saved: list[PlanWorkout] | None = None
 
         async def get_schedule(self, user_id: str):
-            raise error_type("schedule unavailable")
+            raise error
 
         async def create_plan_workouts(self, workouts: list[PlanWorkout]) -> list[PlanWorkout]:
             self.saved = await super().create_plan_workouts(workouts)
@@ -593,10 +601,13 @@ async def test_exact_plan_saves_without_a_grade_when_schedule_read_fails(monkeyp
         "/api/engine/generate-plan-structure", {"workouts": [_exact_ride(TODAY, 100)]}
     )
 
-    assert response.status_code == 200, response.text
-    assert response.json()["workouts_created"] == 1
-    assert len(repo.saved) == 1
-    assert "load_check" not in response.json()
+    assert response.status_code == status, response.text
+    if status == 200:
+        assert response.json()["workouts_created"] == 1
+        assert repo.saved is not None and len(repo.saved) == 1
+        assert "load_check" not in response.json()
+    else:
+        assert repo.saved is None
 
 
 @pytest.mark.usefixtures("as_athlete")

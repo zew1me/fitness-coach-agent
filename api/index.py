@@ -3728,17 +3728,19 @@ async def _schedule_for_exact_plan_grade(
     """Schedule for grading an exact plan, and whether grading can proceed.
 
     Exact plans save the submitted workouts verbatim; the schedule only feeds the
-    load_check. A transport failure skips the grade instead of failing the save.
+    load_check. An unavailable database skips the grade instead of failing the save.
     """
     try:
         return await repo.get_schedule(user_id), True
+    except PostgRESTAPIError as exc:
+        # A grade-only read can tolerate PostgREST connection and pool outages.
+        # Leave other SQL/API errors to the shared handler; don't hide bad data.
+        if exc.code not in {"PGRST000", "PGRST001", "PGRST002", "PGRST003"}:
+            raise
+        logger.warning("generate_plan: schedule unavailable user_id=%s", user_id, exc_info=True)
     except httpx.HTTPError:
-        logger.warning(
-            "generate_plan: schedule unavailable; skipping load check user_id=%s",
-            user_id,
-            exc_info=True,
-        )
-        return None, False
+        logger.warning("generate_plan: schedule unavailable user_id=%s", user_id, exc_info=True)
+    return None, False
 
 
 async def _load_plan_overrides(user_id: str, *, start: date, end: date) -> list[ScheduleOverride]:
