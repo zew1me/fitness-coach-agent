@@ -3800,6 +3800,22 @@ async def _load_plan_schedule(user_id: str) -> ScheduleAvailability | None:
         raise HTTPException(status_code=503, detail="Failed to persist training plan.") from exc
 
 
+async def _exact_plan_baseline_is_clear(
+    user_id: str, entries: list[ExplicitPlanWorkoutRequest]
+) -> bool:
+    from backend.engine.load_progression import DAYS_PER_WEEK
+
+    start = min(entry.workout_date for entry in entries)
+    # Actual activity after the snapshot is absent from this prescription-only
+    # projection. Check only the portion of the plan that can be graded.
+    end = min(
+        date.today(),
+        max(entry.workout_date for entry in entries),
+        start + timedelta(days=_LOAD_CHECK_MAX_WEEKS * DAYS_PER_WEEK - 1),
+    )
+    return not await _baseline_has_unaccounted_activity(user_id, start, end)
+
+
 async def _schedule_for_exact_plan_grade(
     user_id: str,
 ) -> tuple[ScheduleAvailability | None, bool]:
@@ -4001,7 +4017,9 @@ async def generate_plan_structure(  # noqa: C901
     if explicit_entries is None:
         schedule = await _load_plan_schedule(user_id)
     elif grade_explicit:
-        schedule, grade_explicit = await _schedule_for_exact_plan_grade(user_id)
+        grade_explicit = await _exact_plan_baseline_is_clear(user_id, explicit_entries)
+        if grade_explicit:
+            schedule, grade_explicit = await _schedule_for_exact_plan_grade(user_id)
     needs_density = training_model == "performance" if explicit_entries is None else grade_explicit
     load_inputs = _load_inputs(
         profile=profile,

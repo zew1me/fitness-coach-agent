@@ -411,6 +411,33 @@ async def test_exact_plan_saves_without_grade_for_nonadjacent_snapshot(
 
 
 @pytest.mark.usefixtures("as_athlete")
+@pytest.mark.parametrize("guard_result", [False, True, "outage"])
+async def test_exact_plan_grade_accounts_for_logged_activity(monkeypatch, guard_result):
+    class Recording(LoadRepository):
+        saved: list[PlanWorkout]
+
+        async def has_activities_between(self, user_id: str, *, start: date, end: date) -> bool:
+            assert user_id == "athlete-1"
+            assert start == end == TODAY
+            if guard_result == "outage":
+                raise ConnectError("unavailable")
+            return guard_result
+
+        async def create_plan_workouts(self, workouts: list[PlanWorkout]) -> list[PlanWorkout]:
+            self.saved = await super().create_plan_workouts(workouts)
+            return self.saved
+
+    repo = Recording()
+    monkeypatch.setattr(api_index, "repo", repo)
+    response = await _post(
+        "/api/engine/generate-plan-structure", {"workouts": [_exact_ride(TODAY, 0)]}
+    )
+    assert response.status_code == 200, response.text
+    assert ("load_check" in response.json()) == (guard_result is False)
+    assert [(w.workout_date, w.target_tss) for w in repo.saved] == [(TODAY, 0)]
+
+
+@pytest.mark.usefixtures("as_athlete")
 async def test_exact_plan_grade_is_bounded_however_far_the_dates_span(monkeypatch) -> None:
     class Recording(LoadRepository):
         saved: list[PlanWorkout]
