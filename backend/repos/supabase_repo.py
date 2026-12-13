@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from postgrest.exceptions import APIError as PostgRESTAPIError
 
 from backend.config import settings
+from backend.engine.load_progression import MIN_DENSITY_SAMPLE_SECONDS
 from backend.models.athlete import (
     AthleteProfile,
     RecalibrationCandidateStatus,
@@ -695,6 +696,8 @@ class SupabaseRepository:
             .select("tss,duration_seconds")
             .eq("user_id", user_id)
             .gte("activity_date", since.isoformat())
+            .gt("tss", 0)
+            .gte("duration_seconds", MIN_DENSITY_SAMPLE_SECONDS)
             .order("activity_date", desc=True)
             .limit(limit)
         ).execute()

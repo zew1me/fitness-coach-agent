@@ -119,7 +119,7 @@ def clamp_tss_per_hour(value: float | None) -> float:
     return max(MIN_TSS_PER_HOUR, min(MAX_TSS_PER_HOUR, value))
 
 
-_MIN_DENSITY_SAMPLE_SECONDS = 20 * 60
+MIN_DENSITY_SAMPLE_SECONDS = 20 * 60
 _MIN_DENSITY_SAMPLES = 3
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
@@ -133,7 +133,7 @@ def observed_tss_per_hour(sessions: Sequence[tuple[float | None, int | None]]) -
     densities = sorted(
         tss / (duration / 3600)
         for tss, duration in sessions
-        if tss is not None and tss > 0 and duration and duration >= _MIN_DENSITY_SAMPLE_SECONDS
+        if tss is not None and tss > 0 and duration and duration >= MIN_DENSITY_SAMPLE_SECONDS
     )
     if len(densities) < _MIN_DENSITY_SAMPLES:
         return None
