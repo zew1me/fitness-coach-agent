@@ -2915,6 +2915,13 @@ async def _load_density(user_id: str) -> float | None:
         samples = await repo.list_activity_load_samples(
             user_id, since=cutoff, limit=_LOAD_DENSITY_ACTIVITY_LIMIT
         )
+    except PostgRESTAPIError as exc:
+        # Density is optional: connection/pool outages use the default, unlike
+        # unexpected API errors which must reach the shared handler.
+        if exc.code not in {"PGRST000", "PGRST001", "PGRST002", "PGRST003"}:
+            raise
+        logger.warning("load density unavailable user_id=%s; using default", user_id, exc_info=True)
+        return None
     except httpx.HTTPError:
         logger.warning("load density unavailable user_id=%s; using default", user_id, exc_info=True)
         return None

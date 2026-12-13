@@ -855,3 +855,19 @@ async def test_sparse_exact_plan_projects_empty_horizon_but_composed_does_not(mo
     )
     response = await _post("/api/engine/get-athlete-summary")
     assert "active_plan_load_check" not in response.json()["load_progression"]
+
+
+@pytest.mark.usefixtures("as_athlete")
+@pytest.mark.parametrize(("code", "status"), [("PGRST003", 200), ("22P02", 422)])
+async def test_density_postgrest_outage_uses_default_but_bad_data_propagates(
+    monkeypatch, code, status
+):
+    class FailingDensity(LoadRepository):
+        async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+            raise PostgRESTAPIError({"code": code, "message": "failure"})
+
+    monkeypatch.setattr(api_index, "repo", FailingDensity())
+    response = await _post("/api/engine/get-athlete-summary")
+    assert response.status_code == status
+    if status == 200:
+        assert response.json()["load_progression"]["tss_per_hour"] == 50
