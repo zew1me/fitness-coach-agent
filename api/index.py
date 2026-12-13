@@ -3007,7 +3007,10 @@ async def _active_plan_load_check(
         return None
     # Adjust replaces rows in separate requests. Don't grade the gap between
     # delete and insert as rest or publish a grade after a partial failure.
-    if not _has_complete_load_window(workouts, start, forecast_end, composed=composed):
+    empty_exact_horizon = not workouts and not composed and plan_last_day > forecast_end
+    if not empty_exact_horizon and not _has_complete_load_window(
+        workouts, start, forecast_end, composed=composed
+    ):
         return None
     # If the plan crosses the horizon, include the intervening days as the
     # projection did before the database read itself was bounded.

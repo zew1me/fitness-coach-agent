@@ -831,3 +831,27 @@ async def test_duplicate_composed_dates_withhold_grade_but_exact_dates_are_allow
         response.json()["load_progression"]["active_plan_load_check"]["weeks"][0]["planned_tss"]
         == 400
     )
+
+
+@pytest.mark.usefixtures("as_athlete")
+async def test_sparse_exact_plan_projects_empty_horizon_but_composed_does_not(monkeypatch):
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Sparse",
+        plan_type="mesocycle",
+        start_date=TODAY,
+        end_date=TODAY + timedelta(weeks=60),
+        generation_context={"plan_mode": "explicit"},
+    )
+    repo = LoadRepository(plan, [_prescription(TODAY + timedelta(weeks=60), 100)])
+    monkeypatch.setattr(api_index, "repo", repo)
+    response = await _post("/api/engine/get-athlete-summary")
+    check = response.json()["load_progression"]["active_plan_load_check"]
+    assert len(check["weeks"]) == 52
+    assert all(w["planned_tss"] == 0 for w in check["weeks"])
+    repo.active_plan = plan.model_copy(
+        update={"generation_context": {"training_model": "performance"}}
+    )
+    response = await _post("/api/engine/get-athlete-summary")
+    assert "active_plan_load_check" not in response.json()["load_progression"]
