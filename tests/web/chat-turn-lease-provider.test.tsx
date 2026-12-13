@@ -141,4 +141,36 @@ describe("ChatTurnLeaseProvider background completion", () => {
     await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
     expect(notificationMocks.notifyCoachReply).toHaveBeenCalledOnce();
   });
+
+  it("monitors an observed active lease in the background after reload and unmount", async () => {
+    vi.useFakeTimers();
+    let inFlight = true;
+    loadLeaseStatusMock.mockImplementation(() =>
+      Promise.resolve({
+        expires_at: inFlight ? "2026-07-10T00:01:00Z" : null,
+        in_flight: inFlight,
+      }),
+    );
+
+    function ChatConsumer(): ReactNode {
+      useChatTurnLease("athlete-1");
+      return null;
+    }
+
+    const { rerender } = render(
+      <ChatTurnLeaseProvider>
+        <ChatConsumer />
+      </ChatTurnLeaseProvider>,
+    );
+
+    await act(async () => Promise.resolve());
+
+    // Unmount without ever calling startTurn (simulating a reload mid-turn
+    // followed by navigating to another page).
+    rerender(<ChatTurnLeaseProvider>{null}</ChatTurnLeaseProvider>);
+
+    inFlight = false;
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(notificationMocks.notifyCoachReply).toHaveBeenCalledOnce();
+  });
 });

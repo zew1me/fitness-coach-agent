@@ -53,7 +53,10 @@ export function ChatTurnLeaseProvider({
     ReadonlyMap<string, number>
   >(new Map());
   const startPendingTurn = useCallback((userId: string): void => {
-    setPendingUserIds((current) => new Set(current).add(userId));
+    setPendingUserIds((current) => {
+      if (current.has(userId)) return current;
+      return new Set(current).add(userId);
+    });
   }, []);
   const clearPendingTurn = useCallback((userId: string): void => {
     setPendingUserIds((current) => {
@@ -195,7 +198,12 @@ export function useChatTurnLease(userId: string): ChatTurnLease {
           (pendingTurn && !turnCancelledRef.current) || leaseActive;
         setLeaseActive(status.in_flight);
         setStatusKnown(true);
-        if (!status.in_flight) {
+        if (status.in_flight) {
+          // Record observed active leases in shared provider state so
+          // background completion monitoring still works if the user reloaded
+          // mid-turn and then navigates away from chat.
+          context.startPendingTurn(userId);
+        } else {
           context.clearPendingTurn(userId);
           if (hadTurnInFlight) {
             setReleaseVersion((current) => current + 1);
