@@ -382,16 +382,20 @@ def test_elapsed_override_preserves_future_weekly_budget() -> None:
     override = ScheduleOverride(
         user_id="athlete-1", override_date=START + timedelta(days=1), available=False
     )
-    options = {
-        "user_id": "athlete-1",
-        "plan_id": "plan-1",
-        "sport": "cycling",
-        "policy": PlanComposerPolicy(weekly_hours=1),
-    }
-    original = compose_plan_workouts(skeleton, overrides=[override], **options)
-    adjusted = compose_plan_workouts(
-        skeleton, overrides=[override], from_date=START + timedelta(days=2), **options
-    )
+
+    def compose(*, overrides: list[ScheduleOverride] | None = None, from_date: date | None = None):
+        return compose_plan_workouts(
+            skeleton,
+            user_id="athlete-1",
+            plan_id="plan-1",
+            sport="cycling",
+            policy=PlanComposerPolicy(weekly_hours=1),
+            overrides=overrides,
+            from_date=from_date,
+        )
+
+    original = compose(overrides=[override])
+    adjusted = compose(overrides=[override], from_date=START + timedelta(days=2))
     assert (
         next(w for w in original if w.workout_date == START + timedelta(days=2)).workout_type
         != "rest"
@@ -401,9 +405,7 @@ def test_elapsed_override_preserves_future_weekly_budget() -> None:
         for w in original
         if w.workout_date >= START + timedelta(days=2)
     ]
-    without_override = compose_plan_workouts(
-        skeleton, from_date=START + timedelta(days=2), **options
-    )
+    without_override = compose(from_date=START + timedelta(days=2))
     assert (
         next(
             w for w in without_override if w.workout_date == START + timedelta(days=2)
