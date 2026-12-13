@@ -10,8 +10,9 @@ HR and the athlete's profile HR bounds. Multisport FITs, unusable dates, and mis
 leave TSS null rather than claiming zero load. See `activity_summary.load` for the method or
 unscored reason and `thresholds_used` for the inputs.
 
-Sport thresholds are looked up as of the activity's recorded date, including superseded
-versions. The coach can save explicitly reported cycling FTP through `record_cycling_ftp`.
+Sport thresholds are looked up as of the activity's recorded date. A replacement takes
+precedence from its effective date, even if it was backdated; earlier dates can still use
+superseded versions. The coach can save explicitly reported cycling FTP through `record_cycling_ftp`.
 If the athlete does not give an effective date, the coach uses today in the browser's timezone
 (UTC if unavailable). An older upload does not use it retroactively. Profile HR bounds are not versioned; the HR estimate records
 the bounds it actually used and skips a max HR known to have been measured after the ride.

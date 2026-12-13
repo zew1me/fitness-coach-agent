@@ -914,6 +914,52 @@ async def test_upsert_athlete_profile_persists_new_profile_shape() -> None:
 
 
 @pytest.mark.asyncio
+async def test_dated_threshold_honors_backdated_replacement_and_keeps_history() -> None:
+    # A candidate accepted Dec 13 was effective Dec 8, before the Dec 10 FTP it retired.
+    rows = [
+        ("original", "2026-12-01", "2026-12-10T12:00:00Z", 260),
+        ("retired", "2026-12-10", "2026-12-13T12:00:00Z", 300),
+        ("accepted", "2026-12-08", None, 280),
+    ]
+    threshold_rows: list[dict[str, object]] = [
+        {
+            "id": identifier,
+            "user_id": "athlete-1",
+            "sport": "cycling",
+            "effective_from": effective,
+            "superseded_at": retired,
+            "lt2_power_watts": watts,
+        }
+        for identifier, effective, retired, watts in rows
+    ]
+    repo = SupabaseRepository(client=FakeSupabaseClient(threshold_rows=threshold_rows))
+
+    async def dated(day: int) -> SportThreshold | None:
+        return await repo.get_sport_threshold_on_or_before(
+            "athlete-1", "cycling", date(2026, 12, day)
+        )
+
+    assert await dated(13) == (await repo.get_active_thresholds("athlete-1"))[0]
+    original = await dated(7)
+    assert original is not None and original.lt2_power_watts == 260
+
+    # A subsequent FTP save must not bring the Dec 10 version back into historical scoring.
+    threshold_rows[2]["superseded_at"] = "2026-12-20T12:00:00Z"
+    threshold_rows.append(
+        {
+            **threshold_rows[2],
+            "id": "newest",
+            "effective_from": "2026-12-20",
+            "superseded_at": None,
+            "lt2_power_watts": 290,
+        }
+    )
+    historical = await dated(13)
+    assert historical is not None and historical.lt2_power_watts == 280
+    assert await dated(20) == (await repo.get_active_thresholds("athlete-1"))[0]
+
+
+@pytest.mark.asyncio
 async def test_upsert_sport_threshold_supersedes_active_threshold() -> None:
     client = FakeSupabaseClient(
         threshold_rows=[

@@ -422,7 +422,7 @@ class SupabaseRepository:
     async def get_sport_threshold_on_or_before(
         self, user_id: str, sport: str, on_date: date
     ) -> SportThreshold | None:
-        """Select the version in effect on the activity date, including superseded rows."""
+        """Select the newest applicable revision, retaining earlier versions for history."""
         response = await (
             self._require_client()
             .table("sport_thresholds")
@@ -430,6 +430,9 @@ class SupabaseRepository:
             .eq("user_id", user_id)
             .eq("sport", sport)
             .lte("effective_from", on_date.isoformat())
+            # DESC puts active rows (NULL) first, then the most recently retired.
+            # A backdated replacement takes precedence from its effective date.
+            .order("superseded_at", desc=True)
             .order("effective_from", desc=True)
             .order("created_at", desc=True)
             .order("id", desc=True)
