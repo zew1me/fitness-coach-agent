@@ -374,3 +374,39 @@ def test_recurring_time_caps_and_dated_overrides_bound_actual_load() -> None:
     tight_tss, recurring_tss = (w.target_tss for w in saturdays[:2])
     assert tight_tss is not None and recurring_tss is not None
     assert tight_tss < recurring_tss <= 23
+
+
+def test_elapsed_override_preserves_future_weekly_budget() -> None:
+    skeleton = _skeleton()
+    skeleton.phases[0].target_weekly_tss = 45
+    override = ScheduleOverride(
+        user_id="athlete-1", override_date=START + timedelta(days=1), available=False
+    )
+    options = {
+        "user_id": "athlete-1",
+        "plan_id": "plan-1",
+        "sport": "cycling",
+        "policy": PlanComposerPolicy(weekly_hours=1),
+    }
+    original = compose_plan_workouts(skeleton, overrides=[override], **options)
+    adjusted = compose_plan_workouts(
+        skeleton, overrides=[override], from_date=START + timedelta(days=2), **options
+    )
+    assert (
+        next(w for w in original if w.workout_date == START + timedelta(days=2)).workout_type
+        != "rest"
+    )
+    assert [(w.workout_date, w.workout_type) for w in adjusted] == [
+        (w.workout_date, w.workout_type)
+        for w in original
+        if w.workout_date >= START + timedelta(days=2)
+    ]
+    without_override = compose_plan_workouts(
+        skeleton, from_date=START + timedelta(days=2), **options
+    )
+    assert (
+        next(
+            w for w in without_override if w.workout_date == START + timedelta(days=2)
+        ).workout_type
+        == "rest"
+    )

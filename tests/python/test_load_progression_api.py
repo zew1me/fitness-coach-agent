@@ -919,3 +919,25 @@ async def test_unlinked_activity_after_snapshot_withholds_active_forecast(monkey
     response = await _post("/api/engine/get-athlete-summary")
     assert response.status_code == 200
     assert "active_plan_load_check" not in response.json()["load_progression"]
+
+
+@pytest.mark.usefixtures("as_athlete")
+@pytest.mark.parametrize(("code", "status"), [("PGRST003", 200), ("22P02", 422)])
+async def test_activity_guard_outage_fails_closed(monkeypatch, code, status):
+    class FailedGuard(LoadRepository):
+        async def has_activities_between(self, user_id: str, *, start: date, end: date) -> bool:
+            raise PostgRESTAPIError({"code": code, "message": "failure"})
+
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Week",
+        plan_type="weekly",
+        start_date=TODAY,
+        end_date=TODAY + timedelta(days=6),
+    )
+    monkeypatch.setattr(api_index, "repo", FailedGuard(plan, [_prescription(TODAY, 0)]))
+    response = await _post("/api/engine/get-athlete-summary")
+    assert response.status_code == status
+    if status == 200:
+        assert "active_plan_load_check" not in response.json()["load_progression"]
