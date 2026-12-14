@@ -11,14 +11,18 @@ import {
   uploadedFileParts,
 } from "./chat-attachments";
 import { errorMessage } from "./errors";
+import type { ChatMessage } from "./types";
 import type { ChatDraft } from "./use-chat-draft";
 
 type ChatSendOptions = {
   draft: ChatDraft;
   composerBusy: boolean;
-  sendMessage: UseChatHelpers<UIMessage>["sendMessage"];
+  sendMessage: (
+    ..._args: Parameters<UseChatHelpers<UIMessage>["sendMessage"]>
+  ) => Promise<ChatMessage | null>;
   setMessages: UseChatHelpers<UIMessage>["setMessages"];
   startTurn: () => void;
+  finishTurn: (_reply: ChatMessage | null) => void;
   cancelTurn: () => void;
   setSending: (_sending: boolean) => void;
   setSyncingThread: (_syncing: boolean) => void;
@@ -94,6 +98,7 @@ export function useChatSend({
   sendMessage,
   setMessages,
   startTurn,
+  finishTurn,
   cancelTurn,
   setSending,
   setSyncingThread,
@@ -144,10 +149,11 @@ export function useChatSend({
       draft.skipNextAttachmentPreviewCleanupRef.current =
         pendingAttachments.length > 0;
       draft.setAttachments([]);
-      await sendMessage({
+      const reply = await sendMessage({
         id: messageId,
         parts: [...messageParts, ...uploadedFileParts(pendingAttachments)],
       });
+      finishTurn(reply);
       // Send succeeded: free the preview URLs now that we won't restore them.
       removePreviewUrls(pendingAttachments);
       setSending(false);

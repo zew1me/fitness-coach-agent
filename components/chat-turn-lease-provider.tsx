@@ -13,17 +13,48 @@ import {
 } from "react";
 
 import { chatThreadQueryKey } from "../lib/chat-thread-pages";
-import { loadChatTurnLeaseStatus } from "../lib/coach-api";
+import {
+  loadChatTurnLeaseStatus,
+  loadLatestChatMessage,
+} from "../lib/coach-api";
+import { extractAssistantReplyPreview } from "../lib/notifications";
+import type { ChatMessage } from "../lib/types";
 
 import { useNotifications } from "./notifications-provider";
 
 export const LEASE_STATUS_POLL_INTERVAL_MS = 750;
+// The lease can clear just before the assistant row is persisted. Give that
+// write time to land, but don't poll forever after an abandoned/failed turn.
+const RELEASED_REPLY_WAIT_MS = 10_000;
+
+type ObservedTurn = {
+  kind: "observed";
+  previousAssistantId: string | null;
+  releasedAt: number | null;
+};
+
+type PendingTurn = ObservedTurn | { kind: "submitted" };
+
+function isNewPersistedReply(
+  reply: ChatMessage | undefined,
+  userId: string,
+  turn: ObservedTurn,
+): reply is ChatMessage {
+  return (
+    reply?.user_id === userId &&
+    reply.role === "assistant" &&
+    reply.id !== turn.previousAssistantId &&
+    reply.metadata["finish_reason"] === "stop"
+  );
+}
 
 type ChatTurnLeaseContextValue = {
-  clearPendingTurn: (_userId: string) => void;
-  pendingUserIds: ReadonlySet<string>;
+  finishSubmission: (_userId: string, _reply: ChatMessage | null) => void;
+  observeLease: (_userId: string, _previousAssistantId: string | null) => void;
+  pendingTurns: ReadonlyMap<string, PendingTurn>;
+  recordRelease: (_userId: string, _turn: ObservedTurn) => void;
   registerConsumer: (_userId: string) => () => void;
-  startPendingTurn: (_userId: string) => void;
+  startSubmission: (_userId: string) => void;
 };
 
 type ChatTurnLeaseProviderProps = Readonly<{
@@ -32,6 +63,7 @@ type ChatTurnLeaseProviderProps = Readonly<{
 
 type ChatTurnLease = {
   cancelTurn: () => void;
+  finishTurn: (_reply: ChatMessage | null) => void;
   releaseVersion: number;
   startTurn: () => void;
   turnInFlight: boolean;
@@ -46,26 +78,84 @@ export function ChatTurnLeaseProvider({
 }: ChatTurnLeaseProviderProps): ReactNode {
   const queryClient = useContext(QueryClientContext);
   const { notifyCoachReply } = useNotifications();
-  const [pendingUserIds, setPendingUserIds] = useState<ReadonlySet<string>>(
-    new Set(),
-  );
+  const [pendingTurns, setPendingTurns] = useState<
+    ReadonlyMap<string, PendingTurn>
+  >(new Map());
+  const pendingTurnsRef = useRef(pendingTurns);
+  const lastReplyIdsRef = useRef(new Map<string, string>());
   const [consumerCounts, setConsumerCounts] = useState<
     ReadonlyMap<string, number>
   >(new Map());
-  const startPendingTurn = useCallback((userId: string): void => {
-    setPendingUserIds((current) => {
-      if (current.has(userId)) return current;
-      return new Set(current).add(userId);
-    });
-  }, []);
-  const clearPendingTurn = useCallback((userId: string): void => {
-    setPendingUserIds((current) => {
-      if (!current.has(userId)) return current;
-      const next = new Set(current);
-      next.delete(userId);
-      return next;
-    });
-  }, []);
+
+  // Claim completion synchronously: a poll or a send can settle before React
+  // commits, and an old observer must not clear a newer submission.
+  const updatePendingTurn = useCallback(
+    (
+      userId: string,
+      update: (_current: PendingTurn | undefined) => PendingTurn | undefined,
+    ): boolean => {
+      const current = pendingTurnsRef.current.get(userId);
+      const next = update(current);
+      if (next === current) return false;
+      const turns = new Map(pendingTurnsRef.current);
+      if (next === undefined) turns.delete(userId);
+      else turns.set(userId, next);
+      pendingTurnsRef.current = turns;
+      setPendingTurns(turns);
+      return true;
+    },
+    [],
+  );
+  const announceReply = useCallback(
+    (userId: string, reply: ChatMessage): void => {
+      if (lastReplyIdsRef.current.get(userId) === reply.id) return;
+      lastReplyIdsRef.current.set(userId, reply.id);
+      notifyCoachReply({ preview: extractAssistantReplyPreview(reply) });
+    },
+    [notifyCoachReply],
+  );
+  const startSubmission = useCallback(
+    (userId: string): void => {
+      updatePendingTurn(userId, () => ({ kind: "submitted" }));
+    },
+    [updatePendingTurn],
+  );
+  const finishSubmission = useCallback(
+    (userId: string, reply: ChatMessage | null): void => {
+      const finished = updatePendingTurn(userId, (turn) =>
+        turn?.kind === "submitted" ? undefined : turn,
+      );
+      if (!finished || reply === null) return;
+      // The send path refreshes the thread itself; also mark cached data stale
+      // if the originating view unmounted during the turn.
+      void queryClient?.invalidateQueries({
+        queryKey: chatThreadQueryKey(userId),
+        refetchType: "none",
+      });
+      announceReply(userId, reply);
+    },
+    [announceReply, queryClient, updatePendingTurn],
+  );
+  const observeLease = useCallback(
+    (userId: string, previousAssistantId: string | null): void => {
+      updatePendingTurn(
+        userId,
+        (turn) =>
+          turn ?? { kind: "observed", previousAssistantId, releasedAt: null },
+      );
+    },
+    [updatePendingTurn],
+  );
+  const recordRelease = useCallback(
+    (userId: string, turn: ObservedTurn): void => {
+      updatePendingTurn(userId, (current) =>
+        current === turn && turn.releasedAt === null
+          ? { ...turn, releasedAt: Date.now() }
+          : current,
+      );
+    },
+    [updatePendingTurn],
+  );
   const registerConsumer = useCallback((userId: string): (() => void) => {
     setConsumerCounts((current) => {
       const next = new Map(current);
@@ -87,44 +177,73 @@ export function ChatTurnLeaseProvider({
     };
   }, []);
 
-  const unobservedPendingUserIds = useMemo(() => {
-    const ids: string[] = [];
-    for (const userId of pendingUserIds) {
-      if ((consumerCounts.get(userId) ?? 0) === 0) {
-        ids.push(userId);
+  const observedTurnsToPoll = useMemo(() => {
+    const turns: Array<[string, ObservedTurn]> = [];
+    for (const [userId, turn] of pendingTurns) {
+      if (
+        turn.kind === "observed" &&
+        (turn.releasedAt !== null || !consumerCounts.has(userId))
+      ) {
+        turns.push([userId, turn]);
       }
     }
-    return ids;
-  }, [consumerCounts, pendingUserIds]);
+    return turns;
+  }, [consumerCounts, pendingTurns]);
 
-  // When a turn is still in flight after the user navigates away from the chat
-  // page, CoachChatBody (and its useChatTurnLease hook) unmounts. Continue
-  // watching the lease at the app-shell level so we can notify the user and
-  // mark the thread stale as soon as the coach finishes replying.
+  // Local sends use the stream's finish event, even after the chat view
+  // unmounts. If we discovered a turn by its active lease (e.g. after a reload),
+  // keep watching it after navigation and verify a newly persisted reply.
   useEffect(() => {
-    if (unobservedPendingUserIds.length === 0) return;
+    if (observedTurnsToPoll.length === 0) return;
 
     const controller = new AbortController();
-    let cancelled = false;
-    let completed = false;
-    const poll = async (): Promise<void> => {
-      try {
-        const status = await loadChatTurnLeaseStatus(fetch, controller.signal);
-        if (cancelled || completed || status.in_flight) return;
-        completed = true;
-
-        for (const userId of unobservedPendingUserIds) {
-          clearPendingTurn(userId);
-          if (queryClient !== undefined) {
-            void queryClient.invalidateQueries({
-              queryKey: chatThreadQueryKey(userId),
-            });
-          }
-        }
-        notifyCoachReply();
-      } catch {
-        // Retry on the next interval while the user remains away.
+    const { signal } = controller;
+    const finishObservedTurn = (
+      userId: string,
+      turn: ObservedTurn,
+      reply?: ChatMessage,
+    ): void => {
+      const finished = updatePendingTurn(userId, (current) =>
+        current === turn ? undefined : current,
+      );
+      if (!finished || reply === undefined) return;
+      void queryClient?.invalidateQueries({
+        queryKey: chatThreadQueryKey(userId),
+      });
+      announceReply(userId, reply);
+    };
+    const checkTurn = async (
+      userId: string,
+      turn: ObservedTurn,
+    ): Promise<void> => {
+      // Treat transient read failures like missing evidence and retry on the interval.
+      if (turn.releasedAt === null) {
+        const status = await loadChatTurnLeaseStatus(fetch, signal).catch(
+          () => undefined,
+        );
+        if (!signal.aborted && status?.in_flight === false)
+          recordRelease(userId, turn);
+        return;
       }
+      const reply = await loadLatestChatMessage(fetch, signal).catch(
+        () => undefined,
+      );
+      if (signal.aborted) return;
+      if (isNewPersistedReply(reply, userId, turn)) {
+        finishObservedTurn(userId, turn, reply);
+      } else if (Date.now() - turn.releasedAt >= RELEASED_REPLY_WAIT_MS) {
+        finishObservedTurn(userId, turn);
+      }
+    };
+
+    let polling = false;
+    const poll = async (): Promise<void> => {
+      if (polling) return;
+      polling = true;
+      await Promise.all(
+        observedTurnsToPoll.map(([userId, turn]) => checkTurn(userId, turn)),
+      );
+      polling = false;
     };
 
     void poll();
@@ -133,25 +252,34 @@ export function ChatTurnLeaseProvider({
     }, LEASE_STATUS_POLL_INTERVAL_MS);
 
     return (): void => {
-      cancelled = true;
       controller.abort();
       window.clearInterval(intervalId);
     };
   }, [
-    clearPendingTurn,
-    notifyCoachReply,
+    announceReply,
+    observedTurnsToPoll,
     queryClient,
-    unobservedPendingUserIds,
+    recordRelease,
+    updatePendingTurn,
   ]);
 
   const value = useMemo(
     () => ({
-      clearPendingTurn,
-      pendingUserIds,
+      finishSubmission,
+      observeLease,
+      pendingTurns,
+      recordRelease,
       registerConsumer,
-      startPendingTurn,
+      startSubmission,
     }),
-    [clearPendingTurn, pendingUserIds, registerConsumer, startPendingTurn],
+    [
+      finishSubmission,
+      observeLease,
+      pendingTurns,
+      recordRelease,
+      registerConsumer,
+      startSubmission,
+    ],
   );
 
   return (
@@ -161,24 +289,30 @@ export function ChatTurnLeaseProvider({
   );
 }
 
-export function useChatTurnLease(userId: string): ChatTurnLease {
+export function useChatTurnLease(
+  userId: string,
+  latestAssistantId: string | null,
+): ChatTurnLease {
   const context = useContext(ChatTurnLeaseContext);
+  const registerConsumer = context?.registerConsumer;
   const [leaseActive, setLeaseActive] = useState(false);
   const [releaseVersion, setReleaseVersion] = useState(0);
   const [statusKnown, setStatusKnown] = useState(context === null);
-  const pendingTurn = context?.pendingUserIds.has(userId) ?? false;
-  // Set synchronously by cancelTurn. A status poll can resolve after a refused
-  // send but before React commits the cleared pending flag; its closure still
-  // sees pendingTurn, so without this it would bump releaseVersion and the
-  // release refresh would clear the send error being shown.
+  const pendingTurn = context?.pendingTurns.get(userId);
+  const submitting = pendingTurn?.kind === "submitted";
+  const unreleasedTurn =
+    pendingTurn?.kind === "observed" && pendingTurn.releasedAt === null
+      ? pendingTurn
+      : undefined;
+  const latestAssistantIdRef = useRef(latestAssistantId);
+  // A status poll can resolve between a refused send and React committing its
+  // cancellation. Don't let that poll's refresh clear the send error.
   const turnCancelledRef = useRef(false);
 
-  // Register this chat view as an active consumer of the lease so the provider
-  // only runs its background completion poller after the user navigates away.
   useEffect(() => {
-    if (context === null) return;
-    return context.registerConsumer(userId);
-  }, [context, userId]);
+    latestAssistantIdRef.current = latestAssistantId;
+  }, [latestAssistantId]);
+  useEffect(() => registerConsumer?.(userId), [registerConsumer, userId]);
 
   // The poll interval is created conditionally, but the cleanup below always
   // aborts the fetch and clears the interval when one was started. The rule
@@ -190,22 +324,20 @@ export function useChatTurnLease(userId: string): ChatTurnLease {
     const controller = new AbortController();
     let cancelled = false;
     const refresh = async (): Promise<void> => {
+      const previousAssistantId = latestAssistantIdRef.current;
       try {
         const status = await loadChatTurnLeaseStatus(fetch, controller.signal);
         if (cancelled) return;
 
-        const hadTurnInFlight =
-          (pendingTurn && !turnCancelledRef.current) || leaseActive;
         setLeaseActive(status.in_flight);
         setStatusKnown(true);
         if (status.in_flight) {
-          // Record observed active leases in shared provider state so
-          // background completion monitoring still works if the user reloaded
-          // mid-turn and then navigates away from chat.
-          context.startPendingTurn(userId);
+          context.observeLease(userId, previousAssistantId);
         } else {
-          context.clearPendingTurn(userId);
-          if (hadTurnInFlight) {
+          if (unreleasedTurn) context.recordRelease(userId, unreleasedTurn);
+          // An idle lease is not a completed local submission: the POST may
+          // not have acquired a lease yet, or it may finish between polls.
+          if ((leaseActive || unreleasedTurn) && !turnCancelledRef.current) {
             setReleaseVersion((current) => current + 1);
           }
         }
@@ -217,7 +349,7 @@ export function useChatTurnLease(userId: string): ChatTurnLease {
 
     void refresh();
     const intervalId =
-      !statusKnown || pendingTurn || leaseActive
+      !statusKnown || submitting || leaseActive
         ? window.setInterval(() => {
             void refresh();
           }, LEASE_STATUS_POLL_INTERVAL_MS)
@@ -228,33 +360,21 @@ export function useChatTurnLease(userId: string): ChatTurnLease {
       controller.abort();
       if (intervalId !== null) window.clearInterval(intervalId);
     };
-  }, [context, leaseActive, pendingTurn, statusKnown, userId]);
-
-  if (context === null) {
-    return {
-      cancelTurn: (): void => {},
-      releaseVersion: 0,
-      startTurn: (): void => {},
-      turnInFlight: false,
-    };
-  }
+  }, [context, leaseActive, statusKnown, submitting, unreleasedTurn, userId]);
 
   return {
-    // The chat POST was refused before any turn started, so there is no turn
-    // to wait out. Dropping the pending flag skips the post-release thread
-    // refresh, which would otherwise clear the send error it is showing. The
-    // next status poll still blocks the composer if another turn holds the
-    // lease.
     cancelTurn: (): void => {
       turnCancelledRef.current = true;
-      context.clearPendingTurn(userId);
+      context?.finishSubmission(userId, null);
     },
+    finishTurn: (reply): void => context?.finishSubmission(userId, reply),
     releaseVersion,
     startTurn: (): void => {
+      if (context === null) return;
       turnCancelledRef.current = false;
       setStatusKnown(false);
-      context.startPendingTurn(userId);
+      context.startSubmission(userId);
     },
-    turnInFlight: !statusKnown || pendingTurn || leaseActive,
+    turnInFlight: !statusKnown || submitting || leaseActive,
   };
 }

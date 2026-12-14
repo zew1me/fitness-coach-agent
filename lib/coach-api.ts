@@ -21,6 +21,7 @@ import {
 import type {
   AthleteProfile,
   BrowserTokenResponse,
+  ChatMessage,
   FitnessMetrics,
   IntervalsConnectionStatus,
   IntervalsSyncResponse,
@@ -388,6 +389,18 @@ export async function loadChatMessages(
     fetchImpl,
   );
   return chatMessagePageSchema.parse(page);
+}
+
+export async function loadLatestChatMessage(
+  fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
+): Promise<ChatMessage | undefined> {
+  const raw = await authorizedFetch<unknown>(
+    "/api/chat/messages?limit=1",
+    { cache: "no-store", method: "GET", signal: signal ?? null },
+    fetchImpl,
+  );
+  return chatMessagePageSchema.parse(raw).messages.at(-1);
 }
 
 export async function loadChatTurnLeaseStatus(
