@@ -126,6 +126,40 @@ async def test_summary_carries_ramp_guidance_and_flags_a_flat_active_plan(monkey
 
 
 @pytest.mark.usefixtures("as_athlete")
+async def test_summary_ignores_a_finished_goals_ctl_target_for_the_active_plan(monkeypatch):
+    """A plan linked to a goal whose date passed must not grade against that goal (#701)."""
+
+    class FinishedGoal(LoadRepository):
+        async def list_active_goals(self, user_id: str) -> list[Goal]:
+            return [
+                g.model_copy(update={"target_date": TODAY - timedelta(days=30)})
+                for g in await super().list_active_goals(user_id)
+            ]
+
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Toward the finished goal",
+        plan_type="mesocycle",
+        start_date=TODAY,
+        end_date=TODAY + timedelta(weeks=1),
+        target_goal_id="goal-1",
+        phases=[{"name": "Base", "start_week": 1, "target_weekly_tss": 294}],
+    )
+    workouts = [_prescription(TODAY + timedelta(days=offset), 42) for offset in range(7)]
+    monkeypatch.setattr(api_index, "repo", FinishedGoal(plan, workouts))
+
+    response = await _post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["goals"][0]["id"] == "goal-1"
+    progression = body["load_progression"]
+    assert progression["target_ctl"] is None
+    assert progression["active_plan_load_check"]["target_ctl"] is None
+
+
+@pytest.mark.usefixtures("as_athlete")
 async def test_summary_assesses_only_remaining_plan_weeks(monkeypatch) -> None:
     plan = TrainingPlan(
         id="plan-1",

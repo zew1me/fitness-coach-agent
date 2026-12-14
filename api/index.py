@@ -3190,17 +3190,20 @@ async def get_athlete_summary(
     ctl_ceiling = estimate_ctl_ceiling(age, profile.biological_sex or "not_specified")
     load_progression = None
     if latest_load is not None:
+        # Finished goals (#701) supply no CTL target, whether for the summary ramp or for
+        # grading the active plan; the response's `goals` field keeps them all.
+        current_goals = _goals_not_past(goals)
         load_inputs = _load_inputs(
             profile=profile,
             schedule=schedule,
             latest_load=latest_load,
             target_ctl=next(
-                (g.target_ctl for g in _goals_not_past(goals) if g.target_ctl is not None), None
+                (g.target_ctl for g in current_goals if g.target_ctl is not None), None
             ),
             tss_per_hour=await _load_density(user_id),
         )
         load_progression = await _summary_load_progression(
-            load_inputs, active_plan, goals, latest_load.snapshot_date
+            load_inputs, active_plan, current_goals, latest_load.snapshot_date
         )
 
     logger.debug(
