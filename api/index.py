@@ -3194,7 +3194,9 @@ async def get_athlete_summary(
             profile=profile,
             schedule=schedule,
             latest_load=latest_load,
-            target_ctl=next((g.target_ctl for g in goals if g.target_ctl is not None), None),
+            target_ctl=next(
+                (g.target_ctl for g in _goals_not_past(goals) if g.target_ctl is not None), None
+            ),
             tss_per_hour=await _load_density(user_id),
         )
         load_progression = await _summary_load_progression(
@@ -4018,6 +4020,47 @@ def _scheduled_plan_response(
     return {"scheduled_weekly_tss": [round(tss, 1) for tss in scheduled_tss]}
 
 
+def _goals_not_past(goals: list[Goal]) -> list[Goal]:
+    """Drop goals whose target date is before today (UTC); undated goals never expire."""
+    today = datetime.now(UTC).date()
+    return [g for g in goals if g.target_date is None or g.target_date >= today]
+
+
+def _resolve_plan_target_goal(
+    payload: GeneratePlanStructureRequest, active_goals: list[Goal], *, user_id: str
+) -> Goal | None:
+    """Pick the goal a generated plan targets, never one whose date already passed (#701).
+
+    A goal whose date passed is finished even when nobody marked it completed, so it
+    must neither be chosen by default nor steer a new plan's sport and phases.
+    """
+    goals = _goals_not_past(active_goals)
+    if payload.goal_id:
+        if target_goal := next((g for g in goals if g.id == payload.goal_id), None):
+            return target_goal
+        if finished := next((g for g in active_goals if g.id == payload.goal_id), None):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Goal '{finished.title}' target date has passed ({finished.target_date}). "
+                    "Mark it complete or abandoned with update_goals, then plan toward a "
+                    "current goal or omit goal_id."
+                ),
+            )
+        if payload.workouts is not None:
+            raise HTTPException(
+                status_code=404,
+                detail="goal_id does not match an active goal for this athlete.",
+            )
+        logger.warning(
+            "generate_plan: goal_id not found; no target goal user_id=%s goal_id=%s",
+            user_id,
+            payload.goal_id,
+        )
+        return None
+    return goals[0] if goals and payload.workouts is None else None
+
+
 # Goal resolution and the explicit-vs-composed workout branches share request-scoped
 # state; splitting them would thread that state through several helpers for no gain.
 @app.post("/api/engine/generate-plan-structure")
@@ -4029,24 +4072,9 @@ async def generate_plan_structure(  # noqa: C901
 
     user_id = user_context.user_id
     profile = await repo.get_athlete_profile(user_id)
-    goals = await repo.list_active_goals(user_id)
-
-    target_goal = None
-    if payload.goal_id:
-        target_goal = next((g for g in goals if g.id == payload.goal_id), None)
-        if target_goal is None:
-            if payload.workouts is not None:
-                raise HTTPException(
-                    status_code=404,
-                    detail="goal_id does not match an active goal for this athlete.",
-                )
-            logger.warning(
-                "generate_plan: goal_id not found; no target goal user_id=%s goal_id=%s",
-                user_id,
-                payload.goal_id,
-            )
-    elif goals and payload.workouts is None:
-        target_goal = goals[0]
+    target_goal = _resolve_plan_target_goal(
+        payload, await repo.list_active_goals(user_id), user_id=user_id
+    )
 
     training_model, training_model_source = _select_training_model(
         payload.training_model, target_goal

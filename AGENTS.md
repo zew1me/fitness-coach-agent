@@ -193,6 +193,11 @@ superseded plans is preserved.
   the **same** `plan_id` from the plan's stored `phases` skeleton, preserving the TSS ramp.
   Completed/matched workouts are never touched, so compliance history (and %) is intact.
   Each adjust appends an audit entry to `training_plans.generation_context.adjustments`.
+- **Finished goals (#701):** an active goal whose `target_date` has passed is finished even if
+  never marked completed. Generate never auto-selects it (the first _current_ goal, or none, is
+  used) and rejects an explicit `goal_id` for it with 409 telling the coach to complete or
+  abandon it via `update_goals`; the athlete summary's CTL target also skips it. Undated goals
+  and goals dated today still count.
 - **Cleanup primitive:** `delete_future_scheduled_workouts` only removes _future,
   `status='scheduled'`, unmatched_ rows — completed/matched rows carry
   `actual_activity_id`/`completion_source` and are history. Both generate-cleanup and
