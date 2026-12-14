@@ -140,10 +140,10 @@ async function mockDelayedReply(page: Page): Promise<{
       },
     }),
   );
-  await page.route("**/api/chat/messages?limit=1", (route) =>
+  await page.route("**/api/chat/messages?*", (route) =>
     route.fulfill({
       json: {
-        messages: replyPersisted ? [assistantMessage] : [],
+        messages: replyPersisted ? [userMessage, assistantMessage] : [],
         next_cursor: null,
       },
     }),

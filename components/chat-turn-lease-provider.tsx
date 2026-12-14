@@ -15,7 +15,7 @@ import {
 import { chatThreadQueryKey } from "../lib/chat-thread-pages";
 import {
   loadChatTurnLeaseStatus,
-  loadLatestChatMessage,
+  loadRecentChatMessages,
 } from "../lib/coach-api";
 import { extractAssistantReplyPreview } from "../lib/notifications";
 import type { ChatMessage } from "../lib/types";
@@ -26,6 +26,8 @@ export const LEASE_STATUS_POLL_INTERVAL_MS = 750;
 // The lease can clear just before the assistant row is persisted. Give that
 // write time to land, but don't poll forever after an abandoned/failed turn.
 const RELEASED_REPLY_WAIT_MS = 10_000;
+const RECENT_REPLY_PAGE_SIZE = 20;
+const MAX_REPLY_LOOKUP_PAGES = 5;
 
 type ObservedTurn = {
   kind: "observed";
@@ -35,17 +37,83 @@ type ObservedTurn = {
 
 type PendingTurn = ObservedTurn | { kind: "submitted" };
 
-function isNewPersistedReply(
-  reply: ChatMessage | undefined,
+function isCompletedAssistantReply(
+  reply: ChatMessage,
   userId: string,
-  turn: ObservedTurn,
-): reply is ChatMessage {
+): boolean {
   return (
-    reply?.user_id === userId &&
+    reply.user_id === userId &&
     reply.role === "assistant" &&
-    reply.id !== turn.previousAssistantId &&
     reply.metadata["finish_reason"] === "stop"
   );
+}
+
+function newestCompletedReply(
+  messages: readonly ChatMessage[],
+  userId: string,
+): ChatMessage | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message !== undefined && isCompletedAssistantReply(message, userId)) {
+      return message;
+    }
+  }
+  return undefined;
+}
+
+function replyInPageAfterBaseline(
+  messages: readonly ChatMessage[],
+  userId: string,
+  previousAssistantId: string | null,
+): { baselineFound: boolean; reply: ChatMessage | undefined } {
+  if (previousAssistantId === null) {
+    return {
+      baselineFound: true,
+      reply: newestCompletedReply(messages, userId),
+    };
+  }
+  const baselineIndex = messages.findIndex(
+    (message) => message.id === previousAssistantId,
+  );
+  if (baselineIndex === -1) {
+    return { baselineFound: false, reply: undefined };
+  }
+  // Messages are ascending oldest-first; only entries after baselineIndex
+  // belong to the observed turn.
+  return {
+    baselineFound: true,
+    reply: newestCompletedReply(messages.slice(baselineIndex + 1), userId),
+  };
+}
+
+async function findReplyAfterBaseline(
+  userId: string,
+  turn: ObservedTurn,
+  signal: AbortSignal,
+): Promise<ChatMessage | undefined> {
+  let before: string | undefined;
+  let candidateFromNewerPages: ChatMessage | undefined;
+
+  for (let pageIndex = 0; pageIndex < MAX_REPLY_LOOKUP_PAGES; pageIndex += 1) {
+    if (signal.aborted) return undefined;
+    const page = await loadRecentChatMessages(fetch, signal, {
+      ...(before !== undefined ? { before } : {}),
+      limit: RECENT_REPLY_PAGE_SIZE,
+    });
+    const matched = replyInPageAfterBaseline(
+      page.messages,
+      userId,
+      turn.previousAssistantId,
+    );
+    if (matched.baselineFound) {
+      return candidateFromNewerPages ?? matched.reply;
+    }
+    candidateFromNewerPages ??= newestCompletedReply(page.messages, userId);
+    if (page.next_cursor === null) return candidateFromNewerPages;
+    before = page.next_cursor;
+  }
+
+  return candidateFromNewerPages;
 }
 
 type ChatTurnLeaseContextValue = {
@@ -225,11 +293,11 @@ export function ChatTurnLeaseProvider({
           recordRelease(userId, turn);
         return;
       }
-      const reply = await loadLatestChatMessage(fetch, signal).catch(
+      const reply = await findReplyAfterBaseline(userId, turn, signal).catch(
         () => undefined,
       );
       if (signal.aborted) return;
-      if (isNewPersistedReply(reply, userId, turn)) {
+      if (reply !== undefined) {
         finishObservedTurn(userId, turn, reply);
       } else if (Date.now() - turn.releasedAt >= RELEASED_REPLY_WAIT_MS) {
         finishObservedTurn(userId, turn);

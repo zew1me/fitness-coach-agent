@@ -21,7 +21,6 @@ import {
 import type {
   AthleteProfile,
   BrowserTokenResponse,
-  ChatMessage,
   FitnessMetrics,
   IntervalsConnectionStatus,
   IntervalsSyncResponse,
@@ -377,30 +376,45 @@ export async function loadChatThread(
   return thread;
 }
 
+async function fetchChatMessagePage(
+  params: URLSearchParams,
+  fetchImpl: FetchLike,
+  signal?: AbortSignal,
+  cache?: RequestCache,
+): Promise<ParsedChatMessagePage> {
+  const raw = await authorizedFetch<unknown>(
+    `/api/chat/messages?${params.toString()}`,
+    {
+      ...(cache !== undefined ? { cache } : {}),
+      method: "GET",
+      signal: signal ?? null,
+    },
+    fetchImpl,
+  );
+  return chatMessagePageSchema.parse(raw);
+}
+
 export async function loadChatMessages(
   before: string,
   fetchImpl: FetchLike = fetch,
   signal?: AbortSignal,
 ): Promise<ParsedChatMessagePage> {
   const params = new URLSearchParams({ before, limit: "50" });
-  const page = await authorizedFetch<unknown>(
-    `/api/chat/messages?${params.toString()}`,
-    { method: "GET", signal: signal ?? null },
-    fetchImpl,
-  );
-  return chatMessagePageSchema.parse(page);
+  return fetchChatMessagePage(params, fetchImpl, signal);
 }
 
-export async function loadLatestChatMessage(
+export async function loadRecentChatMessages(
   fetchImpl: FetchLike = fetch,
   signal?: AbortSignal,
-): Promise<ChatMessage | undefined> {
-  const raw = await authorizedFetch<unknown>(
-    "/api/chat/messages?limit=1",
-    { cache: "no-store", method: "GET", signal: signal ?? null },
-    fetchImpl,
-  );
-  return chatMessagePageSchema.parse(raw).messages.at(-1);
+  options?: { before?: string; limit?: number },
+): Promise<ParsedChatMessagePage> {
+  const params = new URLSearchParams({
+    limit: String(options?.limit ?? 20),
+  });
+  if (options?.before !== undefined) {
+    params.set("before", options.before);
+  }
+  return fetchChatMessagePage(params, fetchImpl, signal, "no-store");
 }
 
 export async function loadChatTurnLeaseStatus(

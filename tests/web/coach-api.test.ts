@@ -5,6 +5,7 @@ import {
   loadChatMessages,
   loadChatThread,
   loadIntervalsStatus,
+  loadRecentChatMessages,
   startIntervalsAuthorization,
   syncIntervals,
   uploadFile,
@@ -137,6 +138,33 @@ describe("loadChatMessages", () => {
       );
 
     await expect(loadChatMessages("cursor", fetchMock)).rejects.toThrow();
+  });
+});
+
+describe("loadRecentChatMessages", () => {
+  it("fetches recent messages with no-store cache and optional cursor/limit", async () => {
+    const page = {
+      messages: [],
+      next_cursor: null,
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(browserToken())
+      .mockResolvedValueOnce(jsonResponse(page));
+
+    await expect(
+      loadRecentChatMessages(fetchMock, undefined, {
+        before: "cursor-1",
+        limit: 20,
+      }),
+    ).resolves.toEqual(page);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/chat/messages?limit=20&before=cursor-1",
+      expect.objectContaining({
+        cache: "no-store",
+        method: "GET",
+      }),
+    );
   });
 });
 
