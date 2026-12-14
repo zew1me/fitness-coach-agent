@@ -4,6 +4,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
+# The Strava integration permits display in calendar/profile, not AI processing or derivatives.
+AI_EXCLUDED_ACTIVITY_SOURCES = frozenset({"strava_sync"})
+
 
 class ActivityLoadInput(BaseModel):
     """Compact, validated input for daily load aggregation."""
@@ -113,6 +116,12 @@ class ActivitySource(BaseModel):
     retired_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+
+class PendingLoadRebuild(BaseModel):
+    sport: str | None
+    pending_from: date
+    generation: UUID
 
 
 class DailyLoadSnapshot(BaseModel):

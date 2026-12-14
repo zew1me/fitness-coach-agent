@@ -504,6 +504,23 @@ export async function seedAthlete(
     userId,
   });
 
+  // Fixture rows describe the starting state, not live imports. Preserve their supplied
+  // snapshots (or intentional absence) until the scenario itself changes an activity.
+  if (
+    fixture.activity_files.length > 0 ||
+    fixture.tables.some((entry) => entry.table === "activities")
+  ) {
+    const { error } = await client
+      .from("load_rebuild_pending")
+      .delete()
+      .eq("user_id", userId);
+    if (error) {
+      throw new FixtureError(
+        `clearing fixture load rebuilds failed: ${error.message}`,
+      );
+    }
+  }
+
   const [grant] = await insertRows(client, "oauth_grants", [
     {
       // oauth_grants.id has no column default; the backend always supplies one.

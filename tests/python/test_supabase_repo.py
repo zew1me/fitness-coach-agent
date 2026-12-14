@@ -24,7 +24,9 @@ from backend.repos.supabase_repo import (
     RecordNotFoundError,
     RepositoryNotConfiguredError,
     SupabaseRepository,
+    TrainingLoadUnavailableError,
 )
+from backend.services.load_rebuild import LoadRebuildResult
 
 
 class FakeResponse:
@@ -251,6 +253,7 @@ class FakeSupabaseClient:
             "activities": FakeTableQuery(activity_rows or []),
             "activity_sources": FakeTableQuery(activity_source_rows or []),
             "daily_load_snapshots": FakeTableQuery(daily_load_snapshot_rows or []),
+            "load_rebuild_pending": FakeTableQuery([]),
             "chat_threads": FakeTableQuery(chat_thread_rows or []),
             "chat_messages": FakeTableQuery(chat_message_rows or []),
             "chat_model_states": FakeTableQuery(chat_model_state_rows or []),
@@ -688,6 +691,41 @@ async def test_upsert_load_snapshots_handles_batch_payloads() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rebuild_error", [None, TimeoutError("refresh timed out")])
+async def test_get_latest_load_rejects_stale_snapshot_when_refresh_is_incomplete(
+    monkeypatch, rebuild_error: TimeoutError | None
+) -> None:
+    client = FakeSupabaseClient(daily_load_snapshot_rows=[_daily_load_snapshot_row(ctl=60)])
+    pending_from = date.today() - timedelta(days=100)
+    client._tables["load_rebuild_pending"]._rows.append(
+        {
+            "user_id": "athlete-1",
+            "sport": None,
+            "pending_from": pending_from.isoformat(),
+            "generation": str(uuid4()),
+        }
+    )
+    repo = SupabaseRepository(client=client)
+    rebuild = AsyncMock(
+        return_value=LoadRebuildResult(pending_from, None, [], published=True, complete=False),
+        side_effect=rebuild_error,
+    )
+    monkeypatch.setattr(supabase_repo, "rebuild_load", rebuild)
+
+    with pytest.raises(TrainingLoadUnavailableError):
+        await repo.get_latest_load("athlete-1")
+
+    rebuild.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_latest_load_returns_none_when_no_history_or_pending_work() -> None:
+    repo = SupabaseRepository(client=FakeSupabaseClient())
+
+    assert await repo.get_latest_load("athlete-1") is None
+
+
+@pytest.mark.asyncio
 async def test_get_load_snapshot_on_or_before_returns_exact_date() -> None:
     repo = SupabaseRepository(
         client=FakeSupabaseClient(
@@ -877,6 +915,52 @@ async def test_upsert_athlete_profile_persists_new_profile_shape() -> None:
     assert profile.user_id == "athlete-1"
     assert profile.birth_date == date(1990, 4, 1)
     assert profile.primary_sports == ["cycling", "running"]
+
+
+@pytest.mark.asyncio
+async def test_dated_threshold_honors_backdated_replacement_and_keeps_history() -> None:
+    # A candidate accepted Dec 13 was effective Dec 8, before the Dec 10 FTP it retired.
+    rows = [
+        ("original", "2026-12-01", "2026-12-10T12:00:00Z", 260),
+        ("retired", "2026-12-10", "2026-12-13T12:00:00Z", 300),
+        ("accepted", "2026-12-08", None, 280),
+    ]
+    threshold_rows: list[dict[str, object]] = [
+        {
+            "id": identifier,
+            "user_id": "athlete-1",
+            "sport": "cycling",
+            "effective_from": effective,
+            "superseded_at": retired,
+            "lt2_power_watts": watts,
+        }
+        for identifier, effective, retired, watts in rows
+    ]
+    repo = SupabaseRepository(client=FakeSupabaseClient(threshold_rows=threshold_rows))
+
+    async def dated(day: int) -> SportThreshold | None:
+        return await repo.get_sport_threshold_on_or_before(
+            "athlete-1", "cycling", date(2026, 12, day)
+        )
+
+    assert await dated(13) == (await repo.get_active_thresholds("athlete-1"))[0]
+    original = await dated(7)
+    assert original is not None and original.lt2_power_watts == 260
+
+    # A subsequent FTP save must not bring the Dec 10 version back into historical scoring.
+    threshold_rows[2]["superseded_at"] = "2026-12-20T12:00:00Z"
+    threshold_rows.append(
+        {
+            **threshold_rows[2],
+            "id": "newest",
+            "effective_from": "2026-12-20",
+            "superseded_at": None,
+            "lt2_power_watts": 290,
+        }
+    )
+    historical = await dated(13)
+    assert historical is not None and historical.lt2_power_watts == 280
+    assert await dated(20) == (await repo.get_active_thresholds("athlete-1"))[0]
 
 
 @pytest.mark.asyncio

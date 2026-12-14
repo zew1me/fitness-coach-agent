@@ -114,6 +114,45 @@ describe("lead agent tool exposure", () => {
     expect(names).toContain("update_goals");
   });
 
+  it.each([
+    {
+      priorCalls: ["record_cycling_ftp"],
+      attachment: true,
+      offersUpload: true,
+    },
+    {
+      priorCalls: ["record_cycling_ftp"],
+      attachment: false,
+      offersUpload: false,
+    },
+    {
+      priorCalls: ["record_cycling_ftp", "get_active_plan"],
+      attachment: true,
+      offersUpload: false,
+    },
+    {
+      priorCalls: ["process_uploaded_file"],
+      attachment: true,
+      offersUpload: false,
+    },
+  ])(
+    "offers upload in round two: $offersUpload after $priorCalls (attachment: $attachment)",
+    async ({ priorCalls, attachment, offersUpload }) => {
+      const budget = new ToolRoundBudget();
+      budget.noteModelCall();
+      priorCalls.forEach((name) => budget.noteToolStart(name));
+      const ctx = runContext(budget);
+      ctx.context.hasActivityFileAttachment = attachment;
+
+      const names = (await (await leadAgent()).getAllTools(ctx)).map(
+        (candidate) => ("name" in candidate ? candidate.name : ""),
+      );
+
+      expect(names.includes("process_uploaded_file")).toBe(offersUpload);
+      expect(names).not.toContain("save_activity_from_text");
+    },
+  );
+
   // The invariant that makes MaxTurnsExceededError unreachable: once the budget
   // is spent, no tool of any type — coach or MCP — is offered, so the next model
   // call can only write the reply.
@@ -245,7 +284,7 @@ describe("lead coach run under the tool-round budget", () => {
     const offered = model.requests.map((request) =>
       request.tools.map((candidate) => candidate.name),
     );
-    // Activity ingestion is first-round only: uploads have no dedup yet.
+    // An unrelated first round does not open the FTP prerequisite exception.
     expect(offered[0]).toContain("process_uploaded_file");
     expect(offered[1]).not.toContain("process_uploaded_file");
     expect(offered[1]).toContain("tavily_search");

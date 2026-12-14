@@ -23,7 +23,7 @@ import os
 import threading
 import uuid
 from collections.abc import AsyncIterator, Callable
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, cast
 
 import pytest
@@ -44,6 +44,8 @@ from backend.models.training import Activity, Goal, PlanWorkout, TrainingPlan
 from backend.repos.intervals_repo import IntervalsRepository
 from backend.repos.supabase_repo import RecordNotFoundError, SupabaseRepository
 from backend.services.intervals import IntervalsOAuthService, TokenCipher
+from backend.services.load_rebuild import rebuild_load
+from tests.python.test_fit_laps_sets import _build_interval_ride_fit, _build_zip_bytes
 
 _SUPABASE_CONFIGURED = bool(
     os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
@@ -890,6 +892,113 @@ async def test_large_history_rebuild_is_idempotent_through_live_database(
         assert current.ctl == second.json()["latest_ctl"] == round(ctl, 1)
     finally:
         await client.table("athlete_profiles").delete().eq("user_id", owner).execute()
+
+
+@pytest.mark.parametrize("zip_upload", [False, True])
+async def test_power_fit_upload_writes_tss_and_snapshots(
+    repo: SupabaseRepository, unique_user: str, monkeypatch, zip_upload: bool
+) -> None:
+    today = date.today()
+    ride_day = today - timedelta(days=1)
+    fit = _build_interval_ride_fit(datetime.combine(ride_day, time(12), UTC))
+    filename = "bundle.zip" if zip_upload else "ride.fit"
+    key = f"users/{unique_user}/{filename}"
+    content_type = "application/zip" if zip_upload else "application/vnd.garmin.fit"
+    endpoint = "process-uploaded-zip" if zip_upload else "process-uploaded-file"
+
+    async def download(*, user_id: str, object_key: str) -> bytes:
+        assert (user_id, object_key) == (unique_user, key)
+        return _build_zip_bytes({"ride.fit": fit}) if zip_upload else fit
+
+    monkeypatch.setattr(api_index.r2_service, "download_file_bytes", download)
+    monkeypatch.setattr(api_index, "repo", repo)
+    api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
+        user_id=unique_user, scopes=["activities:write"], client_id="test", grant_id="test"
+    )
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=api_index.app), base_url="http://testserver"
+        ) as client:
+            ftp_response = await client.post(
+                "/api/engine/record-cycling-ftp",
+                json={"ftp_watts": 250, "effective_from": ride_day.isoformat()},
+            )
+            assert ftp_response.status_code == 200, ftp_response.text
+            latest_ftp = await client.post(
+                "/api/engine/record-cycling-ftp",
+                json={"ftp_watts": 300, "effective_from": today.isoformat()},
+            )
+            assert latest_ftp.status_code == 200, latest_ftp.text
+            payload = {"filename": filename, "object_key": key, "content_type": content_type}
+            response = await client.post(f"/api/engine/{endpoint}", json=payload)
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert result["load_rebuild"] == "updated"
+            activity = result["processed"][0]["activity"] if zip_upload else result["activity"]
+            assert activity["normalized_power_watts"] == 240
+            assert activity["intensity_factor"] == 0.96
+            assert activity["activity_summary"]["thresholds_used"]["ftp_w"] == 250
+            assert activity["tss"] == 59.9
+
+            # Use the table, not get_latest_load, so a read can't hide a missing upload rebuild.
+            rows = (
+                await repo._require_client()
+                .table("daily_load_snapshots")
+                .select("*")
+                .eq("user_id", unique_user)
+                .eq("snapshot_date", ride_day.isoformat())
+                .execute()
+            ).data
+            assert {(row["sport"], row["daily_tss"]) for row in rows} == {
+                (None, 59.9),
+                ("cycling", 59.9),
+            }
+            assert all(row["ctl"] > 0 for row in rows)
+            replay = await client.post(f"/api/engine/{endpoint}", json=payload)
+            if zip_upload:
+                assert replay.json()["processed"][0]["activity_id"] == activity["id"]
+            else:
+                assert replay.status_code == 409
+                assert replay.json()["detail"]["activity_id"] == activity["id"]
+    finally:
+        await (
+            repo._require_client()
+            .table("athlete_profiles")
+            .delete()
+            .eq("user_id", unique_user)
+            .execute()
+        )
+
+
+async def test_same_day_tss_edit_invalidates_in_flight_load_write(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    today = date.today()
+    client = repo._require_client()
+    try:
+        await repo.upsert_athlete_profile(AthleteProfile(user_id=unique_user))
+        saved = await repo.create_activity(
+            Activity(user_id=unique_user, sport="cycling", activity_date=today, tss=50)
+        )
+        work = await repo.request_load_rebuild(unique_user, None, today)
+        await client.table("activities").update({"tss": 80}).eq("id", saved.id).execute()
+        stale = await rebuild_load(repo, unique_user, work, today, automatic=True)
+        assert not stale.published
+        rows = (
+            await client.table("daily_load_snapshots")
+            .select("id")
+            .eq("user_id", unique_user)
+            .execute()
+        ).data
+        assert rows == []
+
+        current = await repo.get_latest_load(unique_user)
+        assert current is not None and current.daily_tss == 80
+        cycling = await repo.get_latest_load(unique_user, sport="cycling")
+        assert cycling is not None and cycling.daily_tss == 80
+    finally:
+        await client.table("athlete_profiles").delete().eq("user_id", unique_user).execute()
 
 
 async def _seed_two_workouts_and_activity(

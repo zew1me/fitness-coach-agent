@@ -38,6 +38,8 @@
 - `20261126074815_activity_source_content_identity.sql` — accepts exact byte hashes for recorded upload evidence (#397 Phase 2a)
 - `20261129231921_activity_sources_backfill_file_identity.sql` — makes backfill verification and replay compatible with Phase 2a file hashes (#533, #397)
 - `20261206030000_activity_sources_contract.sql` — contract step: revokes direct `activities` INSERT from every application role, drops the legacy-insert capture trigger, and drops the completed backfill's RPCs, progress table and keyset index (#533 PR C)
+- `20261212201630_queue_training_load_rebuilds.sql` — queues changed activity load in the existing pending table and adds service-only, generation-checked rebuild RPCs (#622)
+- `20261212201631_record_cycling_ftp.sql` — service-only RPC to record athlete-reported cycling FTP with dated history (#622)
 
 `20261011183239` requires PostgreSQL 15+ (the local configuration uses 17). It retains the
 aggregate snapshot with the newest `created_at`, breaking ties by descending `id`, and removes

@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import struct
 import zipfile
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +22,10 @@ from backend.engine.gpx_parser import (
     ParsedCourse,
     parse_fit,
 )
+from backend.models.athlete import AthleteProfile
 from backend.models.auth import UserContext
 from backend.models.training import Activity
+from backend.repos.supabase_repo import RecordNotFoundError
 
 FIT_EPOCH = datetime(1989, 12, 31, 0, 0, 0, tzinfo=UTC)
 
@@ -84,9 +86,9 @@ def _wrap_fit(payload: bytes) -> bytes:
     return file_wo_crc + struct.pack("<H", _fit_crc(file_wo_crc))
 
 
-def _build_interval_ride_fit() -> bytes:
+def _build_interval_ride_fit(start: datetime | None = None) -> bytes:
     """Build a valid binary FIT file: warmup + 3x5m interval + 2x2m recovery + cooldown."""
-    start = datetime(2026, 7, 12, 14, 0, 0, tzinfo=UTC)
+    start = start or datetime(2026, 7, 12, 14, 0, 0, tzinfo=UTC)
     start_ts = _fit_ts(start)
     total_s = 600 + 3 * 300 + 2 * 120 + 600  # 2340s
     end_ts = start_ts + total_s
@@ -166,10 +168,11 @@ def _build_interval_ride_fit() -> bytes:
         (17, 1, _UINT8),
         (20, 2, _UINT16),
     ]
+    session_fields.append((34, 2, _UINT16))  # normalized_power
     payload.extend(_fit_def(2, 18, session_fields))
     payload.extend(
         struct.pack(
-            "<BIIBBIIIBBH",
+            "<BIIBBIIIBBHH",
             2,
             end_ts,
             start_ts,
@@ -181,6 +184,7 @@ def _build_interval_ride_fit() -> bytes:
             154,
             184,
             215,
+            240,
         )
     )
 
@@ -338,6 +342,14 @@ class _InMemoryActivityRepo:
 
     async def get_active_plan(self, user_id: str) -> None:
         del user_id
+
+    async def get_sport_threshold_on_or_before(
+        self, user_id: str, sport: str, on_date: date
+    ) -> None:
+        del user_id, sport, on_date
+
+    async def get_athlete_profile(self, user_id: str) -> AthleteProfile:
+        raise RecordNotFoundError(user_id)
 
 
 def _override_user() -> Any:

@@ -459,6 +459,13 @@ export const coachToolDefinitions = {
     "Persist extracted athlete profile fields.",
     profileInputSchema,
   ),
+  record_cycling_ftp: defineTool(
+    "Save a cycling FTP in watts that the athlete explicitly reported as their own current FTP or confirmed with a specific effective date. Do not save watts from a workout, a target, a model estimate, or a historical/past FTP whose effective date is unknown (ask first instead of defaulting it to today). Pass effective_from when the athlete states a specific date; pass null only for a current FTP to use today in the athlete's browser timezone. If it applies to a same-turn FIT upload, call only this tool in the first round, then call process_uploaded_file in the next round. Only say it was saved after the tool succeeds.",
+    z.object({
+      ftp_watts: z.number().int().min(1).max(1500),
+      effective_from: z.iso.date().nullable(),
+    }),
+  ),
   calculate_zones: defineTool(
     "Calculate zone boundaries from thresholds.",
     zonesInputSchema,
