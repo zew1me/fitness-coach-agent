@@ -272,17 +272,27 @@ export function ChatTurnLeaseProvider({
       });
       announceReply(userId, reply);
     };
+    const checkActiveTurn = async (
+      userId: string,
+      turn: ObservedTurn,
+    ): Promise<void> => {
+      const status = await loadChatTurnLeaseStatus(fetch, signal).catch(
+        () => undefined,
+      );
+      if (signal.aborted || !status || !hasLeaseReleased(status, turn)) return;
+      if (status.in_flight && status.turn_id) {
+        observeLease(userId, status.turn_id);
+      } else {
+        recordRelease(userId, turn);
+      }
+    };
     const checkTurn = async (
       userId: string,
       turn: ObservedTurn,
     ): Promise<void> => {
       // Treat transient read failures like missing evidence and retry on the interval.
       if (turn.releasedAt === null) {
-        const status = await loadChatTurnLeaseStatus(fetch, signal).catch(
-          () => undefined,
-        );
-        if (!signal.aborted && status && hasLeaseReleased(status, turn))
-          recordRelease(userId, turn);
+        await checkActiveTurn(userId, turn);
         return;
       }
       const reply = await findReplyForTurn(userId, turn.turnId, signal).catch(
@@ -317,6 +327,7 @@ export function ChatTurnLeaseProvider({
     };
   }, [
     announceReply,
+    observeLease,
     observedTurnsToPoll,
     queryClient,
     recordRelease,

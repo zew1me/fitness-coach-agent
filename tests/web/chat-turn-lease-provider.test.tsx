@@ -350,6 +350,45 @@ describe("ChatTurnLeaseProvider background completion", () => {
     ]);
   });
 
+  it("tracks a successor lease discovered while polling away from chat", async () => {
+    vi.useFakeTimers();
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("turn-a"));
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [],
+      next_cursor: null,
+    });
+    await leaveChatDuringObservedTurn();
+
+    // Turn B takes over after chat unmounted; A's release and B's lease are
+    // both discovered by the background poll.
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("turn-b"));
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+
+    const replyA = replyMessage("reply-a", "Completed reply A.", "turn-a");
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [replyA],
+      next_cursor: null,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(notificationMocks.notifyCoachReply).toHaveBeenCalledExactlyOnceWith({
+      preview: "Completed reply A.",
+    });
+
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [
+        replyA,
+        replyMessage("reply-b", "Completed reply B.", "turn-b"),
+      ],
+      next_cursor: null,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(notificationMocks.notifyCoachReply.mock.calls).toEqual([
+      [{ preview: "Completed reply A." }],
+      [{ preview: "Completed reply B." }],
+    ]);
+  });
+
   it("pages past newer replies to find the receipt for the observed turn", async () => {
     vi.useFakeTimers();
     loadLeaseStatusMock.mockResolvedValue(activeStatus("observed-turn"));
