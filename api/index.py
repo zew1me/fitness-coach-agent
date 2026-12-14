@@ -64,6 +64,7 @@ from backend.engine.gpx_parser import (
     parse_fit,
     parse_gpx,
     parse_tcx,
+    planned_fit_sport_candidate,
 )
 from backend.engine.hrv_baseline import (
     DEFAULT_BASELINE_WINDOW_DAYS,
@@ -79,7 +80,7 @@ from backend.engine.hrv_baseline import (
     analyze_hrv_baseline,
 )
 from backend.engine.periodization import PlanSkeleton
-from backend.engine.sport import normalize_sport, supports_running_pace
+from backend.engine.sport import is_ambiguous_fit_sport, normalize_sport, supports_running_pace
 from backend.logging_config import configure_logging
 from backend.models.athlete import (
     AthleteProfile as _AthleteProfile,
@@ -123,12 +124,19 @@ from backend.models.training import (
 from backend.repos.intervals_repo import IntervalsRepositoryNotConfiguredError
 from backend.repos.oauth_repo_base import OAuthRepositoryNotConfiguredError
 from backend.repos.supabase_repo import (
+    ActivityUpdateConflictError,
     DuplicateActivityUploadError,
     RecordNotFoundError,
     RepositoryNotConfiguredError,
     SupabaseRepository,
     TrainingLoadUnavailableError,
     build_activity_summary_from_fields,
+)
+from backend.services.activity_text import (
+    ActivityCorrection,
+    ActivityDateCorrectionError,
+    apply_activity_correction,
+    recompute_activity_load,
 )
 from backend.services.auth import (
     AuthService,
@@ -142,7 +150,7 @@ from backend.services.auth import (
 )
 from backend.services.chat import ChatService, ChatUnavailableError
 from backend.services.course import AthleteCourseContext, build_course_payload
-from backend.services.fit_load import score_uploaded_fit
+from backend.services.fit_load import rescore_corrected_fit, score_uploaded_fit
 from backend.services.goal_service import (
     GoalService,
     InvalidGoalPayloadError,
@@ -2305,9 +2313,13 @@ def _build_uploaded_activity_or_course(  # noqa: PLR0913
         "hrv": parsed.hrv_summary,
         "public_url": public_url,
         "rr_interval_count": len(parsed.rr_intervals_ms or []),
+        "sport_confidence": parsed.sport_confidence,
+        "sport_source": parsed.sport_source,
         "sub_sport": parsed.sub_sport,
         "utc_offset_seconds": parsed.utc_offset_seconds,
     }
+    if parsed.sport_candidates:
+        raw_extraction["sport_candidates"] = list(parsed.sport_candidates)
     _attach_fit_structure_to_raw_extraction(raw_extraction, parsed)
     if file_format == "fit":
         raw_extraction["fit_session_count"] = parsed.fit_session_count
@@ -3259,6 +3271,7 @@ async def update_athlete_profile(
 
 class GetRecentActivitiesRequest(BaseModel):
     sport: str | None = None
+    activity_date: date | None = None
     limit: int = 20
 
 
@@ -3393,10 +3406,12 @@ async def get_recent_activities(
     payload: GetRecentActivitiesRequest,
     user_context: UserContext = Depends(require_user_context),
 ) -> Mapping[str, object]:
+    date_filter = {"activity_date": payload.activity_date} if payload.activity_date else {}
     activities = await repo.list_activities(
         user_context.user_id,
         sport=payload.sport,
         limit=min(max(payload.limit, 1), 100),
+        **date_filter,
     )
     logger.debug(
         "recent activities user_id=%s sport=%s count=%d",
@@ -3445,37 +3460,44 @@ async def _load_activity_profile_and_thresholds(
     return profile, thresholds
 
 
-async def _best_effort_rematch_activity_after_date_change(
-    user_id: str,
-    existing: Activity,
-    updated: Activity,
+async def _best_effort_rematch_corrected_activity(
+    updated: Activity, *, date_changed: bool = False, check_date: bool = False
 ) -> tuple[Activity, dict[str, object] | None]:
+    from backend.services.compliance import MATCH_MAX_DAY_OFFSET, sports_compatible_for_matching
+
+    user_id = updated.user_id
     rematch_candidate = updated
-    if existing.planned_workout_id is not None:
+    if workout_id := updated.planned_workout_id:
         try:
+            if not date_changed:
+                workout = await repo.get_plan_workout(user_id, workout_id)
+                date_offset = abs((workout.workout_date - updated.activity_date).days)
+                if sports_compatible_for_matching(workout, updated) and (
+                    not check_date or date_offset <= MATCH_MAX_DAY_OFFSET
+                ):
+                    return updated, None
             rematch_candidate = await repo.unlink_plan_workout_from_activity(
                 user_id=user_id,
-                workout_id=existing.planned_workout_id,
+                workout_id=workout_id,
                 activity_id=updated.id or "",
             )
         except Exception:
             logger.exception(
-                "activity date update failed to unlink old plan workout "
+                "activity correction could not reconcile old plan workout "
                 "user_id=%s activity_id=%s plan_workout_id=%s",
                 user_id,
                 updated.id,
-                existing.planned_workout_id,
+                workout_id,
             )
-            # The atomic RPC failed, so both persisted links remain intact. Do not attach a second
-            # workout, and return the saved activity with its original reverse link preserved.
+            # The atomic RPC did not confirm an unlink, so do not try to attach another workout.
             return updated, None
     try:
-        matched = await _try_match_activity_to_plan(user_id, rematch_candidate)
+        matched = await _try_match_activity_to_plan(user_id, rematch_candidate, guard_revision=True)
     except Exception:
         # _try_match_activity_to_plan is already best-effort. Keep this boundary defensive so a
         # substituted implementation cannot turn a successful activity save into an error.
         logger.exception(
-            "activity date update failed to re-match plan workout user_id=%s activity_id=%s",
+            "activity correction failed to re-match plan workout user_id=%s activity_id=%s",
             user_id,
             rematch_candidate.id,
         )
@@ -3487,66 +3509,134 @@ async def _best_effort_rematch_activity_after_date_change(
     return rematch_candidate, matched
 
 
-async def _update_activity_from_text(
-    user_id: str,
-    activity_id: str,
-    text: str,
-) -> Mapping[str, object]:
-    from backend.services.activity_text import (
-        ActivityTextExtractionUnavailable,
-        merge_activity_text_update,
-    )
-
+async def _get_activity_for_update(user_id: str, activity_id: str) -> Activity:
     try:
-        existing = await _activity_repo_call(
+        return await _activity_repo_call(
             repo.get_activity(user_id, activity_id),
             detail="Failed to load activity.",
             log_message=f"get_activity failed for user_id={user_id} activity_id={activity_id}",
         )
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Activity not found.") from exc
-    profile, thresholds = await _load_activity_profile_and_thresholds(user_id)
+
+
+async def _persist_activity_correction(
+    existing: Activity, updated: Activity, *, recheck_match: Literal["sport", "date"] | None = None
+) -> tuple[Activity, dict[str, object] | None]:
+    user_id, activity_id = existing.user_id, existing.id
+    date_changed = updated.activity_date != existing.activity_date
+    sport_changed = updated.sport != existing.sport
     try:
-        result = await merge_activity_text_update(
-            existing,
-            text,
-            profile=profile,
-            thresholds=thresholds,
-        )
-    except ActivityTextExtractionUnavailable as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    date_changed = result.activity.activity_date != existing.activity_date
-    try:
-        # Keep the existing reverse link while saving the corrected activity. If the subsequent
-        # atomic unlink fails, both persisted sides still describe the same relationship.
         activity = await _activity_repo_call(
-            repo.update_activity(result.activity),
+            repo.update_activity(updated),
             detail="Failed to update activity.",
             log_message=f"update_activity failed for user_id={user_id} activity_id={activity_id}",
         )
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Activity not found.") from exc
+    except ActivityUpdateConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RuntimeError as exc:
         logger.exception(
             "update_activity failed for user_id=%s activity_id=%s", user_id, activity_id
         )
         raise HTTPException(status_code=503, detail="Failed to update activity.") from exc
-    matched = None
-    if date_changed:
-        activity, matched = await _best_effort_rematch_activity_after_date_change(
-            user_id, existing, activity
+    if date_changed or sport_changed or recheck_match:
+        return await _best_effort_rematch_corrected_activity(
+            activity, date_changed=date_changed, check_date=recheck_match == "date"
         )
-    logger.info(
-        "save_activity_from_text user_id=%s activity_id=%s status=updated", user_id, activity_id
-    )
+    return activity, None
+
+
+def _activity_correction_response(
+    activity: Activity, matched: dict[str, object] | None
+) -> dict[str, object]:
     response: dict[str, object] = {
         "activity": activity.model_dump(mode="json"),
-        "rejected_updates": result.rejected_updates,
         "status": "updated",
     }
     if matched is not None:
         response["matched_plan_workout"] = matched
     return response
+
+
+async def _update_activity_from_text(
+    user_id: str, activity_id: str, text: str
+) -> Mapping[str, object]:
+    from backend.services.activity_text import (
+        ActivityTextExtractionUnavailable,
+        merge_activity_text_update,
+    )
+
+    existing = await _get_activity_for_update(user_id, activity_id)
+    profile, thresholds = await _load_activity_profile_and_thresholds(user_id)
+    try:
+        result = await merge_activity_text_update(
+            existing, text, profile=profile, thresholds=thresholds
+        )
+    except ActivityTextExtractionUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    activity, matched = await _persist_activity_correction(existing, result.activity)
+    return {
+        **_activity_correction_response(activity, matched),
+        "rejected_updates": result.rejected_updates,
+    }
+
+
+class UpdateActivityRequest(ActivityCorrection):
+    activity_id: UUID
+
+
+@app.post("/api/engine/update-activity")
+async def update_activity_endpoint(
+    payload: UpdateActivityRequest,
+    user_context: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    existing = await _get_activity_for_update(user_context.user_id, str(payload.activity_id))
+    try:
+        updated, changed_fields = apply_activity_correction(existing, payload)
+    except ActivityDateCorrectionError as exc:
+        raise HTTPException(
+            status_code=422, detail={"field": "activity_date", "reason": str(exc)}
+        ) from exc
+    matched = None
+    recheck_match: Literal["sport", "date"] | None = None
+    if payload.activity_date is not None:
+        recheck_match = "date"
+    elif payload.sport is not None:
+        recheck_match = "sport"
+    if changed_fields:
+        # A FIT date selects a historical threshold; non-FIT date-only edits just move
+        # the existing load to the right day (including a provider's imported TSS).
+        if "sport" in changed_fields or (
+            "activity_date" in changed_fields and updated.source == "fit_upload"
+        ):
+            await _rescore_corrected_activity(updated)
+        updated, matched = await _persist_activity_correction(
+            existing, updated, recheck_match=recheck_match
+        )
+    elif recheck_match:
+        # The correction and the link use separate transactions. An equivalent retry can
+        # finish a failed unlink or match without rewriting the activity or a valid link.
+        updated, matched = await _best_effort_rematch_corrected_activity(
+            updated, check_date=recheck_match == "date"
+        )
+    return {**_activity_correction_response(updated, matched), "changed_fields": changed_fields}
+
+
+async def _rescore_corrected_activity(activity: Activity) -> None:
+    if activity.source == "fit_upload":
+        try:
+            await rescore_corrected_fit(repo, activity, datetime.now(UTC))
+        except TrainingLoadUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return
+    if activity.source == "intervals_sync" and activity.tss is not None:
+        # Intervals computes its score from the full stream. A category correction moves
+        # that score to the corrected series; an estimate from summary metrics is not better.
+        return
+    profile, thresholds = await _load_activity_profile_and_thresholds(activity.user_id)
+    recompute_activity_load(activity, profile, thresholds)
 
 
 @app.post("/api/engine/save-activity-from-text")
@@ -3594,6 +3684,31 @@ async def save_activity_from_text(
     )
 
 
+async def _add_planned_fit_sport_hint(activity: Activity) -> None:
+    raw = activity.raw_extraction
+    if (
+        not raw
+        or raw.get("fit_session_count") != 1
+        or raw.get("sport_confidence") != "low"
+        or raw.get("sport_candidates")
+        or activity.started_at is None
+        or not is_ambiguous_fit_sport(activity.declared_sport, raw.get("sub_sport"))
+    ):
+        return
+    day = activity.activity_date
+    try:
+        plan = await repo.get_active_plan(activity.user_id)
+        if plan is None or plan.id is None or not plan.start_date <= day <= plan.end_date:
+            return
+        workouts = await repo.list_plan_workouts_between(activity.user_id, start=day, end=day)
+    except (httpx.HTTPError, PostgRESTAPIError, RepositoryNotConfiguredError):
+        # Optional contextual evidence, never a prerequisite for saving the recording.
+        logger.exception("FIT sport hint unavailable user_id=%s", activity.user_id)
+        return
+    if candidate := planned_fit_sport_candidate(day, (w for w in workouts if w.plan_id == plan.id)):
+        raw["sport_candidates"] = [candidate]
+
+
 async def _persist_extracted_activity(
     user_id: str,
     extracted: Activity,
@@ -3602,6 +3717,7 @@ async def _persist_extracted_activity(
     content_hash: str | None = None,
 ) -> Mapping[str, object]:
     if extracted.source == "fit_upload":
+        await _add_planned_fit_sport_hint(extracted)
         extracted = await score_uploaded_fit(repo, extracted, datetime.now(UTC))
     try:
         activity = await _activity_repo_call(
@@ -4343,17 +4459,29 @@ async def adjust_plan(
     }
 
 
-async def _persist_workout_match(user_id: str, workout: PlanWorkout, activity: Activity) -> None:
+async def _persist_workout_match(
+    user_id: str,
+    workout: PlanWorkout,
+    activity: Activity,
+    *,
+    expected_revision: datetime | None = None,
+) -> None:
     """Link a confident plan↔activity match on both sides."""
+    revision_filter = (
+        {"expected_activity_updated_at": expected_revision} if expected_revision else {}
+    )
     await repo.match_plan_workout_to_activity(
         user_id=user_id,
         workout_id=workout.id or "",
         activity_id=activity.id or "",
         completion_source="auto_matched",
+        **revision_filter,
     )
 
 
-async def _try_match_activity_to_plan(user_id: str, activity: Activity) -> dict[str, object] | None:
+async def _try_match_activity_to_plan(
+    user_id: str, activity: Activity, *, guard_revision: bool = False
+) -> dict[str, object] | None:
     """Write-time glue: opportunistically match a just-saved activity.
 
     Best-effort by design — a matching failure must never fail the save that
@@ -4372,7 +4500,14 @@ async def _try_match_activity_to_plan(user_id: str, activity: Activity) -> dict[
         if not matches:
             return None
         match = matches[0]
-        await _persist_workout_match(user_id, match.workout, activity)
+        await _persist_workout_match(
+            user_id,
+            match.workout,
+            activity,
+            # The DB guarantees a revision on each persisted activity. In the guarded RPC
+            # it must still match under lock, not just when the application read this row.
+            expected_revision=activity.updated_at if guard_revision else None,
+        )
         logger.info(
             "activity auto-matched user_id=%s activity_id=%s plan_workout_id=%s",
             user_id,

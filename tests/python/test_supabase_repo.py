@@ -20,6 +20,7 @@ from backend.models.chat import ChatModelStateReplaceRequest, ChatThread
 from backend.models.training import Activity, ActivitySource, Goal, PlanWorkout, TrainingPlan
 from backend.repos import supabase_repo
 from backend.repos.supabase_repo import (
+    ActivityUpdateConflictError,
     DuplicateActivityUploadError,
     RecordNotFoundError,
     RepositoryNotConfiguredError,
@@ -481,6 +482,43 @@ def _daily_load_snapshot_row(**overrides: object) -> dict[str, object]:
 
 
 @pytest.mark.asyncio
+async def test_update_activity_rejects_stale_snapshot_without_clobbering_other_fields() -> None:
+    row: dict[str, object] = {
+        "id": "activity-1",
+        "user_id": "athlete-1",
+        "sport": "cycling",
+        "activity_date": "2026-07-01",
+        "updated_at": "2026-07-03T00:00:00+00:00",
+    }
+    repo = SupabaseRepository(FakeSupabaseClient(activity_rows=[row]))
+    stale = await repo.get_activity("athlete-1", "activity-1")
+    # Simulate a concurrent note edit with the new DB-triggered revision.
+    row.update(athlete_notes="Save this note", updated_at="2026-07-03T00:00:01+00:00")
+    with pytest.raises(ActivityUpdateConflictError):
+        await repo.update_activity(stale.model_copy(update={"sport": "strength"}))
+    fresh = await repo.get_activity("athlete-1", "activity-1")
+    result = await repo.update_activity(fresh.model_copy(update={"sport": "strength"}))
+    assert result.sport == "strength"
+    assert result.athlete_notes == "Save this note"
+
+
+@pytest.mark.asyncio
+async def test_date_filtered_activities_can_find_a_row_older_than_the_recent_limit() -> None:
+    older: dict[str, object] = {
+        "id": "older",
+        "user_id": "athlete-1",
+        "sport": "strength",
+        "activity_date": "2026-07-01",
+    }
+    newer: list[dict[str, object]] = [
+        dict(older, id=f"new-{i}", activity_date="2026-07-02") for i in range(101)
+    ]
+    repo = SupabaseRepository(FakeSupabaseClient(activity_rows=[older, *newer]))
+    activities = await repo.list_activities("athlete-1", activity_date=date(2026, 7, 1))
+    assert [a.id for a in activities] == ["older"]
+
+
+@pytest.mark.asyncio
 async def test_unlink_plan_workout_from_activity_uses_atomic_rpc() -> None:
     activity_row: dict[str, object] = {
         "id": "00000000-0000-0000-0000-000000000012",
@@ -538,6 +576,24 @@ async def test_match_plan_workout_to_activity_uses_atomic_rpc() -> None:
             },
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_correction_rematch_sends_activity_revision_to_guarded_rpc() -> None:
+    client = FakeRpcClient([_plan_workout_row()])
+    repo = SupabaseRepository(client=client)
+    revision = datetime(2026, 7, 3, 8, 15, 24, 123456, tzinfo=UTC)
+
+    await repo.match_plan_workout_to_activity(
+        user_id="athlete-1",
+        workout_id="00000000-0000-0000-0000-000000000011",
+        activity_id="00000000-0000-0000-0000-000000000012",
+        completion_source="auto_matched",
+        expected_activity_updated_at=revision,
+    )
+
+    assert client.calls[0][0] == "match_plan_workout_at_activity_revision"
+    assert client.calls[0][1]["p_expected_activity_updated_at"] == revision.isoformat()
 
 
 @pytest.mark.asyncio

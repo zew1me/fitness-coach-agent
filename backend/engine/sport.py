@@ -20,10 +20,33 @@ still preserved where it matters: FIT recordings keep their decoded ``sport`` an
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Literal
 
 # What we call a sport we cannot determine. A permitted value in the
 # `sport_thresholds` check constraint, so nothing downstream needs to learn it.
 UNKNOWN_SPORT = "general"
+
+SportSource = Literal["sport", "sub_sport", "declared_type", "pace", "unknown"]
+SportConfidence = Literal["low", "medium", "high"]
+_UNSPECIFIED_SPORT_KEYS = frozenset(
+    {"", "all", "general", "generic", "invalid", "other", "unknown"}
+)
+
+
+@dataclass(frozen=True)
+class SportResolution:
+    """The saved bucket and what chose it; advisory candidates are separate evidence."""
+
+    sport: str
+    source: SportSource
+
+    @property
+    def confidence(self) -> SportConfidence:
+        if self.source == "unknown":
+            return "low"
+        return "medium" if self.source == "pace" else "high"
+
 
 # Keys are alphanumeric-only casefolded spellings; see `_alias_key`. ``Training`` is
 # deliberately absent: FIT's top-level `training` covers strength, yoga, mobility and
@@ -451,21 +474,44 @@ def normalize_sport(value: object) -> str | None:
     return "_".join(words) or None
 
 
-def resolve_sport(sport: object, sub_sport: object = None) -> str:
-    """Resolve a declared sport to a bucket, using ``sub_sport`` for ``training``.
+def is_unspecified_sport(value: str | None) -> bool:
+    """Distinguish generic labels from concrete disciplines that bucket to ``general``."""
+    return value is None or _alias_key(value) in _UNSPECIFIED_SPORT_KEYS
 
-    A recognised parent wins outright; its ``sub_sport`` is only detail (``running`` +
-    ``trail`` stays ``running``). The one ambiguous parent is FIT's top-level
-    ``training``, which disambiguates through a small ``sub_sport`` table and
-    otherwise falls back to ``general``.
-    """
+
+def correction_discipline_key(value: object) -> str:
+    """Keep distinctions used by matching and running metrics, not spelling-only aliases."""
+    canonical = canonical_sport(value)
+    key = _alias_key(value)
+    if canonical == UNKNOWN_SPORT:
+        return UNKNOWN_SPORT if key in _UNSPECIFIED_SPORT_KEYS else key
+    if canonical == "running" and not supports_running_pace(value):
+        return key
+    return canonical or UNKNOWN_SPORT
+
+
+def is_ambiguous_fit_sport(sport: str | None, sub_sport: str | None) -> bool:
+    """Whether the decoded FIT labels leave room for a hint without contradicting the file."""
+    return is_unspecified_sport(sub_sport) and (
+        _alias_key(sport) == "training" or is_unspecified_sport(sport)
+    )
+
+
+def resolve_sport_with_provenance(sport: object, sub_sport: object = None) -> SportResolution:
+    """A recognized parent wins; only ``training`` resolves via the FIT sub-sport table."""
     sport_name = fit_sport_name(sport)
-    sub_sport_name = fit_sub_sport_name(sub_sport)
     canonical = canonical_sport(sport_name)
     if canonical is not None:
-        return canonical
-    if _alias_key(sport_name) == "training" and sub_sport_name is not None:
-        resolved = _SUB_SPORT_RESOLUTIONS.get(_alias_key(sub_sport_name))
+        return SportResolution(
+            canonical, "unknown" if is_unspecified_sport(sport_name) else "sport"
+        )
+    if _alias_key(sport_name) == "training":
+        resolved = _SUB_SPORT_RESOLUTIONS.get(_alias_key(fit_sub_sport_name(sub_sport)))
         if resolved is not None:
-            return resolved
-    return UNKNOWN_SPORT
+            return SportResolution(resolved, "sub_sport")
+    return SportResolution(UNKNOWN_SPORT, "unknown")
+
+
+def resolve_sport(sport: object, sub_sport: object = None) -> str:
+    """Resolve a declared sport to its bucket, or the existing ``general`` fallback."""
+    return resolve_sport_with_provenance(sport, sub_sport).sport

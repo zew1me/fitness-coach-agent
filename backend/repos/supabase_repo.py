@@ -59,6 +59,10 @@ class RecordNotFoundError(LookupError):
     """Raised when a requested record is absent in persistence."""
 
 
+class ActivityUpdateConflictError(RuntimeError):
+    """An activity changed after a correction loaded it."""
+
+
 class TrainingLoadUnavailableError(RuntimeError):
     """Current load could not be refreshed; distinct from no snapshot history."""
 
@@ -706,15 +710,29 @@ class SupabaseRepository:
             raise ValueError("Activity id is required for update.")
         client = self._require_client()
         payload = _activity_payload(activity)
-        response = await (
+        # The atomic link RPCs own this reverse pointer. A stale edit must not undo a link.
+        payload.pop("planned_workout_id", None)
+        query = (
             client.table("activities")
             .update(payload)
             .eq("user_id", activity.user_id)
             .eq("id", activity.id)
-        ).execute()
+        )
+        # The DB updates this revision on every write. Do not let two read/modify/write
+        # corrections to different fields overwrite one another's row or summary.
+        if activity.updated_at is not None:
+            query = query.eq("updated_at", activity.updated_at.isoformat())
+        response = await query.execute()
         rows = response.data or []
         if not rows:
-            raise RuntimeError("Supabase did not return the updated activity row.")
+            if activity.updated_at is not None:
+                await self.get_activity(
+                    activity.user_id, activity.id
+                )  # Preserve the 404 on deletion.
+                raise ActivityUpdateConflictError(
+                    "Activity changed; reload it and retry the correction."
+                )
+            raise RecordNotFoundError(f"No activity '{activity.id}' was updated.")
         return Activity.model_validate(rows[0])
 
     async def list_activities(
@@ -723,12 +741,15 @@ class SupabaseRepository:
         *,
         sport: str | None = None,
         since: date | None = None,
+        activity_date: date | None = None,
         limit: int = 50,
     ) -> list[Activity]:
         client = self._require_client()
         query = client.table("activities").select("*").eq("user_id", user_id)
         if sport:
             query = query.eq("sport", sport)
+        if activity_date is not None:
+            query = query.eq("activity_date", activity_date.isoformat())
         if since:
             query = query.gte("activity_date", since.isoformat())
         response = await query.order("activity_date", desc=True).limit(limit).execute()
@@ -1390,19 +1411,20 @@ class SupabaseRepository:
         workout_id: str,
         activity_id: str,
         completion_source: str,
+        expected_activity_updated_at: datetime | None = None,
     ) -> PlanWorkout:
         client = self._require_client()
-        response = await (
-            client.rpc(
-                "match_plan_workout_to_activity",
-                {
-                    "p_user_id": user_id,
-                    "p_plan_workout_id": workout_id,
-                    "p_activity_id": activity_id,
-                    "p_completion_source": completion_source,
-                },
-            )
-        ).execute()
+        rpc = "match_plan_workout_to_activity"
+        params = {
+            "p_user_id": user_id,
+            "p_plan_workout_id": workout_id,
+            "p_activity_id": activity_id,
+            "p_completion_source": completion_source,
+        }
+        if expected_activity_updated_at is not None:
+            rpc = "match_plan_workout_at_activity_revision"
+            params["p_expected_activity_updated_at"] = expected_activity_updated_at.isoformat()
+        response = await client.rpc(rpc, params).execute()
         return self._plan_workout_from_rpc_response(response.data, workout_id)
 
     async def resolve_plan_workout_atomic(

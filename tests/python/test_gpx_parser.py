@@ -1,16 +1,19 @@
-from datetime import UTC, datetime, timedelta, timezone, tzinfo
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 
 import pytest
 
 from backend.engine.gpx_parser import (
+    MAX_SERIALIZED_FIT_SETS,
     FitLap,
     FitSet,
     ParsedActivity,
     ParsedCourse,
     parse_fit,
     parse_tcx,
+    planned_fit_sport_candidate,
 )
+from backend.models.training import PlanWorkout
 
 
 class _FakeField:
@@ -52,18 +55,33 @@ def _patch_fitparse(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[_FakeMess
     return messages_by_type
 
 
-def test_parse_tcx_keeps_declared_discipline_in_general_bucket(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("declared", "sport", "source", "confidence"),
+    [
+        ("Soccer", "general", "declared_type", "high"),
+        ("Biking", "cycling", "declared_type", "high"),
+        ("Other", "other", "unknown", "low"),
+        (None, "general", "unknown", "low"),
+    ],
+)
+def test_parse_tcx_preserves_declared_discipline_and_sport_provenance(
+    tmp_path: Path, declared: str | None, sport: str, source: str, confidence: str
+) -> None:
     path = tmp_path / "activity.tcx"
+    attribute = f' Sport="{declared}"' if declared is not None else ""
     path.write_text(
-        '<TrainingCenterDatabase><Activities><Activity Sport="Soccer">'
+        f"<TrainingCenterDatabase><Activities><Activity{attribute}>"
         "<Id>2026-07-01T10:00:00Z</Id></Activity></Activities></TrainingCenterDatabase>"
     )
 
     activity = parse_tcx(path)
 
     assert isinstance(activity, ParsedActivity)
-    assert activity.sport == "general"
-    assert activity.declared_sport == "Soccer"
+    assert activity.sport == sport
+    assert activity.declared_sport == declared
+    assert activity.sport_source == source
+    assert activity.sport_confidence == confidence
+    assert activity.sport_candidates == ()
 
 
 def test_parse_fit_extracts_elapsed_and_moving_duration_single_session(
@@ -89,35 +107,44 @@ def test_parse_fit_extracts_elapsed_and_moving_duration_single_session(
 
 
 @pytest.mark.parametrize(
-    ("sport", "sub_sport", "expected"),
+    ("sport", "sub_sport", "bucket", "source", "confidence"),
     [
-        ("training", "strength_training", "strength"),
-        ("training", "yoga", "yoga"),
-        ("training", "flexibility_training", "mobility"),
-        ("training", "cardio_training", "cardio"),
-        ("training", "generic", "general"),
-        ("e_biking", None, "cycling"),
-        ("kayaking", None, "rowing"),
-        ("sailing", None, "general"),
+        ("training", "strength_training", "strength", "sub_sport", "high"),
+        ("training", "yoga", "yoga", "sub_sport", "high"),
+        ("training", "flexibility_training", "mobility", "sub_sport", "high"),
+        ("training", "cardio_training", "cardio", "sub_sport", "high"),
+        ("training", "generic", "general", "unknown", "low"),
+        ("training", "pilates", "general", "unknown", "low"),
+        ("generic", "generic", "general", "unknown", "low"),
+        (None, None, "general", "unknown", "low"),
+        ("cycling", "virtual_activity", "cycling", "sport", "high"),
+        ("e_biking", None, "cycling", "sport", "high"),
+        ("kayaking", None, "rowing", "sport", "high"),
+        ("sailing", None, "general", "sport", "high"),
     ],
 )
 def test_parse_fit_resolves_session_sport_and_keeps_classification_detail(
     _patch_fitparse: dict[str, list[_FakeMessage]],
     tmp_path: Path,
-    sport: str,
+    sport: str | None,
     sub_sport: str | None,
-    expected: str,
+    bucket: str,
+    source: str,
+    confidence: str,
 ) -> None:
     _patch_fitparse["session"] = [_fit_message(sport=sport, sub_sport=sub_sport)]
-    _patch_fitparse["sport"] = [_fit_message(name="My device profile")]
+    _patch_fitparse["sport"] = [_fit_message(name="Strength")]
 
     activity = parse_fit(tmp_path / "activity.fit")
 
     assert isinstance(activity, ParsedActivity)
-    assert activity.sport == expected
-    assert activity.declared_sport == sport
+    assert activity.sport == bucket
+    assert activity.declared_sport == (sport or "general")
     assert activity.sub_sport == sub_sport
-    assert activity.device_profile_name == "My device profile"
+    assert activity.device_profile_name == "Strength"
+    assert activity.sport_source == source
+    assert activity.sport_confidence == confidence
+    assert activity.sport_candidates == ()
 
 
 @pytest.mark.parametrize(
@@ -145,10 +172,12 @@ def test_parse_fit_does_not_borrow_another_sessions_sub_sport(
         _fit_message(sport="training", sub_sport="strength_training"),
         _fit_message(sport="training"),
     ]
+    _patch_fitparse["set"] = [_fit_message(set_type="active", repetitions=10) for _ in range(2)]
     activity = parse_fit(tmp_path / "activity.fit")
     assert isinstance(activity, ParsedActivity)
     assert activity.sport == "general"
     assert activity.sub_sport is None
+    assert activity.sport_candidates == ()
 
 
 def test_parse_fit_prefers_moving_time_when_elapsed_and_moving_differ(
@@ -864,6 +893,120 @@ def test_parse_fit_extracts_strength_sets_and_filters_sentinels(
     assert activity.sets[2].exercises == [
         {"category": "pull_up", "category_id": 21, "subtype": "pull_up", "subtype_id": 38}
     ]
+
+
+@pytest.mark.parametrize(("sport", "sub_sport"), [("training", "generic"), (0, 0)])
+def test_parse_fit_suggests_strength_from_rep_sets_without_assigning_it(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+    sport: str | int,
+    sub_sport: str | int,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport=sport, sub_sport=sub_sport)]
+    # Count all decoded sets, even when the qualifying ones come after the storage cap.
+    _patch_fitparse["set"] = [
+        *(_fit_message(set_type="rest", duration=10) for _ in range(MAX_SERIALIZED_FIT_SETS)),
+        _fit_message(set_type=1, repetitions=8),
+        _fit_message(set_type="active", repetitions=10, weight=0.0),
+    ]
+
+    activity = parse_fit(tmp_path / "activity.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.sport == "general"
+    assert activity.sport_source == "unknown"
+    assert activity.sport_confidence == "low"
+    assert activity.sport_candidates == ({"sport": "strength", "reason": "sets"},)
+
+
+@pytest.mark.parametrize(
+    ("set_type", "repetitions"),
+    [("rest", 10), (None, 10), ("active", None), ("active", 0), ("active", 65535)],
+)
+def test_parse_fit_strength_hint_requires_two_active_sets_with_real_reps(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+    set_type: str | None,
+    repetitions: int | None,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport="training", sub_sport="generic")]
+    _patch_fitparse["set"] = [
+        _fit_message(set_type="active", repetitions=10),
+        _fit_message(set_type=set_type, repetitions=repetitions),
+    ]
+
+    activity = parse_fit(tmp_path / "activity.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.sport == "general"
+    assert activity.sport_candidates == ()
+
+
+@pytest.mark.parametrize(
+    ("sport", "sub_sport", "bucket"),
+    [
+        ("cycling", "virtual_activity", "cycling"),
+        ("sailing", None, "general"),
+        ("training", "pilates", "general"),
+        ("training", "yoga", "yoga"),
+        (None, "pilates", "general"),
+    ],
+)
+def test_parse_fit_strength_hint_does_not_contradict_a_concrete_discipline(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+    sport: str | None,
+    sub_sport: str | None,
+    bucket: str,
+) -> None:
+    _patch_fitparse["session"] = [_fit_message(sport=sport, sub_sport=sub_sport)]
+    _patch_fitparse["set"] = [_fit_message(set_type="active", repetitions=10) for _ in range(2)]
+
+    activity = parse_fit(tmp_path / "activity.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.sport == bucket
+    assert activity.sub_sport == sub_sport
+    assert activity.sport_candidates == ()
+
+
+@pytest.mark.parametrize(
+    ("day_offset", "workout_type", "status", "actual_activity_id", "suggests_strength"),
+    [
+        (0, "strength", "scheduled", None, True),
+        (-1, "strength", "scheduled", None, False),
+        (1, "strength", "scheduled", None, False),
+        (0, "endurance", "scheduled", None, False),
+        (0, "strength", "skipped", None, False),
+        (0, "strength", "scheduled", "linked-activity", False),
+    ],
+)
+def test_planned_fit_sport_candidate_only_uses_open_same_day_strength(
+    day_offset: int,
+    workout_type: str,
+    status: str,
+    actual_activity_id: str | None,
+    suggests_strength: bool,
+) -> None:
+    activity_date = date(2026, 7, 10)
+    workout = PlanWorkout(
+        plan_id="active-plan",
+        user_id="athlete-1",
+        workout_date=activity_date + timedelta(days=day_offset),
+        day_of_week=4,
+        week_number=1,
+        sport="cycling",  # The plan's sport is not the workout type.
+        title="Workout",
+        workout_type=workout_type,
+        status=status,
+        actual_activity_id=actual_activity_id,
+    )
+
+    candidate = planned_fit_sport_candidate(activity_date, [workout])
+
+    assert candidate == (
+        {"sport": "strength", "reason": "planned_strength"} if suggests_strength else None
+    )
 
 
 def test_parse_fit_course_with_laps_and_sets_remains_a_course(

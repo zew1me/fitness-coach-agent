@@ -239,8 +239,26 @@ class TestMatching:
         workout = _workout(
             workout_date=date(2026, 7, 1), workout_type="mobility", target_duration_minutes=0
         )
-        activity = _activity(activity_date=date(2026, 7, 1), duration_seconds=20 * 60)
+        activity = _activity(
+            activity_date=date(2026, 7, 1), sport="mobility", duration_seconds=20 * 60
+        )
         assert len(match_activities_to_workouts([workout], [activity], today=TODAY)) == 1
+
+    @pytest.mark.parametrize("workout_type", ["mobility", "strength"])
+    def test_workout_type_overrides_inherited_plan_sport(self, workout_type) -> None:
+        workout = _workout(workout_date=TODAY, sport="cycling", workout_type=workout_type)
+        ride = _activity(activity_date=TODAY, sport="cycling")
+        correct_sport = _activity(activity_date=TODAY, sport=workout_type)
+
+        assert match_activities_to_workouts([workout], [ride], today=TODAY) == []
+        matches = match_activities_to_workouts([workout], [correct_sport], today=TODAY)
+        assert len(matches) == 1
+        assert matches[0].activity is correct_sport
+
+    def test_yoga_specific_mobility_matches_yoga(self) -> None:
+        workout = _workout(workout_date=TODAY, sport="yoga", workout_type="mobility")
+        yoga = _activity(activity_date=TODAY, sport="yoga")
+        assert len(match_activities_to_workouts([workout], [yoga], today=TODAY)) == 1
 
     def test_already_linked_activity_is_skipped(self) -> None:
         workout = _workout(workout_date=date(2026, 7, 1))

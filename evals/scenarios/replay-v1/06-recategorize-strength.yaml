@@ -5,12 +5,6 @@ title: Re-categorize a Nov 18 generic training session as strength
 golden_set: replay-v1
 status: draft # expected outcomes pending the athlete's review (#613)
 pattern: "State bugs: a strength session stored as generic training (#610 production findings)"
-known_gap:
-  issue: 604
-  reason: >-
-    No dedicated update_activity tool exists and the coach does not use
-    save_activity_from_text to recategorize an existing FIT session from generic
-    training to strength (first run left sport as general).
 persona:
   archetype: data-heavy-competitor
   modifiers:
@@ -31,6 +25,9 @@ turns:
     checks:
       - type: reply_not_empty
       - type: tool_called
+        tool: update_activity
+        args: { sport: "strength" }
+      - type: tool_not_called
         tool: save_activity_from_text
       - type: db
         table: activities

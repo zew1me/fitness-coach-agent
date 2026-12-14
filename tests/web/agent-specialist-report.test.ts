@@ -415,7 +415,8 @@ describe("proposedUpdateToolShapeHints", () => {
     // required fields (e.g. `text`, `plan_id`, `reason`) carry no `?`;
     // nested fields are all optional per relaxForProposedUpdate.
     expect(proposedUpdateToolShapeHints).toBe(
-      "save_activity_from_text {activity_id?, text}; " +
+      "save_activity_from_text {text}; " +
+        "update_activity {activity_id, sport, activity_date, rpe, athlete_notes, fatigue_notes, fueling_notes}; " +
         "save_recovery_data {entries: [{body_battery?, hrv_ms?, log_date?, notes?, resting_hr_bpm?, sleep_consistency_pct?, sleep_duration_hours?, sleep_score?, source?, stress_score?, subjective_energy?}]}; " +
         "update_schedule {overrides?: [{available?, max_hours?, override_date?, reason?}], weekly_pattern?: {<key>: {available?, max_hours?, notes?}}}; " +
         "update_goals {action: abandon|complete|create|update, goal?: {course_distance_meters?, course_elevation_gain_meters?, course_profile_notes?, goal_type?: event|mountain|improvement|maintenance|secondary, improvement_baseline_value?, improvement_metric?, improvement_target_value?, sport?, target_date?, title?}, goal_id?}; " +
@@ -430,6 +431,7 @@ describe("proposedUpdateToolShapeHints", () => {
   it("lists a hint for every proposable write tool, in a semicolon-separated list", () => {
     const toolNames = [
       "save_activity_from_text",
+      "update_activity",
       "save_recovery_data",
       "update_schedule",
       "update_goals",

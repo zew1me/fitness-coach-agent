@@ -146,6 +146,9 @@ function buildToolAcknowledgement(toolName: string | undefined): string {
     record_cycling_ftp:
       "I couldn't confirm whether your cycling FTP was saved.",
     save_activity_from_text: "I took note of that activity.",
+    // A tool call alone is not evidence that an edit succeeded or changed any fields.
+    update_activity:
+      "I couldn't finish reporting the result of your activity correction.",
     update_athlete_profile:
       "Thanks, I'll keep track of that information. Anything else you'd like to share with me at this time?",
     update_goals: "Ok, I'm tracking that as a goal of yours.",

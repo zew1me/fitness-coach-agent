@@ -78,11 +78,20 @@ def _activity_sport_for_matching(activity: Activity) -> str:
     return stored_sport
 
 
+def sports_compatible_for_matching(workout: PlanWorkout, activity: Activity) -> bool:
+    workout_sport = _sport_for_matching(workout.sport)
+    # Strength and mobility prescriptions can inherit the parent plan's endurance sport.
+    # Don't mistake it for the activity required, but keep a yoga-specific mobility prescription.
+    if workout.workout_type == "strength" or (
+        workout.workout_type == "mobility" and workout_sport != "yoga"
+    ):
+        workout_sport = workout.workout_type
+    return workout_sport == _activity_sport_for_matching(activity)
+
+
 def _pair_score(workout: PlanWorkout, activity: Activity) -> float | None:
     """Score a candidate pair, or None when the pair is disqualified."""
-    workout_sport = _sport_for_matching(workout.sport)
-    activity_sport = _activity_sport_for_matching(activity)
-    if workout_sport != activity_sport:
+    if not sports_compatible_for_matching(workout, activity):
         return None
 
     day_offset = abs((activity.activity_date - workout.workout_date).days)

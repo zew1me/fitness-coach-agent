@@ -11,10 +11,15 @@ from typing import Any, Literal, TypedDict
 
 import httpx
 from httpx_retries import Retry, aretry_request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.config import settings
-from backend.engine.sport import normalize_sport
+from backend.engine.sport import (
+    CANONICAL_SPORTS,
+    canonical_sport,
+    correction_discipline_key,
+    normalize_sport,
+)
 from backend.engine.tss import compute_tss
 from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.training import Activity
@@ -177,6 +182,32 @@ class RejectedActivityUpdate(TypedDict):
 class ActivityTextUpdateResult:
     activity: Activity
     rejected_updates: list[RejectedActivityUpdate]
+
+
+class ActivityCorrection(BaseModel):
+    """Explicit correction; missing and null fields both leave the row unchanged."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sport: str | None = None
+    activity_date: date | None = None
+    rpe: int | None = Field(default=None, ge=1, le=10, strict=True)
+    athlete_notes: str | None = None
+    fatigue_notes: str | None = None
+    fueling_notes: str | None = None
+
+    @field_validator("sport")
+    @classmethod
+    def _known_sport(cls, value: str | None) -> str | None:
+        if value is not None and canonical_sport(value) is None:
+            raise ValueError(
+                f"Unknown sport. Allowed categories: {', '.join(sorted(CANONICAL_SPORTS))}."
+            )
+        return value
+
+
+class ActivityDateCorrectionError(ValueError):
+    """A structured date correction would contradict recording evidence."""
 
 
 def _extraction_request_body(text: str, schema: dict[str, Any]) -> dict[str, Any]:
@@ -712,11 +743,12 @@ def _date_edit_verdict(existing: Activity, new_date: date) -> DateEditVerdict:
 
 
 def _activity_summary_for_update(existing: Activity) -> dict[str, Any]:
-    summary = (
-        copy.deepcopy(existing.activity_summary)
-        if existing.activity_summary
-        else _empty_summary(existing.source)
-    )
+    if existing.activity_summary:
+        summary = copy.deepcopy(existing.activity_summary)
+    else:
+        from backend.repos.supabase_repo import build_activity_summary_from_fields
+
+        summary = build_activity_summary_from_fields(existing)
     summary.setdefault("schema", SUMMARY_SCHEMA_NAME)
     for key in (
         "session",
@@ -838,10 +870,17 @@ def _apply_activity_date_update(
             "reason": verdict,
         }
 
+    _set_corrected_activity_date(updated, summary, new_date)
+    summary["estimates"]["estimated_activity_date_confidence"] = extraction.activity_date_confidence
+    return None
+
+
+def _set_corrected_activity_date(
+    updated: Activity, summary: dict[str, Any], new_date: date
+) -> None:
     prior_date = updated.activity_date
     updated.activity_date = new_date
     summary["session"]["date_start"] = new_date.isoformat()
-    summary["estimates"]["estimated_activity_date_confidence"] = extraction.activity_date_confidence
     raw_extraction = updated.raw_extraction or {}
     raw_extraction["activity_date_source"] = "athlete_correction"
     raw_extraction["prior_activity_date"] = prior_date.isoformat()
@@ -852,7 +891,6 @@ def _apply_activity_date_update(
         prior_date,
         new_date,
     )
-    return None
 
 
 def _apply_text_update_fields(
@@ -885,7 +923,16 @@ def _apply_text_update_fields(
 def _clear_derived_load_metrics(activity: Activity, summary: dict[str, Any]) -> None:
     activity.tss = None
     activity.intensity_factor = None
-    for key in ("primary_load", "session_rpe_load", "tss_hr", "tss_power", "work_kj"):
+    for key in (
+        "primary_load",
+        "session_rpe_load",
+        "method",
+        "unscored_reason",
+        "tss_hr",
+        "tss_power",
+        "tss_pace",
+        "work_kj",
+    ):
         summary["load"].pop(key, None)
     for key in ("intensity_factor", "work_kj"):
         summary["power"].pop(key, None)
@@ -923,11 +970,80 @@ async def merge_activity_text_update(
     updated.summary_schema_version = SUMMARY_SCHEMA_VERSION
     updated.activity_summary = summary
 
-    _clear_derived_load_metrics(updated, summary)
-    threshold = _threshold_for_sport(thresholds, updated.sport)
-    summary["thresholds_used"] = _thresholds_used(profile, threshold)
-    _add_load_metrics(updated, summary, profile)
+    recompute_activity_load(updated, profile, thresholds)
     return ActivityTextUpdateResult(activity=updated, rejected_updates=rejected_updates)
+
+
+def recompute_activity_load(
+    activity: Activity, profile: AthleteProfile, thresholds: list[SportThreshold]
+) -> None:
+    summary = activity.activity_summary
+    _clear_derived_load_metrics(activity, summary)
+    threshold = _threshold_for_sport(thresholds, activity.sport)
+    summary["thresholds_used"] = _thresholds_used(profile, threshold)
+    _add_load_metrics(activity, summary, profile)
+
+
+def _apply_correction_metadata(
+    updated: Activity, fields: dict[str, Any], sport: str | None
+) -> None:
+    summary = updated.activity_summary
+    estimates = summary["estimates"]
+    if "activity_date" in fields:
+        _set_corrected_activity_date(updated, summary, fields["activity_date"])
+        estimates.pop("estimated_activity_date_confidence", None)
+    if "sport" in fields:
+        raw = updated.raw_extraction or {}
+        # Keep the athlete's chat correction separate from immutable device evidence.
+        raw["text_declared_sport"] = sport
+        updated.raw_extraction = raw
+        summary["session"]["sport"] = updated.sport
+        estimates.pop("estimated_sport", None)
+        estimates.pop("estimated_sport_confidence", None)
+    if "rpe" in fields:
+        summary["subjective"]["rpe_1_10"] = updated.rpe
+        estimates.pop("estimated_rpe_confidence", None)
+        if updated.duration_seconds and updated.rpe is not None:
+            summary["load"]["session_rpe_load"] = round(
+                updated.duration_seconds * updated.rpe / 60, 1
+            )
+    if "athlete_notes" in fields:
+        summary["subjective"]["athlete_notes"] = updated.athlete_notes
+        estimates.pop("estimated_athlete_notes_confidence", None)
+    if "fatigue_notes" in fields:
+        summary["subjective"]["fatigue_notes"] = updated.fatigue_notes
+    if "fueling_notes" in fields:
+        summary["fueling"]["notes"] = updated.fueling_notes
+
+
+def apply_activity_correction(
+    existing: Activity, correction: ActivityCorrection
+) -> tuple[Activity, list[str]]:
+    proposed = correction.model_dump(exclude_none=True, exclude={"activity_id", "sport"})
+    fields = {key: value for key, value in proposed.items() if getattr(existing, key) != value}
+    if (sport := correction.sport) is not None:
+        bucket = canonical_sport(sport)
+        declared = (existing.raw_extraction or {}).get("text_declared_sport")
+        prior = declared if isinstance(declared, str) else existing.declared_sport or existing.sport
+        if bucket != existing.sport or correction_discipline_key(
+            sport
+        ) != correction_discipline_key(prior):
+            fields["sport"] = bucket
+    if not fields:
+        return existing, []
+    if "activity_date" in fields:
+        verdict = _date_edit_verdict(existing, fields["activity_date"])
+        if verdict != "applied":
+            raise ActivityDateCorrectionError(verdict)
+    updated = existing.model_copy(deep=True)
+    # Apply the date separately so its previous value can be recorded in the evidence.
+    for field, value in fields.items():
+        if field != "activity_date":
+            setattr(updated, field, value)
+    updated.activity_summary = _activity_summary_for_update(existing)
+    updated.summary_schema_version = SUMMARY_SCHEMA_VERSION
+    _apply_correction_metadata(updated, fields, correction.sport)
+    return updated, sorted(fields)
 
 
 def _fueling_notes(extraction: ActivityTextExtraction) -> str | None:

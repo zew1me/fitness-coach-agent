@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import math
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import asdict, dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime, timedelta
 from functools import cache
 from itertools import pairwise
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from backend.engine.course_profile import (
     CourseProfile,
@@ -22,12 +22,21 @@ from backend.engine.course_profile import (
 from backend.engine.hrv import HRVSummary, summarize_hrv
 from backend.engine.sport import (
     UNKNOWN_SPORT,
+    SportConfidence,
+    SportResolution,
+    SportSource,
     canonical_sport,
     fit_sport_name,
     fit_sub_sport_name,
+    is_ambiguous_fit_sport,
+    is_unspecified_sport,
     resolve_sport,
+    resolve_sport_with_provenance,
 )
 from backend.engine.tss import normalized_power_from_records
+
+if TYPE_CHECKING:
+    from backend.models.training import PlanWorkout
 
 CYCLING_INFERRED_PACE_SEC_KM = 180
 MIN_RR_INTERVAL_MS = 300
@@ -141,6 +150,8 @@ _IGNORED_FIT_LABELS = frozenset({"", "invalid", "unknown"})
 _IGNORED_FIT_SPORTS = frozenset({"", "all", "invalid", "unknown"})
 _MIN_INTERVAL_LAPS = 2
 _MIN_WORK_POWER_SPREAD_LAPS = 2
+_MIN_STRENGTH_SETS_WITH_REPS = 2
+_FIT_REPETITIONS_INVALID = 0xFFFF  # Repetition count is a FIT uint16.
 
 
 @dataclass(frozen=True)
@@ -188,6 +199,32 @@ class FitSet:
         return {key: value for key, value in asdict(self).items() if value is not None}
 
 
+class SportCandidate(TypedDict):
+    """An upload-time hint, never authority to assign a sport or complete a workout."""
+
+    sport: Literal["strength"]
+    reason: Literal["sets", "planned_strength"]
+
+
+def planned_fit_sport_candidate(
+    activity_date: date, workouts: Iterable[PlanWorkout]
+) -> SportCandidate | None:
+    """Suggest strength for a dated ambiguous FIT; caller supplies the athlete's active plan.
+
+    Only consult the plan if the file did not already provide a sets candidate. Unlike
+    plan matching, the date must agree exactly: this is a hint, not a match.
+    """
+    if any(
+        workout.workout_date == activity_date
+        and workout.workout_type == "strength"
+        and workout.status == "scheduled"
+        and workout.actual_activity_id is None
+        for workout in workouts
+    ):
+        return {"sport": "strength", "reason": "planned_strength"}
+    return None
+
+
 @dataclass
 class ParsedActivity:
     """Structured activity data extracted from a workout activity file."""
@@ -211,8 +248,7 @@ class ParsedActivity:
     rr_intervals_ms: list[int] | None = None
     hrv_summary: HRVSummary | None = None
     utc_offset_seconds: int | None = None
-    # The source's own classification, kept so collapsing `sport` to an endurance bucket
-    # loses nothing downstream can use. FIT recordings only.
+    # Keep the file's own classification alongside the chosen endurance bucket.
     declared_sport: str | None = None
     sub_sport: str | None = None
     device_profile_name: str | None = None
@@ -220,6 +256,9 @@ class ParsedActivity:
     laps: list[FitLap] | None = None
     sets: list[FitSet] | None = None
     interval_summary: dict[str, Any] | None = None
+    sport_source: SportSource = "unknown"
+    sport_confidence: SportConfidence = "low"
+    sport_candidates: tuple[SportCandidate, ...] = ()
 
 
 @dataclass
@@ -234,6 +273,12 @@ class ParsedCourse:
     sport: str
     profile: CourseProfile
     name: str | None = None
+
+
+def _declared_type_resolution(sport: str, declaration: str | None) -> SportResolution:
+    return SportResolution(
+        sport, "unknown" if is_unspecified_sport(declaration) else "declared_type"
+    )
 
 
 @dataclass
@@ -280,18 +325,17 @@ class _GpxSummary:
         return not self.duration
 
     @property
-    def sport(self) -> str:
+    def sport_resolution(self) -> SportResolution:
         declared_bucket = canonical_sport(self.declared_sport)
         if declared_bucket is not None:
-            return declared_bucket
+            return _declared_type_resolution(declared_bucket, self.declared_sport)
         if self.duration and self.total_distance > 0:
             pace_sec_km = self.duration / (self.total_distance / 1000)
-            if pace_sec_km < CYCLING_INFERRED_PACE_SEC_KM:
-                return "cycling"
-            return "running"
+            sport = "cycling" if pace_sec_km < CYCLING_INFERRED_PACE_SEC_KM else "running"
+            return SportResolution(sport, "pace")
         # Pace inference needs time, and a course has none. Saying "running" here —
         # as this did — labelled every uploaded ride a run.
-        return UNKNOWN_SPORT
+        return SportResolution(UNKNOWN_SPORT, "unknown")
 
 
 def parse_gpx(file_path: str | Path) -> ParsedActivity | ParsedCourse:
@@ -302,9 +346,10 @@ def parse_gpx(file_path: str | Path) -> ParsedActivity | ParsedCourse:
         gpx = gpxpy.parse(f)
 
     summary = _extract_gpx_summary(gpx)
+    resolution = summary.sport_resolution
     if summary.is_course:
         return ParsedCourse(
-            sport=summary.sport,
+            sport=resolution.sport,
             profile=summarize_course(build_course_points(summary.segments)),
             name=summary.name,
         )
@@ -317,7 +362,7 @@ def parse_gpx(file_path: str | Path) -> ParsedActivity | ParsedCourse:
     rr_intervals = summary.rr_intervals
 
     return ParsedActivity(
-        sport=summary.sport,
+        sport=resolution.sport,
         activity_date=activity_date,
         started_at=summary.start_time,
         duration_seconds=duration,
@@ -339,6 +384,8 @@ def parse_gpx(file_path: str | Path) -> ParsedActivity | ParsedCourse:
         rr_intervals_ms=rr_intervals if rr_intervals else None,
         hrv_summary=summarize_hrv(rr_intervals) if rr_intervals else None,
         declared_sport=summary.declared_sport,
+        sport_source=resolution.source,
+        sport_confidence=resolution.confidence,
     )
 
 
@@ -505,10 +552,8 @@ class _FitSessionSummary:
         return fit_sport_name(self.sport) or UNKNOWN_SPORT
 
     @property
-    def resolved_sport(self) -> str:
-        # A recognised parent wins; the ambiguous `training` parent resolves through
-        # its `sub_sport` (gym sessions arrive as `training` + `strength_training`).
-        return resolve_sport(self.sport, self.sub_sport)
+    def sport_resolution(self) -> SportResolution:
+        return resolve_sport_with_provenance(self.sport, self.sub_sport)
 
     def set_start_time(self, value: Any) -> None:
         if isinstance(value, datetime) and (self.start_time is None or value < self.start_time):
@@ -583,10 +628,10 @@ def _extract_fit_session_summary(fit: Any) -> _FitSessionSummary:
                 sport=fit_sport_name(fields.get("sport")),
             )
         )
-        if "sport" in fields:
-            # Replace sport and sub_sport together so one session cannot borrow the
-            # ambiguous-parent evidence from another session in a multi-sport file.
-            summary.sport = str(fields["sport"]).lower()
+        if "sport" in fields or len(summary.sessions) == 1:
+            # Keep a lone sub_sport as evidence against a hint. Only a later session
+            # with an explicit parent can replace the pair, so evidence never mixes.
+            summary.sport = str(fields.get("sport", UNKNOWN_SPORT)).lower()
             summary.sub_sport = fit_sub_sport_name(fields.get("sub_sport"))
         for name, value in fields.items():
             if name in {"sport", "sub_sport"}:
@@ -718,7 +763,7 @@ def _fit_power_records(fit: Any) -> Iterator[tuple[datetime, int]]:
 def _fit_normalized_power(
     fit: Any, session: _FitSessionSummary, duration_seconds: int | None
 ) -> tuple[int | None, str | None]:
-    if len(session.sessions) != 1 or session.resolved_sport != "cycling":
+    if len(session.sessions) != 1 or session.sport_resolution.sport != "cycling":
         return None, None
     if session.normalized_power is not None and session.normalized_power > 0:
         return session.normalized_power, "fit_session"
@@ -1103,6 +1148,26 @@ def _extract_fit_sets(fit: Any) -> list[FitSet]:
     return sets
 
 
+def _fit_sport_candidates(
+    session: _FitSessionSummary, sets: Sequence[FitSet]
+) -> tuple[SportCandidate, ...]:
+    # Sets are file-wide, not attributed to individual sessions. Do not borrow another
+    # session's lifts or contradict a concrete discipline (even one bucketed as general).
+    if len(session.sessions) != 1 or not is_ambiguous_fit_sport(
+        session.declared_sport, session.sub_sport
+    ):
+        return ()
+    rep_sets = sum(
+        1
+        for fit_set in sets
+        if fit_set.set_type == "active"
+        and 0 < (fit_set.repetitions or 0) < _FIT_REPETITIONS_INVALID
+    )
+    if rep_sets >= _MIN_STRENGTH_SETS_WITH_REPS:
+        return ({"sport": "strength", "reason": "sets"},)
+    return ()
+
+
 def _lap_duration(lap: FitLap) -> float | None:
     """Best duration for one lap: positive timer time, else positive elapsed time.
 
@@ -1378,8 +1443,9 @@ def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
         if profile_name is not None and session_summary.device_profile_name is None:
             session_summary.device_profile_name = str(profile_name)
 
+    resolution = session_summary.sport_resolution
     return ParsedActivity(
-        sport=session_summary.resolved_sport,
+        sport=resolution.sport,
         activity_date=activity_date,
         started_at=session_summary.start_time,
         duration_seconds=duration,
@@ -1403,6 +1469,9 @@ def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
         laps=laps if laps else None,
         sets=sets if sets else None,
         interval_summary=interval_summary,
+        sport_source=resolution.source,
+        sport_confidence=resolution.confidence,
+        sport_candidates=_fit_sport_candidates(session_summary, sets),
     )
 
 
@@ -1455,8 +1524,10 @@ def parse_tcx(file_path: str | Path) -> ParsedActivity | ParsedCourse:
     rr_intervals = summary.rr_intervals
 
     activity_date = summary.start_time.date() if summary.start_time else date.today()
+    declared_sport = activity.attrib.get("Sport")
+    resolution = _declared_type_resolution(summary.sport, declared_sport)
     return ParsedActivity(
-        sport=summary.sport,
+        sport=resolution.sport,
         activity_date=activity_date,
         started_at=summary.start_time,
         duration_seconds=duration,
@@ -1469,7 +1540,9 @@ def parse_tcx(file_path: str | Path) -> ParsedActivity | ParsedCourse:
         max_hr_bpm=max(hr_values) if hr_values else None,
         rr_intervals_ms=rr_intervals if rr_intervals else None,
         hrv_summary=summarize_hrv(rr_intervals) if rr_intervals else None,
-        declared_sport=activity.attrib.get("Sport"),
+        declared_sport=declared_sport,
+        sport_source=resolution.source,
+        sport_confidence=resolution.confidence,
     )
 
 

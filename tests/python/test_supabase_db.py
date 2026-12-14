@@ -1093,6 +1093,37 @@ async def test_resolve_refuses_activity_already_linked_to_another_workout(
 
 
 @pytest.mark.asyncio
+async def test_guarded_rematch_checks_activity_revision_in_database(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    w1, _w2, activity_id = await _seed_two_workouts_and_activity(repo, unique_user)
+    old = await repo.get_activity(unique_user, activity_id)
+    current = await repo.update_activity(old.model_copy(update={"athlete_notes": "New revision"}))
+    assert old.updated_at is not None and current.updated_at != old.updated_at
+
+    with pytest.raises(PostgRESTAPIError) as exc:
+        await repo.match_plan_workout_to_activity(
+            user_id=unique_user,
+            workout_id=w1,
+            activity_id=activity_id,
+            completion_source="auto_matched",
+            expected_activity_updated_at=old.updated_at,
+        )
+    assert exc.value.code == "40001"
+    assert (await repo.get_activity(unique_user, activity_id)).planned_workout_id is None
+
+    workout = await repo.match_plan_workout_to_activity(
+        user_id=unique_user,
+        workout_id=w1,
+        activity_id=activity_id,
+        completion_source="auto_matched",
+        expected_activity_updated_at=current.updated_at,
+    )
+    assert workout.actual_activity_id == activity_id
+    assert (await repo.get_activity(unique_user, activity_id)).planned_workout_id == w1
+
+
+@pytest.mark.asyncio
 async def test_skip_does_not_clear_a_reverse_link_that_moved_on(
     repo: SupabaseRepository, unique_user: str
 ) -> None:
