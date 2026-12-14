@@ -41,11 +41,12 @@ export function readNotificationPreference():
 
 export function writeNotificationPreference(
   value: "enabled" | "disabled",
-): void {
+): boolean {
   try {
     localStorage.setItem(NOTIFICATION_PREFERENCE_STORAGE_KEY, value);
+    return true;
   } catch {
-    // ignore storage failures
+    return false;
   }
 }
 
@@ -63,11 +64,12 @@ export function readNotificationPromptDismissed(): boolean | undefined {
   }
 }
 
-export function writeNotificationPromptDismissed(): void {
+export function writeNotificationPromptDismissed(): boolean {
   try {
     localStorage.setItem(NOTIFICATION_PROMPT_DISMISSED_STORAGE_KEY, "true");
+    return true;
   } catch {
-    // ignore storage failures
+    return false;
   }
 }
 

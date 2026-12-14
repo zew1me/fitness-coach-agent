@@ -24,7 +24,10 @@ import {
   NotificationsProvider,
   useNotifications,
 } from "../../components/notifications-provider";
-import { NOTIFICATION_PREFERENCE_STORAGE_KEY } from "../../lib/notifications";
+import {
+  NOTIFICATION_PREFERENCE_STORAGE_KEY,
+  NOTIFICATION_PROMPT_DISMISSED_STORAGE_KEY,
+} from "../../lib/notifications";
 
 import { createLocalStorageMock } from "./test-utils";
 
@@ -309,5 +312,84 @@ describe("NotificationsProvider", () => {
     fireEvent.click(screen.getByRole("button", { name: "Trigger reply" }));
     expect(createdNotifications).toHaveLength(0);
     getItemSpy.mockRestore();
+  });
+
+  it.each([null, "enabled"])(
+    "keeps a failed opt-out when the readable stored preference is %s",
+    (storedPreference) => {
+      installMockNotification("granted");
+      setVisibility("hidden");
+      if (storedPreference !== null) {
+        localStorage.setItem(
+          NOTIFICATION_PREFERENCE_STORAGE_KEY,
+          storedPreference,
+        );
+      }
+      const setItemSpy = vi
+        .spyOn(localStorageMock, "setItem")
+        .mockImplementation(() => {
+          throw new Error("storage quota exceeded");
+        });
+
+      render(
+        <NotificationsProvider>
+          <Harness />
+        </NotificationsProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+      fireEvent.click(
+        screen.getByRole("menuitemcheckbox", { name: "Notifications: On" }),
+      );
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+
+      expect(
+        screen.getByRole("menuitemcheckbox", { name: "Notifications: Off" }),
+      ).not.toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Trigger reply" }));
+      expect(createdNotifications).toHaveLength(0);
+
+      // Once a new local choice is saved, changes from other tabs work again.
+      setItemSpy.mockRestore();
+      fireEvent.click(
+        screen.getByRole("menuitemcheckbox", { name: "Notifications: Off" }),
+      );
+      expect(localStorage.getItem(NOTIFICATION_PREFERENCE_STORAGE_KEY)).toBe(
+        "enabled",
+      );
+      act(() => {
+        localStorage.setItem(NOTIFICATION_PREFERENCE_STORAGE_KEY, "disabled");
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key: NOTIFICATION_PREFERENCE_STORAGE_KEY,
+            newValue: "disabled",
+          }),
+        );
+      });
+      expect(
+        screen.getByRole("menuitemcheckbox", { name: "Notifications: Off" }),
+      ).not.toBeNull();
+    },
+  );
+
+  it("keeps a prompt dismissed when the write fails but storage remains readable", () => {
+    vi.spyOn(localStorageMock, "setItem").mockImplementationOnce(() => {
+      throw new Error("storage quota exceeded");
+    });
+    render(
+      <NotificationsProvider>
+        <Harness />
+      </NotificationsProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    expect(
+      localStorage.getItem(NOTIFICATION_PROMPT_DISMISSED_STORAGE_KEY),
+    ).toBeNull();
+
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(screen.queryByTestId("notification-prompt")).toBeNull();
   });
 });

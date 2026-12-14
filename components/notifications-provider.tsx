@@ -205,27 +205,31 @@ export function NotificationsProvider({
   const toastIdRef = useRef(0);
   const pathnameRef = useRef<string | null>(pathname);
   const preferenceRef = useRef<NotificationPreference>(preference);
+  // A failed write can leave stale, readable storage. Keep the local choice
+  // authoritative for that key until a subsequent local write succeeds.
+  const preferenceWriteFailedRef = useRef(false);
+  const dismissalWriteFailedRef = useRef(false);
 
   const enabled = isNotificationsEnabled(permission, preference);
   const enabledRef = useRef(enabled);
 
   useEffect(() => {
     pathnameRef.current = pathname;
-    preferenceRef.current = preference;
     enabledRef.current = enabled;
-  }, [enabled, pathname, preference]);
+  }, [enabled, pathname]);
 
   useEffect(() => {
     const syncState = (): void => {
       const nextPermission = getNotificationPermission();
-      const storedPreference = readNotificationPreference();
-      const storedDismissed = readNotificationPromptDismissed();
-      const nextPreference =
-        storedPreference === undefined
-          ? preferenceRef.current
-          : storedPreference;
+      const storedPreference = preferenceWriteFailedRef.current
+        ? undefined
+        : readNotificationPreference();
+      const storedDismissed = dismissalWriteFailedRef.current
+        ? undefined
+        : readNotificationPromptDismissed();
       setPermission(nextPermission);
       if (storedPreference !== undefined) {
+        preferenceRef.current = storedPreference;
         setPreference(storedPreference);
       }
       if (storedDismissed !== undefined) {
@@ -233,7 +237,7 @@ export function NotificationsProvider({
       }
       enabledRef.current = isNotificationsEnabled(
         nextPermission,
-        nextPreference,
+        preferenceRef.current,
       );
       if (!enabledRef.current) {
         setToast(null);
@@ -255,6 +259,21 @@ export function NotificationsProvider({
     }
   }, [pathname]);
 
+  const savePreference = useCallback((next: "enabled" | "disabled"): void => {
+    preferenceWriteFailedRef.current = !writeNotificationPreference(next);
+    preferenceRef.current = next;
+    enabledRef.current = isNotificationsEnabled(
+      getNotificationPermission(),
+      next,
+    );
+    setPreference(next);
+  }, []);
+
+  const dismissPrompt = useCallback((): void => {
+    dismissalWriteFailedRef.current = !writeNotificationPromptDismissed();
+    setPromptDismissed(true);
+  }, []);
+
   const requestEnable =
     useCallback(async (): Promise<NotificationPermissionState> => {
       if (!isNotificationSupported()) {
@@ -262,38 +281,16 @@ export function NotificationsProvider({
         return "unsupported";
       }
 
-      const current = Notification.permission;
-      if (current === "granted") {
-        writeNotificationPreference("enabled");
-        writeNotificationPromptDismissed();
-        setPermission("granted");
-        setPreference("enabled");
-        setPromptDismissed(true);
-        return "granted";
-      }
-
-      if (current === "denied") {
-        writeNotificationPreference("disabled");
-        writeNotificationPromptDismissed();
-        setPermission("denied");
-        setPreference("disabled");
-        setPromptDismissed(true);
-        return "denied";
-      }
-
       try {
-        const result = await Notification.requestPermission();
+        const current = Notification.permission;
+        const result =
+          current === "default"
+            ? await Notification.requestPermission()
+            : current;
         setPermission(result);
-        if (result === "granted") {
-          writeNotificationPreference("enabled");
-          writeNotificationPromptDismissed();
-          setPreference("enabled");
-          setPromptDismissed(true);
-        } else if (result === "denied") {
-          writeNotificationPreference("disabled");
-          writeNotificationPromptDismissed();
-          setPreference("disabled");
-          setPromptDismissed(true);
+        if (result !== "default") {
+          savePreference(result === "granted" ? "enabled" : "disabled");
+          dismissPrompt();
         }
         return result;
       } catch {
@@ -301,20 +298,13 @@ export function NotificationsProvider({
         setPermission(fallback);
         return fallback;
       }
-    }, []);
+    }, [dismissPrompt, savePreference]);
 
   const disable = useCallback((): void => {
-    writeNotificationPreference("disabled");
-    writeNotificationPromptDismissed();
-    setPreference("disabled");
-    setPromptDismissed(true);
+    savePreference("disabled");
+    dismissPrompt();
     setToast(null);
-  }, []);
-
-  const dismissPrompt = useCallback((): void => {
-    writeNotificationPromptDismissed();
-    setPromptDismissed(true);
-  }, []);
+  }, [dismissPrompt, savePreference]);
 
   const notifyCoachReply = useCallback(
     (options?: NotifyCoachReplyOptions): void => {
