@@ -37,6 +37,25 @@ from postgrest.exceptions import APIError as PostgRESTAPIError
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from backend.config import settings
+from backend.engine.banister import (
+    DEFAULT_BASELINE_PERFORMANCE,
+    DEFAULT_K_FATIGUE,
+    DEFAULT_K_FITNESS,
+    DEFAULT_PROJECTION_DAYS,
+    DEFAULT_TAU_FATIGUE_DAYS,
+    DEFAULT_TAU_FITNESS_DAYS,
+    MAX_DAILY_TSS,
+    MAX_K_FATIGUE,
+    MAX_K_FITNESS,
+    MAX_PROJECTION_DAYS,
+    MAX_TAU_FATIGUE_DAYS,
+    MAX_TAU_FITNESS_DAYS,
+    MIN_TAU_FATIGUE_DAYS,
+    MIN_TAU_FITNESS_DAYS,
+    BanisterParams,
+    DailyLoad,
+    model_banister,
+)
 from backend.engine.gpx_parser import (
     MAX_SERIALIZED_FIT_LAPS,
     MAX_SERIALIZED_FIT_SETS,
@@ -46,6 +65,21 @@ from backend.engine.gpx_parser import (
     parse_gpx,
     parse_tcx,
 )
+from backend.engine.hrv_baseline import (
+    DEFAULT_BASELINE_WINDOW_DAYS,
+    DEFAULT_ROLLING_WINDOW_DAYS,
+    MAX_BASELINE_WINDOW_DAYS,
+    MAX_RMSSD_MS,
+    MAX_ROLLING_WINDOW_DAYS,
+    MIN_BASELINE_WINDOW_DAYS,
+    MIN_RMSSD_MS,
+    MIN_ROLLING_WINDOW_DAYS,
+    HrvBaselineConfig,
+    HrvReading,
+    analyze_hrv_baseline,
+)
+from backend.engine.periodization import PlanSkeleton
+from backend.engine.sport import normalize_sport
 from backend.logging_config import configure_logging
 from backend.models.athlete import (
     AthleteProfile as _AthleteProfile,
@@ -78,7 +112,14 @@ from backend.models.chat import (
     ChatTurnLeaseRequest,
 )
 from backend.models.storage import PresignUploadRequest
-from backend.models.training import Activity, Goal, PlanWorkout, TrainingPlan
+from backend.models.training import (
+    Activity,
+    DailyLoadSnapshot,
+    Goal,
+    PlanLoadPrescription,
+    PlanWorkout,
+    TrainingPlan,
+)
 from backend.repos.intervals_repo import IntervalsRepositoryNotConfiguredError
 from backend.repos.oauth_repo_base import OAuthRepositoryNotConfiguredError
 from backend.repos.strava_repo import StravaRepositoryNotConfiguredError
@@ -115,6 +156,7 @@ from backend.services.intervals import (
     IntervalsSyncError,
     map_intervals_activity,
 )
+from backend.services.plan_composer import PlanComposerPolicy, TrainingModel
 from backend.services.r2 import R2Service
 from backend.services.strava import (
     STRAVA_SYNC_MAX_DAYS,
@@ -309,7 +351,6 @@ intervals_service = IntervalsOAuthService()
 strava_service = StravaOAuthService()
 r2_service = R2Service()
 
-RECOVERY_WEEK_AGE_BREAKPOINT = 40
 
 # Strava's API agreement for this integration excludes imported activity data
 # from AI processing. Keep that policy at the engine boundary: calendar/profile
@@ -369,9 +410,9 @@ async def _get_activity_for_ai(user_id: str, activity_id: str) -> Activity:
     return activity
 
 
-async def _sanitize_plan_workouts_for_ai(
-    user_id: str, workouts: list[PlanWorkout]
-) -> list[PlanWorkout]:
+async def _sanitize_plan_workouts_for_ai[WorkoutT: (PlanWorkout, PlanLoadPrescription)](
+    user_id: str, workouts: list[WorkoutT]
+) -> list[WorkoutT]:
     """Remove Strava-linked state before plan-workout data reaches an agent.
 
     New Strava imports are never auto-matched (see
@@ -386,14 +427,14 @@ async def _sanitize_plan_workouts_for_ai(
             if workout.actual_activity_id is not None
         }
     )
-    activities = await repo.get_activities_by_ids(user_id, activity_ids)
+    activities = await repo.get_activities_by_ids(user_id, activity_ids) if activity_ids else []
     excluded_ids = {
         activity.id
         for activity in activities
         if activity.id is not None and not _is_activity_visible_to_ai(activity)
     }
 
-    sanitized: list[PlanWorkout] = []
+    sanitized: list[WorkoutT] = []
     for workout in workouts:
         orphaned_auto_match = (
             workout.completion_source == "auto_matched" and workout.actual_activity_id is None
@@ -1772,6 +1813,380 @@ async def estimate_thresholds_endpoint(
     raise HTTPException(status_code=400, detail="Insufficient data for threshold estimation.")
 
 
+_BANISTER_MAX_REPO_LOOKBACK_DAYS = 365
+_BANISTER_LOOKBACK_TAU_MULTIPLIER = 4
+
+
+class BanisterDailyLoadInput(BaseModel):
+    load_date: date
+    tss: float = Field(ge=0, le=MAX_DAILY_TSS)
+
+
+class ModelBanisterRequest(BaseModel):
+    daily_loads: list[BanisterDailyLoadInput] | None = None
+    planned_loads: list[BanisterDailyLoadInput] | None = None
+    as_of_date: date | None = None
+    sport: str | None = None
+    tau_fitness_days: float | None = Field(
+        default=None, ge=MIN_TAU_FITNESS_DAYS, le=MAX_TAU_FITNESS_DAYS
+    )
+    tau_fatigue_days: float | None = Field(
+        default=None, ge=MIN_TAU_FATIGUE_DAYS, le=MAX_TAU_FATIGUE_DAYS
+    )
+    k_fitness: float | None = Field(default=None, gt=0, le=MAX_K_FITNESS)
+    k_fatigue: float | None = Field(default=None, gt=0, le=MAX_K_FATIGUE)
+    baseline_performance: float | None = None
+    projection_days: int | None = Field(default=None, ge=0, le=MAX_PROJECTION_DAYS)
+
+
+def _resolve_banister_params(payload: ModelBanisterRequest) -> BanisterParams:
+    return BanisterParams(
+        tau_fitness_days=(
+            payload.tau_fitness_days
+            if payload.tau_fitness_days is not None
+            else DEFAULT_TAU_FITNESS_DAYS
+        ),
+        tau_fatigue_days=(
+            payload.tau_fatigue_days
+            if payload.tau_fatigue_days is not None
+            else DEFAULT_TAU_FATIGUE_DAYS
+        ),
+        k_fitness=payload.k_fitness if payload.k_fitness is not None else DEFAULT_K_FITNESS,
+        k_fatigue=payload.k_fatigue if payload.k_fatigue is not None else DEFAULT_K_FATIGUE,
+        baseline_performance=(
+            payload.baseline_performance
+            if payload.baseline_performance is not None
+            else DEFAULT_BASELINE_PERFORMANCE
+        ),
+    )
+
+
+async def _resolve_banister_loads(
+    payload: ModelBanisterRequest,
+    user_id: str,
+    params: BanisterParams,
+) -> tuple[list[DailyLoad], date | None]:
+    if payload.daily_loads is not None:
+        return [
+            DailyLoad(item.load_date, item.tss) for item in payload.daily_loads
+        ], payload.as_of_date
+
+    as_of = payload.as_of_date or date.today()
+    lookback_days = min(
+        _BANISTER_MAX_REPO_LOOKBACK_DAYS,
+        round(params.tau_fitness_days * _BANISTER_LOOKBACK_TAU_MULTIPLIER),
+    )
+    if lookback_days > (as_of - date.min).days:
+        raise HTTPException(
+            status_code=422,
+            detail=f"as_of_date is too early for the {lookback_days}-day training load lookback.",
+        )
+    since = as_of - timedelta(days=lookback_days)
+    sport = normalize_sport(payload.sport)
+    try:
+        daily_tss = await repo.get_daily_activity_tss(
+            user_id,
+            since=since,
+            through=as_of,
+            sport=sport,
+            exclude_sources=_AI_EXCLUDED_ACTIVITY_SOURCES,
+        )
+    except RepositoryNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:  # PostgREST errors use the centralized SQLSTATE handler.
+        logger.exception("banister load input read unavailable user_id=%s", user_id)
+        raise HTTPException(status_code=503, detail="Unable to read training load inputs.") from exc
+
+    if not daily_tss:
+        raise HTTPException(
+            status_code=422,
+            detail="No recorded training load found in the lookback window to model Banister "
+            "performance.",
+        )
+    return [DailyLoad(load_date=day, tss=tss) for day, tss in daily_tss.items()], as_of
+
+
+@app.post("/api/engine/model-banister")
+async def model_banister_endpoint(
+    payload: ModelBanisterRequest,
+    user_context: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    """Model fitness, fatigue, performance and taper timing with the Banister recurrence."""
+    params = _resolve_banister_params(payload)
+    try:
+        params.validate()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    projection_days = (
+        payload.projection_days if payload.projection_days is not None else DEFAULT_PROJECTION_DAYS
+    )
+    loads, as_of = await _resolve_banister_loads(payload, user_context.user_id, params)
+    planned = [DailyLoad(item.load_date, item.tss) for item in (payload.planned_loads or ())]
+    try:
+        analysis = model_banister(
+            loads,
+            as_of,
+            params,
+            planned_loads=planned,
+            projection_days=projection_days,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return analysis.to_dict()
+
+
+class PowerSegmentInput(BaseModel):
+    duration_seconds: float = Field(gt=0)
+    power_watts: float = Field(ge=0, le=3000)
+    label: str | None = None
+
+
+class AnalyzeWPrimeBalanceRequest(BaseModel):
+    # Wider request ceilings than the engine's physiological plausibility bounds so values
+    # outside realistic CP/W' ranges get the engine's athlete-readable 422 message.
+    cp_watts: float = Field(gt=0, le=3000)
+    w_prime_joules: float = Field(gt=0, le=200_000)
+    segments: list[PowerSegmentInput] | None = None
+    power_stream: list[float] | None = None
+    sample_interval_seconds: float | None = Field(default=None, gt=0, le=60)
+
+
+@app.post("/api/engine/analyze-w-prime-balance")
+async def analyze_w_prime_balance_endpoint(
+    payload: AnalyzeWPrimeBalanceRequest,
+    _: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    """Simulate Skiba W' balance over workout segments or a uniformly sampled power stream."""
+    from backend.engine.w_prime_balance import (
+        DEFAULT_SAMPLE_INTERVAL_SECONDS,
+        PowerSegment,
+        compute_w_prime_stream,
+        simulate_w_prime_segments,
+    )
+
+    has_segments = bool(payload.segments)
+    has_stream = bool(payload.power_stream)
+    if has_segments == has_stream:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide either non-empty segments or power_stream, not both.",
+        )
+
+    logger.info(
+        "analyze w_prime_balance mode=%s cp_watts=%s",
+        "segments" if has_segments else "stream",
+        payload.cp_watts,
+    )
+    try:
+        if payload.segments:
+            simulation = simulate_w_prime_segments(
+                [
+                    PowerSegment(
+                        duration_seconds=segment.duration_seconds,
+                        power_watts=segment.power_watts,
+                        label=segment.label,
+                    )
+                    for segment in payload.segments
+                ],
+                payload.cp_watts,
+                payload.w_prime_joules,
+            )
+            return simulation.to_dict()
+
+        interval = (
+            DEFAULT_SAMPLE_INTERVAL_SECONDS
+            if payload.sample_interval_seconds is None
+            else payload.sample_interval_seconds
+        )
+        analysis = compute_w_prime_stream(
+            payload.power_stream or [],
+            payload.cp_watts,
+            payload.w_prime_joules,
+            sample_interval_seconds=interval,
+        )
+        return analysis.to_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+_HRV_LOOKBACK_BUFFER_DAYS = 7
+_HRV_LIMIT_BUFFER_DAYS = 14
+
+
+class HrvReadingInput(BaseModel):
+    log_date: date
+    # Ceiling matches backend.engine.hrv_baseline.MAX_RMSSD_MS and rejects non-finite values.
+    rmssd_ms: float = Field(gt=0, le=MAX_RMSSD_MS)
+
+
+class AnalyzeHrvBaselineRequest(BaseModel):
+    readings: list[HrvReadingInput] | None = None
+    as_of_date: date | None = None
+    baseline_window_days: int | None = Field(
+        default=None, ge=MIN_BASELINE_WINDOW_DAYS, le=MAX_BASELINE_WINDOW_DAYS
+    )
+    rolling_window_days: int | None = Field(
+        default=None, ge=MIN_ROLLING_WINDOW_DAYS, le=MAX_ROLLING_WINDOW_DAYS
+    )
+
+
+@app.post("/api/engine/analyze-hrv-baseline")
+async def analyze_hrv_baseline_endpoint(
+    payload: AnalyzeHrvBaselineRequest,
+    user_context: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    """Compute personal ln(RMSSD) baseline z-scores, SWC bounds, and time-aware EWMAs."""
+    baseline_days = payload.baseline_window_days or DEFAULT_BASELINE_WINDOW_DAYS
+    rolling_days = payload.rolling_window_days or DEFAULT_ROLLING_WINDOW_DAYS
+
+    if payload.readings:
+        readings = [HrvReading(item.log_date, item.rmssd_ms) for item in payload.readings]
+    else:
+        limit = baseline_days + rolling_days + _HRV_LIMIT_BUFFER_DAYS
+        # Bound both ends only when the caller targets an explicit historical as_of_date;
+        # when omitted, limiting valid HRV rows without a today-based floor preserves the full
+        # baseline window even after a multi-week logging gap or for UTC+ local dates.
+        since = (
+            payload.as_of_date
+            - timedelta(days=baseline_days + rolling_days + _HRV_LOOKBACK_BUFFER_DAYS)
+            if payload.as_of_date is not None
+            else None
+        )
+        logs = await repo.list_recovery_logs(
+            user_context.user_id,
+            since=since,
+            through=payload.as_of_date,
+            hrv_ms_range=(MIN_RMSSD_MS, MAX_RMSSD_MS),
+            limit=limit,
+        )
+        readings = [HrvReading(log.log_date, log.hrv_ms) for log in logs if log.hrv_ms is not None]
+
+    if not readings:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "No HRV readings found to analyze. Log daily RMSSD values or provide "
+                "readings directly."
+            ),
+        )
+
+    config = HrvBaselineConfig(
+        as_of_date=payload.as_of_date,
+        baseline_window_days=baseline_days,
+        rolling_window_days=rolling_days,
+    )
+    try:
+        analysis = analyze_hrv_baseline(readings, config)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return analysis.to_dict()
+
+
+class HalfSummaryInput(BaseModel):
+    avg_power_watts: float = Field(gt=0, le=2000)
+    avg_hr_bpm: float = Field(ge=30, le=240)
+
+
+class PowerHrSegmentInput(BaseModel):
+    duration_seconds: float = Field(gt=0, le=86400)
+    avg_power_watts: float = Field(gt=0, le=2000)
+    avg_hr_bpm: float = Field(ge=30, le=240)
+
+
+class DecouplingSessionInput(BaseModel):
+    avg_power_watts: float = Field(gt=0, le=2000)
+    decoupling_pct: float = Field(gt=-100, le=500)
+    duration_seconds: float = Field(gt=0, le=86400)
+
+
+class AnalyzeAerobicDecouplingRequest(BaseModel):
+    first_half: HalfSummaryInput | None = None
+    second_half: HalfSummaryInput | None = None
+    total_duration_seconds: float | None = Field(default=None, gt=0, le=86400)
+    segments: list[PowerHrSegmentInput] | None = None
+    sessions: list[DecouplingSessionInput] | None = None
+
+
+def _validate_aerobic_decoupling_request(payload: AnalyzeAerobicDecouplingRequest) -> None:
+    if (payload.first_half is None) != (payload.second_half is None):
+        raise HTTPException(
+            status_code=422,
+            detail="Provide both first_half and second_half together.",
+        )
+    has_halves = payload.first_half is not None and payload.second_half is not None
+    has_segments = bool(payload.segments)
+    has_sessions = bool(payload.sessions)
+    if has_halves and has_segments:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide either first_half/second_half or segments, not both.",
+        )
+    if not (has_halves or has_segments or has_sessions):
+        raise HTTPException(
+            status_code=422,
+            detail="Provide first_half and second_half, segments, or sessions.",
+        )
+
+
+@app.post("/api/engine/analyze-aerobic-decoupling")
+async def analyze_aerobic_decoupling_endpoint(
+    payload: AnalyzeAerobicDecouplingRequest,
+    _: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    """Compute session aerobic decoupling, HR-power slope, and multi-session LT1 estimate."""
+    from backend.engine.aerobic_decoupling import (
+        DecouplingSession,
+        HalfSummary,
+        PowerHrSegment,
+        analyze_half_decoupling,
+        analyze_segment_decoupling,
+        estimate_lt1_from_decoupling,
+    )
+
+    _validate_aerobic_decoupling_request(payload)
+
+    session_decoupling: dict[str, object] | None = None
+    hr_power_regression: dict[str, object] | None = None
+    lt1_estimate: dict[str, object] | None = None
+
+    try:
+        if payload.first_half is not None and payload.second_half is not None:
+            decoupling = analyze_half_decoupling(
+                HalfSummary(payload.first_half.avg_power_watts, payload.first_half.avg_hr_bpm),
+                HalfSummary(payload.second_half.avg_power_watts, payload.second_half.avg_hr_bpm),
+                total_duration_seconds=payload.total_duration_seconds,
+            )
+            session_decoupling = decoupling.to_dict()
+        elif payload.segments:
+            segment_analysis = analyze_segment_decoupling(
+                [
+                    PowerHrSegment(s.duration_seconds, s.avg_power_watts, s.avg_hr_bpm)
+                    for s in payload.segments
+                ]
+            )
+            session_decoupling = segment_analysis.session_decoupling.to_dict()
+            if segment_analysis.hr_power_regression is not None:
+                hr_power_regression = segment_analysis.hr_power_regression.to_dict()
+
+        if payload.sessions:
+            lt1 = estimate_lt1_from_decoupling(
+                [
+                    DecouplingSession(s.avg_power_watts, s.decoupling_pct, s.duration_seconds)
+                    for s in payload.sessions
+                ]
+            )
+            lt1_estimate = lt1.to_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return {
+        "session_decoupling": session_decoupling,
+        "hr_power_regression": hr_power_regression,
+        "lt1_estimate": lt1_estimate,
+    }
+
+
 class RecalibrateThresholdsRequest(BaseModel):
     pass
 
@@ -2806,6 +3221,273 @@ def _build_fitness_metrics(
     return metrics
 
 
+# Activities read to learn the athlete's own TSS-per-hour density. 42 days matches
+# the CTL window; the limit bounds the read for very high-volume athletes.
+_LOAD_DENSITY_LOOKBACK_DAYS = 42
+_LOAD_DENSITY_ACTIVITY_LIMIT = 60
+# Weekly hours assumed when the athlete has stated none (the long-standing default).
+_DEFAULT_WEEKLY_HOURS = 6.0
+# Weeks of guide targets surfaced to the coach: two 3:1 blocks, so a coach asked for a
+# 6-8 week plan sees the pattern repeat instead of treating week 4 as the end.
+_SUMMARY_PROGRESSION_WEEKS = 8
+# Plan weeks graded against the ramp. Workout dates are unbounded (an exact plan caps
+# only its entry count), so the weekly grade must not grow with the date span; a year
+# covers any realistic build.
+_LOAD_CHECK_MAX_WEEKS = 52
+# Exact schedules may pack the entire request quota into one week. Read one
+# extra row to detect truncation rather than grading a partial schedule.
+_MAX_EXPLICIT_PLAN_WORKOUTS = 366
+_LOAD_CHECK_ROW_LIMIT = _MAX_EXPLICIT_PLAN_WORKOUTS + 1
+# Sports and workout types that legitimately carry no endurance TSS target.
+_UNSCORED_OK_SPORTS = frozenset({"strength", "yoga", "mobility"})
+_UNSCORED_OK_WORKOUT_TYPES = frozenset({"rest", "strength", "mobility"})
+
+
+def _expects_tss(sport: str, workout_type: str) -> bool:
+    from backend.engine.sport import canonical_sport
+
+    return (
+        workout_type not in _UNSCORED_OK_WORKOUT_TYPES
+        and canonical_sport(sport) not in _UNSCORED_OK_SPORTS
+    )
+
+
+@dataclass(frozen=True)
+class _LoadInputs:
+    """Athlete facts the Load Calibration ramp needs (issue #631)."""
+
+    current_ctl: float
+    has_load: bool
+    target_ctl: float | None
+    available_hours: float
+    tss_per_hour: float | None
+
+
+async def _load_density(user_id: str) -> float | None:
+    from backend.engine.load_progression import observed_tss_per_hour
+
+    cutoff = datetime.now(UTC).date() - timedelta(days=_LOAD_DENSITY_LOOKBACK_DAYS)
+    try:
+        samples = await repo.list_activity_load_samples(
+            user_id,
+            since=cutoff,
+            limit=_LOAD_DENSITY_ACTIVITY_LIMIT,
+            exclude_sources=_AI_EXCLUDED_ACTIVITY_SOURCES,
+        )
+    except PostgRESTAPIError as exc:
+        # Density is optional: connection/pool outages use the default, unlike
+        # unexpected API errors which must reach the shared handler.
+        if exc.code not in {"PGRST000", "PGRST001", "PGRST002", "PGRST003"}:
+            raise
+        logger.warning("load density unavailable user_id=%s; using default", user_id, exc_info=True)
+        return None
+    except httpx.HTTPError:
+        logger.warning("load density unavailable user_id=%s; using default", user_id, exc_info=True)
+        return None
+    return observed_tss_per_hour(samples)
+
+
+def _load_inputs(
+    *,
+    profile: _AthleteProfile,
+    schedule: ScheduleAvailability | None,
+    latest_load: DailyLoadSnapshot | None,
+    target_ctl: float | None,
+    tss_per_hour: float | None,
+) -> _LoadInputs:
+    from backend.engine.load_progression import effective_weekly_hours
+
+    hours = effective_weekly_hours(
+        profile.weekly_available_hours, schedule.weekly_pattern if schedule else None
+    )
+    return _LoadInputs(
+        current_ctl=latest_load.ctl if latest_load else 0.0,
+        has_load=latest_load is not None,
+        target_ctl=target_ctl,
+        available_hours=hours if hours is not None else _DEFAULT_WEEKLY_HOURS,
+        tss_per_hour=tss_per_hour,
+    )
+
+
+async def _summary_load_progression(
+    inputs: _LoadInputs, active_plan: TrainingPlan | None, goals: list[Goal], snapshot_date: date
+) -> dict[str, object]:
+    """Ramp guidance for the coach: band, maintenance, availability, next block."""
+    from backend.engine.load_progression import plan_load_progression
+
+    result = plan_load_progression(
+        current_ctl=inputs.current_ctl,
+        target_ctl=inputs.target_ctl,
+        available_hours=inputs.available_hours,
+        weeks=_SUMMARY_PROGRESSION_WEEKS,
+        tss_per_hour=inputs.tss_per_hour,
+    ).to_dict()
+    if active_plan is not None:
+        check = await _active_plan_load_check(active_plan, inputs, goals, snapshot_date)
+        if check is not None:
+            result["active_plan_load_check"] = check
+    return result
+
+
+def _has_complete_load_window(
+    workouts: list[PlanLoadPrescription], start: date, end: date, *, composed: bool
+) -> bool:
+    if not workouts:
+        return False
+    expected_days = (end - start).days + 1
+    return not composed or (
+        len(workouts) == expected_days and len({w.workout_date for w in workouts}) == expected_days
+    )
+
+
+async def _optional_plan_prescriptions(
+    user_id: str, plan_id: str, start: date, end: date
+) -> list[PlanLoadPrescription] | None:
+    try:
+        # The active plan has already been scoped to this athlete. Read only the
+        # prescriptions inside the forecast, not whole workouts or phase targets.
+        workouts = await repo.list_plan_load_prescriptions(
+            plan_id, start=start, end=end, limit=_LOAD_CHECK_ROW_LIMIT
+        )
+        if len(workouts) >= _LOAD_CHECK_ROW_LIMIT:
+            return None
+        return await _sanitize_plan_workouts_for_ai(user_id, workouts)
+    except PostgRESTAPIError as exc:
+        # This read only provides an optional grade: preserve the summary during
+        # connection/pool outages while propagating unexpected API errors.
+        if exc.code not in {"PGRST000", "PGRST001", "PGRST002", "PGRST003"}:
+            raise
+        logger.warning("active plan load check unavailable plan_id=%s", plan_id, exc_info=True)
+        return None
+    except httpx.HTTPError:
+        logger.warning("active plan load check unavailable plan_id=%s", plan_id, exc_info=True)
+        return None
+
+
+async def _baseline_has_unaccounted_activity(user_id: str, start: date, end: date) -> bool:
+    if start > end:
+        return False
+    try:
+        return await repo.has_activities_between(
+            user_id, start=start, end=end, exclude_sources=_AI_EXCLUDED_ACTIVITY_SOURCES
+        )
+    except PostgRESTAPIError as exc:
+        # The forecast is optional and must fail closed if this guard is unavailable.
+        # Unexpected API errors retain the shared error contract.
+        if exc.code not in {"PGRST000", "PGRST001", "PGRST002", "PGRST003"}:
+            raise
+        logger.warning("activity baseline check unavailable user_id=%s", user_id, exc_info=True)
+        return True
+    except httpx.HTTPError:
+        logger.warning("activity baseline check unavailable user_id=%s", user_id, exc_info=True)
+        return True
+
+
+async def _active_plan_load_check(
+    plan: TrainingPlan, inputs: _LoadInputs, goals: list[Goal], snapshot_date: date
+) -> dict[str, object] | None:
+    from backend.engine.load_progression import DAYS_PER_WEEK, assess_planned_weeks
+
+    # Project only from an observed baseline that adjoins the forecast window. A gap
+    # (a stale snapshot, or a plan starting later) has unknown load and decay, so it
+    # would be guessed rather than projected. A snapshot already includes its own day.
+    start = max(date.today(), plan.start_date, snapshot_date + timedelta(days=1))
+    generation = plan.generation_context or {}
+    composed = generation.get("plan_mode") != "explicit" and "training_model" in generation
+    # Composed skeletons have an exclusive end day and emit a row for each day,
+    # including rest. Exact plans can legitimately have gaps.
+    plan_last_day = plan.end_date - timedelta(days=int(composed))
+    if plan.id is None or start > plan_last_day or start != snapshot_date + timedelta(days=1):
+        return None
+    plan_start = plan.start_date
+    first_week, first_day = divmod((start - plan_start).days, DAYS_PER_WEEK)
+    horizon_end = plan_start + timedelta(
+        days=(first_week + _LOAD_CHECK_MAX_WEEKS) * DAYS_PER_WEEK - 1
+    )
+    forecast_end = min(plan_last_day, horizon_end)
+    if await _baseline_has_unaccounted_activity(
+        plan.user_id, start, min(date.today(), forecast_end)
+    ):
+        return None
+    workouts = await _optional_plan_prescriptions(plan.user_id, plan.id, start, forecast_end)
+    if workouts is None:
+        return None
+    # Adjust replaces rows in separate requests. Don't grade the gap between
+    # delete and insert as rest or publish a grade after a partial failure.
+    empty_exact_horizon = not workouts and not composed and plan_last_day > forecast_end
+    if not empty_exact_horizon and not _has_complete_load_window(
+        workouts, start, forecast_end, composed=composed
+    ):
+        return None
+    # If the plan crosses the horizon, include the intervening days as the
+    # projection did before the database read itself was bounded.
+    end = forecast_end if plan_last_day > forecast_end else max(w.workout_date for w in workouts)
+    # Work completed after the snapshot carries load the baseline does not include yet
+    # (resolving a workout does not recompute CTL, and an athlete-confirmed one may
+    # have no activity). Counting it as zero would project a drop; wait for the
+    # snapshot to cover it. Only the graded horizon matters; skipped workouts really
+    # are zero load.
+    if any(w.status == "completed" or w.actual_activity_id is not None for w in workouts):
+        return None
+    last_week, last_day = divmod((end - plan_start).days, DAYS_PER_WEEK)
+    weekly = [0.0] * (last_week - first_week + 1)
+    week_days = [DAYS_PER_WEEK] * len(weekly)
+    week_days[0] -= first_day
+    week_days[-1] -= DAYS_PER_WEEK - 1 - last_day
+    unscored = 0
+    for workout in workouts:
+        if workout.status != "scheduled" or workout.actual_activity_id is not None:
+            continue
+        week = (workout.workout_date - plan_start).days // DAYS_PER_WEEK - first_week
+        weekly[week] += workout.target_tss or 0.0
+        unscored += int(
+            workout.target_tss is None and _expects_tss(workout.sport, workout.workout_type)
+        )
+    target_ctl = next((g.target_ctl for g in goals if g.id == plan.target_goal_id), None)
+    return assess_planned_weeks(
+        weekly,
+        current_ctl=inputs.current_ctl,
+        target_ctl=target_ctl,
+        available_hours=inputs.available_hours,
+        tss_per_hour=inputs.tss_per_hour,
+        unscored_sessions=unscored,
+        week_days=week_days,
+    )
+
+
+def _explicit_plan_load_check(
+    entries: list[ExplicitPlanWorkoutRequest], *, start: date, inputs: _LoadInputs
+) -> dict[str, object] | None:
+    """Grade a hand-written plan's weekly TSS against the ramp band (same-turn feedback)."""
+    from backend.engine.load_progression import DAYS_PER_WEEK, assess_planned_weeks
+
+    if not inputs.has_load or not entries:
+        return None
+    # The plan ends on its last workout, so its final week may be shorter than seven
+    # days; grade it the same way the active-plan check grades the saved plan, and
+    # stop at the same horizon.
+    horizon_end = start + timedelta(days=_LOAD_CHECK_MAX_WEEKS * DAYS_PER_WEEK - 1)
+    end = min(max(e.workout_date for e in entries), horizon_end)
+    last_week, last_day = divmod((end - start).days, DAYS_PER_WEEK)
+    totals = [0.0] * (last_week + 1)
+    week_days = [DAYS_PER_WEEK] * last_week + [last_day + 1]
+    unscored = 0
+    for entry in (e for e in entries if e.workout_date <= end):
+        if entry.target_tss is not None:
+            totals[(entry.workout_date - start).days // DAYS_PER_WEEK] += entry.target_tss
+        elif _expects_tss(entry.sport, entry.workout_type):
+            unscored += 1
+    return assess_planned_weeks(
+        totals,
+        current_ctl=inputs.current_ctl,
+        target_ctl=inputs.target_ctl,
+        available_hours=inputs.available_hours,
+        tss_per_hour=inputs.tss_per_hour,
+        unscored_sessions=unscored,
+        week_days=week_days,
+    )
+
+
 _SUMMARY_RECENT_RECOVERY_LIMIT = 7
 _SUMMARY_HRV_LOOKBACK_LIMIT = 35
 
@@ -2840,6 +3522,18 @@ async def get_athlete_summary(
 
     age = profile.age
     ctl_ceiling = estimate_ctl_ceiling(age, profile.biological_sex or "not_specified")
+    load_progression = None
+    if latest_load is not None:
+        load_inputs = _load_inputs(
+            profile=profile,
+            schedule=schedule,
+            latest_load=latest_load,
+            target_ctl=next((g.target_ctl for g in goals if g.target_ctl is not None), None),
+            tss_per_hour=await _load_density(user_id),
+        )
+        load_progression = await _summary_load_progression(
+            load_inputs, active_plan, goals, latest_load.snapshot_date
+        )
 
     logger.debug(
         "athlete summary assembled user_id=%s state=%s thresholds=%d goals=%d has_load=%s",
@@ -2856,6 +3550,7 @@ async def get_athlete_summary(
         "fitness_metrics": _build_fitness_metrics(profile, thresholds),
         "goals": [g.model_dump(mode="json") for g in goals],
         "current_load": latest_load.model_dump(mode="json") if latest_load else None,
+        "load_progression": load_progression,
         "recent_recovery": [r.model_dump(mode="json") for r in recent_recovery],
         "hrv_history": hrv_history,
         "data_changes": data_changes,
@@ -3313,7 +4008,7 @@ class GeneratePlanStructureRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1)
     training_model: TrainingModelRequest = "auto"
     workouts: list[ExplicitPlanWorkoutRequest] | None = Field(
-        default=None, min_length=1, max_length=366
+        default=None, min_length=1, max_length=_MAX_EXPLICIT_PLAN_WORKOUTS
     )
 
 
@@ -3459,18 +4154,78 @@ async def _persist_training_plan_with_workouts(
     return persisted_plan, persisted_workouts
 
 
-async def _load_plan_composition_inputs(
-    user_id: str, *, start: date, end: date
-) -> tuple[ScheduleAvailability | None, list[ScheduleOverride]]:
+async def _load_plan_schedule(user_id: str) -> ScheduleAvailability | None:
     try:
-        schedule = await repo.get_schedule(user_id)
-        overrides = await repo.list_schedule_overrides_between(user_id, start=start, end=end)
+        return await repo.get_schedule(user_id)
     except RepositoryNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except (PostgRESTAPIError, httpx.HTTPError, RuntimeError, ValueError) as exc:
+    except httpx.HTTPError as exc:
         logger.exception("generate_plan: failed to load schedule user_id=%s", user_id)
         raise HTTPException(status_code=503, detail="Failed to persist training plan.") from exc
-    return schedule, overrides
+
+
+async def _exact_plan_baseline_is_clear(
+    user_id: str, entries: list[ExplicitPlanWorkoutRequest]
+) -> bool:
+    from backend.engine.load_progression import DAYS_PER_WEEK
+
+    start = min(entry.workout_date for entry in entries)
+    # Actual activity after the snapshot is absent from this prescription-only
+    # projection. Check only the portion of the plan that can be graded.
+    end = min(
+        date.today(),
+        max(entry.workout_date for entry in entries),
+        start + timedelta(days=_LOAD_CHECK_MAX_WEEKS * DAYS_PER_WEEK - 1),
+    )
+    return not await _baseline_has_unaccounted_activity(user_id, start, end)
+
+
+async def _schedule_for_exact_plan_grade(
+    user_id: str,
+) -> tuple[ScheduleAvailability | None, bool]:
+    """Schedule for grading an exact plan, and whether grading can proceed.
+
+    Exact plans save the submitted workouts verbatim; the schedule only feeds the
+    load_check. An unavailable database skips the grade instead of failing the save.
+    """
+    try:
+        return await repo.get_schedule(user_id), True
+    except PostgRESTAPIError as exc:
+        # A grade-only read can tolerate PostgREST connection and pool outages.
+        # Leave other SQL/API errors to the shared handler; don't hide bad data.
+        if exc.code not in {"PGRST000", "PGRST001", "PGRST002", "PGRST003"}:
+            raise
+        logger.warning("generate_plan: schedule unavailable user_id=%s", user_id, exc_info=True)
+    except httpx.HTTPError:
+        logger.warning("generate_plan: schedule unavailable user_id=%s", user_id, exc_info=True)
+    return None, False
+
+
+async def _load_plan_overrides(user_id: str, *, start: date, end: date) -> list[ScheduleOverride]:
+    try:
+        return await repo.list_schedule_overrides_between(user_id, start=start, end=end)
+    except RepositoryNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        logger.exception("generate_plan: failed to load schedule overrides user_id=%s", user_id)
+        raise HTTPException(status_code=503, detail="Failed to persist training plan.") from exc
+
+
+def _composer_policy(
+    training_model: str, tss_per_hour: object, *, weekly_hours: float | None = None
+) -> PlanComposerPolicy:
+    """Composer policy for a plan; a stored ramp density sizes session durations (#631)."""
+    model = cast(
+        TrainingModel,
+        training_model
+        if training_model in ("performance", "longevity", "recovery_return")
+        else "performance",
+    )
+    if isinstance(tss_per_hour, int | float) and tss_per_hour > 0:
+        return PlanComposerPolicy(
+            training_model=model, easy_tss_per_hour=float(tss_per_hour), weekly_hours=weekly_hours
+        )
+    return PlanComposerPolicy(training_model=model, weekly_hours=weekly_hours)
 
 
 def _select_training_model(
@@ -3483,6 +4238,101 @@ def _select_training_model(
     return "longevity", "auto"
 
 
+# Keyword-only request-scoped facts (athlete, goal, model choice, load inputs) that
+# the endpoint already holds separately; a bundle type would only rename them.
+def _build_composed_training_plan(  # noqa: PLR0913
+    *,
+    user_id: str,
+    profile: _AthleteProfile,
+    target_goal: Goal | None,
+    training_model: str,
+    training_model_source: str,
+    load_inputs: _LoadInputs,
+) -> tuple[TrainingPlan, str, PlanSkeleton]:
+    """Build the skeleton and plan row for a generated (non-explicit) plan.
+
+    Performance plans ramp CTL toward the goal within the Load Calibration band
+    (#631); longevity and recovery-return plans keep their gentle fixed ramps.
+    """
+    from backend.engine.load_progression import build_weeks_per_block
+    from backend.engine.periodization import EventTooSoonError, build_plan_skeleton
+    from backend.services.nutrition_focus import derive_nutrition_focus
+
+    try:
+        skeleton = build_plan_skeleton(
+            current_ctl=load_inputs.current_ctl,
+            target_date=target_goal.target_date if target_goal else None,
+            available_hours_per_week=load_inputs.available_hours,
+            goal_type=target_goal.goal_type if target_goal else "maintenance",
+            # Block shape follows usual load, not age (#610 decision 14): 3:1, or 2:1 for
+            # very low load. The legacy interval includes the reduced week.
+            recovery_week_frequency=build_weeks_per_block(load_inputs.current_ctl) + 1,
+            goal_directed=training_model == "performance",
+            target_ctl=load_inputs.target_ctl,
+            tss_per_hour=load_inputs.tss_per_hour,
+        )
+    except EventTooSoonError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # Tag each phase with deterministic, athlete-tailored fueling guidance so the
+    # plan itself carries nutrition context (issue #53). Stored on the phases
+    # jsonb → surfaced to the coach and calendar without a schema change.
+    for phase in skeleton.phases:
+        phase.nutrition_focus = derive_nutrition_focus(phase.focus, profile.dietary_restrictions)
+    plan_sport = (
+        (target_goal.sport if target_goal else None)
+        or (profile.primary_sports[0] if profile.primary_sports else None)
+        or "cycling"
+    )
+    generation_context: dict[str, object] = {
+        "training_model": training_model,
+        "training_model_source": training_model_source,
+    }
+    if skeleton.load_progression is not None:
+        progression = skeleton.load_progression.to_dict()
+        if len(skeleton.load_progression.weeks) < skeleton.total_weeks:
+            # Event phases include the taper, but the ramp models loading weeks only.
+            progression["ends_before_taper"] = True
+        generation_context["load_progression"] = progression
+        # Keep the composition input independent of the rounded ramp display.
+        generation_context["composer_tss_per_hour"] = skeleton.load_progression.tss_per_hour
+    plan = TrainingPlan(
+        user_id=user_id,
+        title=(f"Plan: {target_goal.title}" if target_goal else "Rolling training plan"),
+        plan_type="full_cycle" if target_goal and target_goal.target_date else "weekly",
+        status="active",
+        start_date=skeleton.start_date,
+        end_date=skeleton.end_date,
+        target_goal_id=target_goal.id if target_goal else None,
+        phases=[p.to_dict() for p in skeleton.phases],
+        generation_context=generation_context,
+        weekly_tss_target=round(skeleton.starting_weekly_tss, 1),
+        weekly_hours_target=load_inputs.available_hours,
+    )
+    return plan, plan_sport, skeleton
+
+
+def _scheduled_plan_response(
+    workouts: list[PlanWorkout], total_weeks: int, *, explicit: bool
+) -> dict[str, object]:
+    if explicit:
+        return {
+            "scheduled_workouts": [
+                {
+                    "workout_date": workout.workout_date.isoformat(),
+                    "day_name": _WEEKDAY_NAMES[workout.day_of_week],
+                    "sport": workout.sport,
+                    "title": workout.title,
+                }
+                for workout in sorted(workouts, key=lambda item: item.workout_date)
+            ]
+        }
+    # Phase/ramp targets express intent; this is what actually fit the schedule.
+    scheduled_tss = [0.0] * total_weeks
+    for workout in workouts:
+        scheduled_tss[workout.week_number - 1] += workout.target_tss or 0.0
+    return {"scheduled_weekly_tss": [round(tss, 1) for tss in scheduled_tss]}
+
+
 # Goal resolution and the explicit-vs-composed workout branches share request-scoped
 # state; splitting them would thread that state through several helpers for no gain.
 @app.post("/api/engine/generate-plan-structure")
@@ -3490,9 +4340,7 @@ async def generate_plan_structure(  # noqa: C901
     payload: GeneratePlanStructureRequest,
     user_context: UserContext = Depends(require_user_context),
 ) -> Mapping[str, object]:
-    from backend.engine.periodization import build_plan_skeleton
     from backend.engine.thresholds import estimate_ctl_ceiling
-    from backend.services.nutrition_focus import derive_nutrition_focus
 
     user_id = user_context.user_id
     profile = await repo.get_athlete_profile(user_id)
@@ -3520,13 +4368,33 @@ async def generate_plan_structure(  # noqa: C901
         payload.training_model, target_goal
     )
 
-    current_ctl = latest_load.ctl if latest_load else 0.0
-    available_hours = profile.weekly_available_hours or 6.0
-    age = profile.age
-    ceiling = estimate_ctl_ceiling(age, profile.biological_sex or "not_specified")
-    recovery_freq = 4 if age is None or age < RECOVERY_WEEK_AGE_BREAKPOINT else 3
-
     explicit_entries = payload.workouts
+    # An exact plan starts at its earliest workout. Only grade from the preceding
+    # day's CTL: earlier snapshots leave unknown load, and later ones overlap the plan.
+    grade_explicit = (
+        explicit_entries is not None
+        and latest_load is not None
+        and min(entry.workout_date for entry in explicit_entries) - latest_load.snapshot_date
+        == timedelta(days=1)
+    )
+    schedule: ScheduleAvailability | None = None
+    if explicit_entries is None:
+        schedule = await _load_plan_schedule(user_id)
+    elif grade_explicit:
+        grade_explicit = await _exact_plan_baseline_is_clear(user_id, explicit_entries)
+        if grade_explicit:
+            schedule, grade_explicit = await _schedule_for_exact_plan_grade(user_id)
+    needs_density = training_model == "performance" if explicit_entries is None else grade_explicit
+    load_inputs = _load_inputs(
+        profile=profile,
+        schedule=schedule,
+        latest_load=latest_load,
+        target_ctl=target_goal.target_ctl if target_goal else None,
+        tss_per_hour=await _load_density(user_id) if needs_density else None,
+    )
+    ceiling = estimate_ctl_ceiling(profile.age, profile.biological_sex or "not_specified")
+
+    load_check: dict[str, object] | None = None
     if explicit_entries is not None:
         plan, plan_sport, total_weeks = _build_explicit_training_plan(
             payload,
@@ -3534,50 +4402,29 @@ async def generate_plan_structure(  # noqa: C901
             target_goal=target_goal,
         )
         skeleton = None
-    else:
-        skeleton = build_plan_skeleton(
-            current_ctl=current_ctl,
-            target_date=target_goal.target_date if target_goal else None,
-            available_hours_per_week=available_hours,
-            goal_type=target_goal.goal_type if target_goal else "maintenance",
-            recovery_week_frequency=recovery_freq,
-        )
-        # Tag each phase with deterministic, athlete-tailored fueling guidance so the
-        # plan itself carries nutrition context (issue #53). Stored on the phases
-        # jsonb → surfaced to the coach and calendar without a schema change.
-        for phase in skeleton.phases:
-            phase.nutrition_focus = derive_nutrition_focus(
-                phase.focus, profile.dietary_restrictions
+        if grade_explicit:
+            load_check = _explicit_plan_load_check(
+                explicit_entries, start=plan.start_date, inputs=load_inputs
             )
-        plan_sport = (
-            (target_goal.sport if target_goal else None)
-            or (profile.primary_sports[0] if profile.primary_sports else None)
-            or "cycling"
-        )
-        plan = TrainingPlan(
+    else:
+        plan, plan_sport, skeleton = _build_composed_training_plan(
             user_id=user_id,
-            title=(f"Plan: {target_goal.title}" if target_goal else "Rolling training plan"),
-            plan_type="full_cycle" if target_goal and target_goal.target_date else "weekly",
-            status="active",
-            start_date=skeleton.start_date,
-            end_date=skeleton.end_date,
-            target_goal_id=target_goal.id if target_goal else None,
-            phases=[p.to_dict() for p in skeleton.phases],
-            generation_context={
-                "training_model": training_model,
-                "training_model_source": training_model_source,
-            },
-            weekly_tss_target=round(skeleton.starting_weekly_tss, 1),
-            weekly_hours_target=available_hours,
+            profile=profile,
+            target_goal=target_goal,
+            training_model=training_model,
+            training_model_source=training_model_source,
+            load_inputs=load_inputs,
         )
         total_weeks = skeleton.total_weeks
 
-    schedule: ScheduleAvailability | None = None
     overrides: list[ScheduleOverride] = []
     if explicit_entries is None:
-        schedule, overrides = await _load_plan_composition_inputs(
-            user_id, start=plan.start_date, end=plan.end_date
-        )
+        overrides = await _load_plan_overrides(user_id, start=plan.start_date, end=plan.end_date)
+    composer_density = (
+        skeleton.load_progression.tss_per_hour
+        if skeleton is not None and skeleton.load_progression is not None
+        else None
+    )
 
     async def prepare_workouts(plan_id: str) -> list[PlanWorkout]:
         if explicit_entries is not None:
@@ -3588,7 +4435,7 @@ async def generate_plan_structure(  # noqa: C901
                 start_date=plan.start_date,
             )
 
-        from backend.services.plan_composer import PlanComposerPolicy, compose_plan_workouts
+        from backend.services.plan_composer import compose_plan_workouts
 
         assert skeleton is not None
         return compose_plan_workouts(
@@ -3598,7 +4445,9 @@ async def generate_plan_structure(  # noqa: C901
             sport=plan_sport,
             weekly_pattern=schedule.weekly_pattern if schedule else None,
             overrides=overrides,
-            policy=PlanComposerPolicy(training_model=training_model),
+            policy=_composer_policy(
+                training_model, composer_density, weekly_hours=load_inputs.available_hours
+            ),
         )
 
     persisted_plan, persisted_workouts = await _persist_training_plan_with_workouts(
@@ -3621,23 +4470,21 @@ async def generate_plan_structure(  # noqa: C901
         "starting_weekly_tss": (
             round(plan.weekly_tss_target) if plan.weekly_tss_target is not None else None
         ),
-        "phases": plan.phases,
+        "phases": [{**p, "target_weekly_tss": round(p["target_weekly_tss"])} for p in plan.phases],
         "target_goal": target_goal.model_dump(mode="json") if target_goal else None,
         "ctl_ceiling": {
             "age_bracket": ceiling.age_bracket,
             "committed_amateur_ctl": ceiling.committed_amateur_ctl,
         },
+        "load_progression": (plan.generation_context or {}).get("load_progression"),
     }
-    if explicit_entries is not None:
-        response["scheduled_workouts"] = [
-            {
-                "workout_date": workout.workout_date.isoformat(),
-                "day_name": _WEEKDAY_NAMES[workout.day_of_week],
-                "sport": workout.sport,
-                "title": workout.title,
-            }
-            for workout in sorted(persisted_workouts, key=lambda item: item.workout_date)
-        ]
+    if load_check is not None:
+        response["load_check"] = load_check
+    response.update(
+        _scheduled_plan_response(
+            persisted_workouts, total_weeks, explicit=explicit_entries is not None
+        )
+    )
 
     logger.info(
         "plan generated user_id=%s plan_id=%s mode=%s weeks=%d workouts=%d goal_type=%s",
@@ -3701,13 +4548,7 @@ async def adjust_plan(
     remaining weeks on the same ``plan_id``, preserving completed/matched history
     (and therefore compliance %) untouched.
     """
-    from typing import cast
-
-    from backend.services.plan_composer import (
-        PlanComposerPolicy,
-        TrainingModel,
-        compose_plan_workouts,
-    )
+    from backend.services.plan_composer import compose_plan_workouts
 
     user_id = user_context.user_id
     today = datetime.now(UTC).date()
@@ -3748,14 +4589,23 @@ async def adjust_plan(
 
         skeleton = _rebuild_skeleton(plan)
         schedule = await repo.get_schedule(user_id)
+        # Composition fits whole plan weeks, including the elapsed days that are
+        # filtered out afterward. Their dated caps must still enter that budget.
+        elapsed_days = max(0, (from_date - plan.start_date).days)
+        override_start = plan.start_date + timedelta(days=(elapsed_days // 7) * 7)
         overrides = await repo.list_schedule_overrides_between(
-            user_id, start=from_date, end=plan.end_date
+            user_id, start=override_start, end=plan.end_date
         )
-        raw_model = str((plan.generation_context or {}).get("training_model", "performance"))
-        training_model: TrainingModel = (
-            cast(TrainingModel, raw_model)
-            if raw_model in ("performance", "longevity", "recovery_return")
-            else "performance"
+        stored_context = plan.generation_context or {}
+        density = stored_context.get("composer_tss_per_hour")
+        stored_progression = stored_context.get("load_progression")
+        if density is None and isinstance(stored_progression, dict):
+            # Earlier plans persisted only the rounded ramp display.
+            density = stored_progression.get("tss_per_hour")
+        policy = _composer_policy(
+            str(stored_context.get("training_model", "performance")),
+            density,
+            weekly_hours=plan.weekly_hours_target,
         )
 
         # Compose the replacement rows (pure computation) *before* deleting anything,
@@ -3769,7 +4619,7 @@ async def adjust_plan(
             sport=plan_sport,
             weekly_pattern=schedule.weekly_pattern if schedule else None,
             overrides=overrides,
-            policy=PlanComposerPolicy(training_model=training_model),
+            policy=policy,
             from_date=from_date,
         )
         to_insert = [w for w in recomposed if w.workout_date not in surviving_dates]

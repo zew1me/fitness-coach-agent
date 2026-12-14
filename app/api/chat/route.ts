@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import * as Sentry from "@sentry/nextjs";
 import { type UIMessage } from "ai";
 import { after } from "next/server";
@@ -18,6 +20,7 @@ import { streamCoachTurn } from "../../../lib/agent/orchestrator";
 import type { AthleteContextBundle } from "../../../lib/agent/types";
 import { createLogger, type Logger } from "../../../lib/logger";
 import {
+  chatMessageSchema,
   chatRequestBodySchema,
   coachDataChangesSchema,
   type ChatRequestBody,
@@ -167,10 +170,10 @@ function messagesForContextStrategy(
 async function persistUserMessage(
   request: Request,
   token: BrowserTokenResponse,
-  turn: LatestUserTurn,
+  turn: LatestUserTurn | null,
   logger: Logger,
-): Promise<void> {
-  if (turn.parts.length === 0) return;
+): Promise<string | undefined> {
+  if (!turn || turn.parts.length === 0) return undefined;
   try {
     const response = await fetch(
       `${requestOrigin(request)}/api/chat/messages`,
@@ -194,11 +197,23 @@ async function persistUserMessage(
       logger.error("chat: persist user message failed", {
         status: response.status,
       });
+      return undefined;
     }
+    // An idempotent insert can return an older row for the same UUID. Cite
+    // only a receipt for these exact parts, using the server's canonical ID.
+    const saved = chatMessageSchema.parse(await response.json());
+    if (saved.role !== "user" || !isDeepStrictEqual(saved.parts, turn.parts)) {
+      logger.warn(
+        "chat: saved transcript row does not match the submitted turn",
+      );
+      return undefined;
+    }
+    return saved.id;
   } catch (error) {
     logger.error("chat: persist user message error", {
       error: safeErrorMessage(error),
     });
+    return undefined;
   }
 }
 
@@ -246,6 +261,36 @@ async function extractImageContent(
   }
 }
 
+function deferLeaseCleanup(
+  lease: Parameters<typeof releaseChatTurnLease>[0],
+): (finish: () => Promise<void>) => void {
+  let finishAfterResponse: (() => Promise<void>) | undefined;
+  let cleanupStarted = false;
+  after(async () => {
+    cleanupStarted = true;
+    // The orchestrator hands off renewal and release with deferred compaction;
+    // the fallback release must never race that write.
+    if (finishAfterResponse) {
+      await finishAfterResponse();
+      return;
+    }
+    try {
+      await releaseChatTurnLease(lease);
+    } catch (error) {
+      if (error instanceof LeaseReleaseError && error.status === 409) return;
+      Sentry.captureException(error, {
+        tags: { subsystem: "lease-release-after" },
+        extra: { leaseId: lease.leaseId },
+      });
+    }
+  });
+  return (finish) => {
+    if (cleanupStarted)
+      throw new Error("Chat response cleanup already started");
+    finishAfterResponse = finish;
+  };
+}
+
 async function handleChatRequest(
   request: Request,
   token: BrowserTokenResponse,
@@ -269,22 +314,11 @@ async function handleChatRequest(
   const timeZone = browserTimeZone(request);
   const extraHeaders = vercelProtectionBypassHeaders();
   const leaseId = crypto.randomUUID();
-
-  after(async () => {
-    try {
-      await releaseChatTurnLease({
-        accessToken: token.access_token,
-        baseUrl,
-        extraHeaders,
-        leaseId,
-      });
-    } catch (error) {
-      if (error instanceof LeaseReleaseError && error.status === 409) return;
-      Sentry.captureException(error, {
-        tags: { subsystem: "lease-release-after" },
-        extra: { leaseId },
-      });
-    }
+  const deferTurnCompletion = deferLeaseCleanup({
+    accessToken: token.access_token,
+    baseUrl,
+    extraHeaders,
+    leaseId,
   });
   const acquiredLease =
     strategy === "full_history"
@@ -302,15 +336,25 @@ async function handleChatRequest(
     message_count: messages.length,
     context_strategy: strategy,
   });
-  const modelMessages = await appendImageExtractionsToMessages(
-    convertUnsupportedFilePartsToText(selectMessagesForModel(messages)),
-    ({ imageUrl }) => extractImageContent(request, token, imageUrl, logger),
+  const persistence = persistUserMessage(
+    request,
+    token,
+    summarizeLatestUserTurn(messages),
+    logger,
   );
-  const latestUserTurn = summarizeLatestUserTurn(messages);
-  if (latestUserTurn !== null) {
-    await persistUserMessage(request, token, latestUserTurn, logger);
-  }
-  const context = await loadAthleteContext(request, token, logger);
+  const [modelMessages, persistedUserMessageId, context] = await Promise.all([
+    appendImageExtractionsToMessages(
+      convertUnsupportedFilePartsToText(selectMessagesForModel(messages)),
+      ({ imageUrl }) => extractImageContent(request, token, imageUrl, logger),
+    ),
+    persistence,
+    loadAthleteContext(request, token, logger),
+  ]).catch(async (error: unknown) => {
+    // The draft write started under this lease. Let its bounded attempt settle
+    // before releasing the lease, without waiting for a pending screenshot.
+    await persistence;
+    throw error;
+  });
 
   const tavilyApiKey = process.env["TAVILY_API_KEY"];
   const tavilyMcpUrl = tavilyApiKey
@@ -322,11 +366,13 @@ async function handleChatRequest(
     ...(acquiredLease ? { acquiredLease } : {}),
     baseUrl,
     context,
+    deferTurnCompletion,
     extraHeaders,
     leaseId,
     logger,
     messages: modelMessages,
     messagesAreModelSelected: true,
+    ...(persistedUserMessageId ? { persistedUserMessageId } : {}),
     useDurableSession: strategy !== "full_history",
     signal: request.signal,
     streamErrorMessage: COACH_UNAVAILABLE_MESSAGE,

@@ -363,11 +363,15 @@ function executeDeterministicEngineTool(
 ): unknown {
   const paths: Record<string, string> = {
     adjust_plan: "/api/engine/adjust-plan",
+    analyze_aerobic_decoupling: "/api/engine/analyze-aerobic-decoupling",
+    analyze_hrv_baseline: "/api/engine/analyze-hrv-baseline",
+    analyze_w_prime_balance: "/api/engine/analyze-w-prime-balance",
     calculate_zones: "/api/engine/calculate-zones",
     estimate_thresholds: "/api/engine/estimate-thresholds",
     find_plan_workout: "/api/engine/find-plan-workout",
     generate_training_plan: "/api/engine/generate-plan-structure",
     get_compliance_summary: "/api/engine/get-compliance-summary",
+    model_banister_performance: "/api/engine/model-banister",
     recalibrate_thresholds: "/api/engine/recalibrate-thresholds",
     resolve_plan_workout: "/api/engine/resolve-plan-workout",
     save_recovery_data: "/api/engine/save-recovery-data",

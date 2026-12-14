@@ -2895,3 +2895,72 @@ async def test_confirm_active_threshold_marks_only_the_athletes_active_row_user_
     assert [row["source"] for row in rows] == ["user", "auto", "auto", "auto"]
     assert rows[0]["estimation_method"] == "manual"
     assert rows[0]["confidence"] == "high"
+
+
+async def test_load_sample_limit_counts_only_usable_activities() -> None:
+    rows: list[dict[str, object]] = [
+        {
+            "user_id": "athlete",
+            "activity_date": "2026-12-07",
+            "tss": 100,
+            "duration_seconds": 3600,
+            "source": "strava_sync",
+        },
+        {"user_id": "athlete", "activity_date": "2026-12-06", "tss": 0, "duration_seconds": 3600},
+        {"user_id": "athlete", "activity_date": "2026-12-05", "tss": 30, "duration_seconds": 1199},
+        {"user_id": "athlete", "activity_date": "2026-12-04", "tss": 40, "duration_seconds": 1200},
+        {"user_id": "athlete", "activity_date": "2026-12-03", "tss": 50, "duration_seconds": 3600},
+    ]
+    repo = SupabaseRepository(client=FakeSupabaseClient(activity_rows=rows))
+    assert await repo.list_activity_load_samples(
+        "athlete", since=date(2026, 12, 1), limit=1, exclude_sources={"strava_sync"}
+    ) == [(40, 1200)]
+
+
+async def test_list_plan_load_prescriptions_respects_horizon_and_limit() -> None:
+    start = date(2026, 12, 1)
+    rows: list[dict[str, object]] = [
+        {
+            "plan_id": "other" if offset == 0 else "plan",
+            "workout_date": (start + timedelta(days=offset)).isoformat(),
+            "sport": "running",
+            "workout_type": "endurance",
+            "target_tss": 40,
+            "status": "completed",
+            "actual_activity_id": "activity-1",
+            "completion_source": "auto_matched",
+        }
+        for offset in range(-1, 4)
+    ]
+    repo = SupabaseRepository(client=FakeSupabaseClient(plan_workout_rows=rows))
+    assert not await repo.list_plan_load_prescriptions("plan", start=start, end=start, limit=1)
+    workouts = await repo.list_plan_load_prescriptions(
+        "plan", start=start, end=start + timedelta(days=2), limit=1
+    )
+    assert [w.workout_date for w in workouts] == [start + timedelta(days=1)]
+    assert workouts[0].completion_source == "auto_matched"
+
+
+async def test_has_activities_between_scopes_user_dates_and_sources() -> None:
+    client = FakeSupabaseClient(
+        activity_rows=[
+            {"id": "old", "user_id": "athlete-1", "activity_date": "2026-01-01"},
+            {"id": "other", "user_id": "athlete-2", "activity_date": "2026-01-02"},
+            {
+                "id": "new",
+                "user_id": "athlete-1",
+                "activity_date": "2026-01-03",
+                "source": "strava_sync",
+            },
+        ]
+    )
+    repo = SupabaseRepository(client=client)
+    assert not await repo.has_activities_between(
+        "athlete-1", start=date(2026, 1, 2), end=date(2026, 1, 2)
+    )
+    assert await repo.has_activities_between(
+        "athlete-1", start=date(2026, 1, 2), end=date(2026, 1, 3)
+    )
+    assert not await repo.has_activities_between(
+        "athlete-1", start=date(2026, 1, 2), end=date(2026, 1, 3), exclude_sources={"strava_sync"}
+    )

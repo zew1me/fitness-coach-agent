@@ -117,7 +117,7 @@ class EngineRepository:
                 goal_type="event",
                 sport="running",
                 title="Hill climb race",
-                target_date=datetime.fromisoformat("2026-07-01T00:00:00+00:00").date(),
+                target_date=date.today() + timedelta(weeks=4),
                 course_distance_meters=14_000,
                 course_elevation_gain_meters=700,
                 priority=1,
@@ -166,6 +166,11 @@ class EngineRepository:
         since=None,
         limit: int = 50,
         exclude_sources=None,
+    ):
+        return []
+
+    async def list_activity_load_samples(
+        self, user_id: str, *, since, limit: int = 60, exclude_sources=()
     ):
         return []
 
@@ -4959,7 +4964,11 @@ async def test_generate_plan_structure_uses_goal_and_load(monkeypatch) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["target_goal"]["title"] == "Hill climb race"
-    assert body["starting_weekly_tss"] == 294
+    # CTL 42 needs ~429 TSS for +3 CTL/week; 7.5 h at the default 50 TSS/h caps it
+    # at 375, so the plan says it is availability-limited rather than flat (#631).
+    assert body["starting_weekly_tss"] == 375
+    assert body["load_progression"]["availability_limited"] is True
+    assert body["load_progression"]["weeks"][0]["limited_by"] == "availability"
     assert body["phases"]
     assert body["plan_id"] == "plan-1"
     assert body["sport"] == "running"

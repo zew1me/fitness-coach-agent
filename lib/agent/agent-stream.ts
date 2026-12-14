@@ -3,8 +3,8 @@ import type { UIMessageStreamWriter } from "ai";
 
 import { defaultLogger, type Logger } from "../logger";
 
-type StreamState = {
-  lastToolName?: string;
+export type StreamTextState = {
+  lastToolCall?: { name: string; callId: string; output?: unknown };
   textId: string;
   textStarted: boolean;
 };
@@ -52,7 +52,7 @@ function warnUnhandledTextLikeType(
 function handleModelDelta(
   event: Extract<RunStreamEvent, { type: "raw_model_stream_event" }>,
   writer: UIMessageStreamWriter,
-  state: StreamState,
+  state: StreamTextState,
   logger: Logger,
 ): void {
   const data = record(event.data);
@@ -75,7 +75,7 @@ function handleModelDelta(
 function handleRunItem(
   event: Extract<RunStreamEvent, { type: "run_item_stream_event" }>,
   writer: UIMessageStreamWriter,
-  state: StreamState,
+  state: StreamTextState,
 ): void {
   const rawItem = record(event.item.rawItem);
   if (rawItem === null) return;
@@ -83,7 +83,7 @@ function handleRunItem(
   if (identity === null) return;
 
   if (event.name === "tool_called") {
-    state.lastToolName = identity.name;
+    state.lastToolCall = identity;
     writer.write({
       type: "tool-input-available",
       toolCallId: identity.callId,
@@ -91,10 +91,14 @@ function handleRunItem(
       input: parseToolInput(rawItem["arguments"]),
     });
   } else if (event.name === "tool_output") {
+    const output = record(event.item)?.["output"] ?? null;
+    if (state.lastToolCall?.callId === identity.callId) {
+      state.lastToolCall.output = output;
+    }
     writer.write({
       type: "tool-output-available",
       toolCallId: identity.callId,
-      output: record(event.item)?.["output"] ?? null,
+      output,
     });
   }
 }
@@ -102,7 +106,7 @@ function handleRunItem(
 export function writeAgentStreamEvent(
   event: RunStreamEvent,
   writer: UIMessageStreamWriter,
-  state: StreamState,
+  state: StreamTextState,
   logger: Logger = defaultLogger,
 ): void {
   if (event.type === "raw_model_stream_event") {
@@ -114,7 +118,7 @@ export function writeAgentStreamEvent(
 
 export function finishAgentText(
   writer: UIMessageStreamWriter,
-  state: StreamState,
+  state: StreamTextState,
 ): void {
   if (!state.textStarted) return;
   writer.write({ type: "text-end", id: state.textId });

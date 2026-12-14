@@ -54,6 +54,9 @@ export function buildContextSlices(
       ctl_ceiling_guidance: context.ctl_ceiling_guidance,
       current_load: context.current_load,
       goals: context.goals,
+      ...(context.load_progression !== undefined
+        ? { load_progression: context.load_progression }
+        : {}),
       profile: {
         injuries_rehab: context.profile.injuries_rehab,
         primary_sports: context.profile.primary_sports,

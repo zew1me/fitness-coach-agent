@@ -407,10 +407,10 @@ OpenAI's Responses API ingests images natively and can also accept PDFs via `inp
 
 Contract: every non-image, non-rejected file part (i.e. `.fit` / `.gpx` activity files) is converted to an `input_text` description that **preserves the link** (`public_url` / `object_key`) so the coach can still resolve it — files are never dropped silently. This is centralized at the `toAgentInputItems` chokepoint (`lib/agent/agent-input.ts`), reusing `convertUnsupportedFilePartsToText` (`lib/agent/message-context.ts`). Never reintroduce a path that emits `input_file` for these types.
 
-**Durable session caveat.** The durable model state (`chat_model_states.items`, used when `COACH_CONTEXT_STRATEGY` ≠ `full_history`) replays every stored item each turn, so one poisoned `input_file` breaks the thread permanently. Two defenses, both required:
-
-- `SupabaseAgentSession.prepareHistoryItemForModelInput` (`lib/agent/supabase-agent-session.ts`) strips `input_image` and rewrites any already-stored `input_file` → link-preserving text. The SDK applies this to history before every model turn, so old threads self-heal on the run path.
-- The delegation planner reads `getItems()` **raw**, so legacy poisoned rows also need a one-time data rewrite of `chat_model_states.items` (per environment — preview and production are separate Supabase projects).
+**Durable session caveat.** The durable model state (`chat_model_states.items`, used when `COACH_CONTEXT_STRATEGY` ≠ `full_history`) replays every stored item each turn, so one poisoned `input_file` breaks the thread permanently. `SupabaseAgentSession.prepareHistoryItemForModelInput` (`lib/agent/supabase-agent-session.ts`)
+strips `input_image` and rewrites already-stored `input_file` → link-preserving text on replay.
+The delegation planner and summarizer use a bounded text representation, not raw stored
+items as model input. `compaction-history.ts` preserves uploaded file references in that text.
 
 ## Environment Variables
 
@@ -438,7 +438,7 @@ See `.env.example`. Required:
 - Python test config: `conftest.py` for application fixtures; workspace tools should keep tool-specific fixtures local
 - RLS role matrix: `tests/python/test_rls_matrix_db.py` (`db` marker, so not in CI; run `bun run db:reset && bun run test:db`) asserts `anon`, two authenticated athletes and `service_role` against every public table. A new public table fails it until it is classified into one of the file's access classes, and it fails if a browser role gains a write privilege or policy outside `CLIENT_WRITABLE_TABLES`
 - UI tests: `tests/ui/` — Playwright. The auto-started dev server uses port 3000 in the primary checkout and a stable per-worktree port in a linked git worktree, so concurrent runs in different worktrees never share a server (a worktree never reuses an already-running server, so a rare port collision fails loudly); set `PLAYWRIGHT_PORT` to choose the port, or `BASE_URL` to target a deployed preview
-- Coach evals: `evals/` — golden scenarios that replay athlete conversations against the real model ladder, local Supabase only, graded by hard checks plus an LLM-judge rubric (`bun run eval`, nightly in `.github/workflows/evals.yml`). Not a PR gate; harness unit tests run in `bun run test`. A coach-behaviour change should run the affected scenarios. See [docs/evals.md](docs/evals.md)
+- Coach evals: `evals/` — golden scenarios that replay athlete conversations against the real model ladder, local Supabase only, graded by hard checks plus an LLM-judge rubric (`bun run eval`, or a manual `workflow_dispatch` run of `.github/workflows/evals.yml`; no schedule). Not a PR gate; harness unit tests run in `bun run test`. A coach-behaviour change should run the affected scenarios. See [docs/evals.md](docs/evals.md)
 - Touch-device UI tests: name a spec `*.touch.spec.ts` to run it only in the `mobile-touch` Playwright project (iPhone-class emulation with `isMobile`/`hasTouch` on Chromium) instead of the desktop `chromium` project. Use `locator.tap()` for taps and CDP `Input.dispatchTouchEvent` for swipes; it covers the touch/viewport contract, not WebKit rendering
 
 ## Local hooks (lefthook)

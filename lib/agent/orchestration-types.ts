@@ -446,6 +446,7 @@ type WorkoutContextSlice = {
   ctl_ceiling_guidance: AthleteContextBundle["ctl_ceiling_guidance"];
   current_load: AthleteContextBundle["current_load"];
   goals: AthleteContextBundle["goals"];
+  load_progression?: AthleteContextBundle["load_progression"];
   profile: {
     injuries_rehab:
       | AthleteContextBundle["profile"]["injuries_rehab"]

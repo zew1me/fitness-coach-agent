@@ -8,21 +8,16 @@ import {
   type RunStreamEvent,
 } from "@openai/agents";
 import * as Sentry from "@sentry/nextjs";
-import type { UIMessage, UIMessageStreamWriter } from "ai";
+import type { UIMessageStreamWriter } from "ai";
 
 import type { Logger } from "../logger";
 
-import { toAgentInputItems } from "./agent-input";
-import { writeAgentStreamEvent } from "./agent-stream";
+import { writeAgentStreamEvent, type StreamTextState } from "./agent-stream";
 import {
   createAgentCoachTools,
   type CoachAgentRunContext,
 } from "./coach-tools";
-import {
-  oldestDueFollowUp,
-  type CoachingMemoryRecord,
-} from "./coaching-memory";
-import type { DurableCompactionSession } from "./durable-compaction-session";
+import type { CoachingMemoryRecord } from "./coaching-memory";
 import {
   modelCircuitBreaker,
   type ModelAdmission,
@@ -50,12 +45,6 @@ import { recordStageUsage } from "./usage-metrics";
 const ACKNOWLEDGEMENT_PROMPT =
   "You just completed an action for the athlete. Use the prior tool result in the conversation to write a brief 1-2 sentence acknowledgement of what changed, then end with one short question or prompt to continue. Do not call tools. Be warm and concise.";
 const EMPTY_MODEL_RESPONSE = "Hey, can you remind me of where we are at?";
-
-export type StreamTextState = {
-  lastToolName?: string;
-  textId: string;
-  textStarted: boolean;
-};
 
 type TurnRateLimit = { error: unknown; retryAfterMs?: number; tier: ModelTier };
 
@@ -91,13 +80,13 @@ type LeadTurn = {
   coachingMemory: CoachingMemoryRecord[];
   context: AthleteContextBundle;
   durableFallbackBaseline: AgentInputItem[] | undefined;
-  durableSession: DurableCompactionSession | undefined;
+  durableSession: SupabaseAgentSession | undefined;
   extraHeaders: Record<string, string> | undefined;
+  incoming: AgentInputItem[];
   lifecycle: LeadTurnState;
   logger: Logger;
   reports: SpecialistReport[];
   runContext: CoachAgentRunContext;
-  selectedMessages: UIMessage[];
   tavilyTools: Tool<CoachAgentRunContext>[];
   timeZone: string | undefined;
   traceGroupId: string;
@@ -138,10 +127,19 @@ function buildToolAcknowledgement(toolName: string | undefined): string {
   const acknowledgements: Record<string, string> = {
     adjust_plan:
       "I've adjusted your plan. Want to review the changes or tune anything else?",
+    // The call marker alone does not tell us whether the analysis succeeded.
+    analyze_aerobic_decoupling:
+      "I couldn't provide an aerobic decoupling summary.",
+    analyze_hrv_baseline: "I checked your HRV readings for a trend.",
+    // The fallback knows which tool was called, not whether it succeeded.
+    analyze_w_prime_balance:
+      "I couldn't finish the reply to your W' balance request.",
     calculate_zones: "Ok I've made some tweaks to your targets.",
     estimate_thresholds:
       "Thanks, I've factored the data you've shared into my notes.",
     generate_training_plan: "I've got a fresh training for you.",
+    model_banister_performance:
+      "I modeled your fitness, fatigue, and taper trajectory from your training load.",
     process_uploaded_file: "I've processed that file.",
     recalibrate_thresholds:
       "I checked your thresholds against recent efforts and noted the result.",
@@ -157,11 +155,25 @@ function buildToolAcknowledgement(toolName: string | undefined): string {
   );
 }
 
+function hasBanisterResult(output: unknown): boolean {
+  // The engine returns a history_days field on success; coach tool errors are text.
+  return (
+    typeof output === "object" &&
+    output !== null &&
+    "history_days" in output &&
+    typeof output.history_days === "number"
+  );
+}
+
 function buildRateLimitedToolAcknowledgement(
-  toolName: string | undefined,
+  toolCall: StreamTextState["lastToolCall"],
   error: unknown,
 ): string {
-  const acknowledgement = buildToolAcknowledgement(toolName);
+  const acknowledgement =
+    toolCall?.name === "model_banister_performance" &&
+    !hasBanisterResult(toolCall.output)
+      ? "I couldn't confirm a fitness, fatigue, and taper projection."
+      : buildToolAcknowledgement(toolCall?.name);
   const waitMessage = rateLimitStreamErrorMessage(error, "");
   return waitMessage ? `${acknowledgement} ${waitMessage}` : acknowledgement;
 }
@@ -245,7 +257,7 @@ export function tierSpanAttributes(
 function ranTool(turn: LeadTurn): boolean {
   return (
     turn.runContext.toolCalled ||
-    turn.lifecycle.textState.lastToolName !== undefined
+    turn.lifecycle.textState.lastToolCall !== undefined
   );
 }
 
@@ -261,7 +273,7 @@ function createLeadAgent(
       buildLeadCoachPrompt(
         turn.context,
         turn.reports,
-        oldestDueFollowUp(turn.coachingMemory)?.statement,
+        turn.coachingMemory,
         turn.timeZone,
       ),
     ),
@@ -423,7 +435,7 @@ function writeFallbackIfSilent(
     textState,
     leadRanTool
       ? buildRateLimitedToolAcknowledgement(
-          textState.lastToolName,
+          textState.lastToolCall,
           acknowledgementError,
         )
       : EMPTY_MODEL_RESPONSE,
@@ -443,17 +455,13 @@ async function attemptLeadTier(
     tracingDisabled: false,
     workflowName: "fitness-coach-turn",
   });
-  const result = await runner.run(
-    lead,
-    toAgentInputItems(turn.selectedMessages),
-    {
-      context: turn.runContext,
-      maxTurns: MAX_COACH_TURNS,
-      signal: turn.lifecycle.effectiveSignal,
-      ...(turn.durableSession ? { session: turn.durableSession } : {}),
-      stream: true,
-    },
-  );
+  const result = await runner.run(lead, turn.incoming, {
+    context: turn.runContext,
+    maxTurns: MAX_COACH_TURNS,
+    signal: turn.lifecycle.effectiveSignal,
+    ...(turn.durableSession ? { session: turn.durableSession } : {}),
+    stream: true,
+  });
   await drainLeadStream(turn, result, progress);
   recordStageUsage("lead", result.state.usage, turn.logger);
 
@@ -527,10 +535,8 @@ function annotateActiveSpanWithTier(tier: ModelTier): void {
   }
 }
 
-// A durable turn's history can be too large for the model even when compaction
-// ran or was skipped: responses.compact keeps every user message, so it cannot
-// shrink a user-heavy window. Retry once without stored history, the same
-// stateless mode durable-session setup degrades to, before anything streamed.
+// Even head+tail compaction cannot fit an indivisible oversized turn. Retry
+// once without stored history, before anything streamed or a tool ran.
 function canRetryStatelessly(
   turn: LeadTurn,
   progress: AttemptProgress,
@@ -634,7 +640,7 @@ async function recoverFromTierFailure(
     writeDeterministicText(
       turn.writer,
       textState,
-      buildRateLimitedToolAcknowledgement(textState.lastToolName, error),
+      buildRateLimitedToolAcknowledgement(textState.lastToolCall, error),
     );
     return undefined;
   }

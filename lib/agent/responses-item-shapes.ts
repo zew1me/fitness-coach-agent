@@ -1,6 +1,5 @@
-// Pure leaf module converting between Agents SDK item shapes and raw OpenAI
-// Responses API shapes. Used both on every model turn (model-input replay)
-// and during compaction — see docs/COMPACTION_DESIGN.md.
+// Replay compatibility for legacy Responses items and unsupported files.
+// See docs/COMPACTION_DESIGN.md.
 import type { AgentInputItem } from "@openai/agents";
 
 function extractFileRef(record: Record<string, unknown>): {
@@ -8,15 +7,17 @@ function extractFileRef(record: Record<string, unknown>): {
   fileId?: string;
 } {
   const file = record["file"];
-  if (typeof file === "string") return { publicUrl: file };
+  const out: { publicUrl?: string; fileId?: string } = {};
+  if (typeof record["file_url"] === "string")
+    out.publicUrl = record["file_url"];
+  if (typeof record["file_id"] === "string") out.fileId = record["file_id"];
+  if (typeof file === "string") out.publicUrl = file;
   if (file !== null && typeof file === "object") {
     const f = file as Record<string, unknown>;
-    const out: { publicUrl?: string; fileId?: string } = {};
     if (typeof f["url"] === "string") out.publicUrl = f["url"];
     if (typeof f["id"] === "string") out.fileId = f["id"];
-    return out;
   }
-  return {};
+  return out;
 }
 
 // Rewrite an `input_file` content part into a text description.  OpenAI cannot
@@ -43,144 +44,43 @@ export function unsupportedFileContentToText(part: { type: string }): {
   };
 }
 
-function withCallIdField(
-  record: Record<string, unknown>,
-  field: "callId" | "call_id",
-): AgentInputItem {
+function withSdkCallId(record: Record<string, unknown>): AgentInputItem {
   const callId = record["callId"] ?? record["call_id"];
   if (typeof callId !== "string") {
     return record as unknown as AgentInputItem;
   }
   const rest = { ...record };
-  delete rest[field === "callId" ? "call_id" : "callId"];
-  return { ...rest, [field]: callId } as unknown as AgentInputItem;
+  delete rest["call_id"];
+  return { ...rest, callId } as unknown as AgentInputItem;
 }
 
-// The Agents SDK's `reasoning` item stores its visible summary under
-// `content` (input_text parts). The raw Responses API `reasoning` input item
-// has a different, required shape: `summary` (summary_text parts) — the same
-// field name means something else on each side. Compacting without this
-// conversion 400s with "Missing required parameter: 'input[N].summary'".
-// The API also rejects a non-empty `content` (chain-of-thought text) on
-// replay unless the response that produced it enabled
-// `reasoning.encrypted_content`. Compaction only needs the visible summary,
-// so `rawContent` is dropped rather than forwarded as `content`.
-function toResponsesCompactReasoningItem(
-  record: Record<string, unknown>,
-): AgentInputItem {
-  // An already-compacted item (round-tripped through a prior responses.compact
-  // call) carries `summary` directly and has no `content` to rebuild from —
-  // fall back to the existing summary instead of collapsing it to [].
-  const summary = Array.isArray(record["content"])
-    ? (record["content"] as Array<Record<string, unknown>>)
-        .filter((part) => typeof part["text"] === "string")
-        .map((part) => ({ type: "summary_text", text: part["text"] }))
-    : (record["summary"] ?? record["summary_text"] ?? []);
-  const compacted: Record<string, unknown> = {
-    type: "reasoning",
-    summary,
-  };
-  if (typeof record["id"] === "string") {
-    compacted["id"] = record["id"];
-  }
-  if (typeof record["status"] === "string") {
-    compacted["status"] = record["status"];
-  }
-  return compacted as unknown as AgentInputItem;
-}
+type FunctionItemInfo =
+  | { kind: "call"; callId: string; name: string; arguments: string }
+  | { kind: "result"; callId: string; output: unknown };
 
-// The Agents SDK's function_call_result.output content parts use tool-output
-// type literals ("text"/"image"/"file"); the raw Responses API's
-// function_call_output.output array uses the input content type literals
-// ("input_text"/"input_image"/"input_file") instead — sending the SDK's
-// literal 400s with "Invalid value: 'text'".
-const OUTPUT_CONTENT_TYPE_MAP: Record<string, string> = {
-  text: "input_text",
-  image: "input_image",
-  file: "input_file",
-};
-
-function toResponsesCompactOutputContentPart(value: unknown): unknown {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return value;
-  }
-  const record = value as Record<string, unknown>;
-  const mapped = OUTPUT_CONTENT_TYPE_MAP[record["type"] as string];
-  return mapped === undefined ? record : { ...record, type: mapped };
-}
-
-function toResponsesCompactFunctionCallResultItem(
-  record: Record<string, unknown>,
-): AgentInputItem {
-  const callId = record["callId"] ?? record["call_id"];
-  if (typeof callId !== "string") {
-    return record as unknown as AgentInputItem;
-  }
-  // The Responses API only accepts a string or an array for
-  // function_call_output.output; the Agents SDK also allows a single
-  // content-part object (e.g. `{ type: "text", text }`), which 400s unless
-  // wrapped in an array.
-  const rawOutput = record["output"];
-  const output =
-    typeof rawOutput === "string"
-      ? rawOutput
-      : Array.isArray(rawOutput)
-        ? rawOutput.map(toResponsesCompactOutputContentPart)
-        : [toResponsesCompactOutputContentPart(rawOutput)];
-  const compacted: Record<string, unknown> = {
-    type: "function_call_output",
-    call_id: callId,
-    output,
-  };
-  if (typeof record["status"] === "string") {
-    compacted["status"] = record["status"];
-  }
-  if (typeof record["id"] === "string") {
-    compacted["id"] = record["id"];
-  }
-  return compacted as unknown as AgentInputItem;
-}
-
-export function toResponsesCompactInputItem(
-  record: Record<string, unknown>,
-): AgentInputItem {
-  const type = record["type"];
-  if (type === "function_call_result") {
-    return toResponsesCompactFunctionCallResultItem(record);
-  }
-  if (type === "reasoning") {
-    return toResponsesCompactReasoningItem(record);
-  }
-  return withCallIdField(record, "call_id");
-}
-
-const PROVIDER_METADATA_KEYS = new Set(["providerData", "providerMetadata"]);
-
-// Every Agents SDK item (and every nested content part) may carry a
-// `providerData`/`providerMetadata` bag for SDK-internal bookkeeping, which
-// the raw Responses API `compact` endpoint doesn't recognize and rejects.
-// Strip those keys recursively rather than allowlisting known-good fields,
-// so item types the SDK hasn't been taught about yet (e.g. `namespace` on
-// function calls, `rawContent` on reasoning items) survive untouched.
-function stripProviderMetadata(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(stripProviderMetadata);
-  }
-  if (value !== null && typeof value === "object") {
-    const sanitized: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (PROVIDER_METADATA_KEYS.has(key)) continue;
-      sanitized[key] = stripProviderMetadata(entry);
-    }
-    return sanitized;
-  }
-  return value;
-}
-
-export function sanitizeResponsesCompactInputItem(
+/** Read call correlation and visible content without rewriting the kept items. */
+export function functionItemInfo(
   item: AgentInputItem,
-): AgentInputItem {
-  return stripProviderMetadata(item) as AgentInputItem;
+): FunctionItemInfo | undefined {
+  const record = item as unknown as Record<string, unknown>;
+  const callId = record["callId"] ?? record["call_id"];
+  if (typeof callId !== "string") return undefined;
+  if (record["type"] === "function_call") {
+    return {
+      kind: "call",
+      callId,
+      name: typeof record["name"] === "string" ? record["name"] : "tool",
+      arguments:
+        typeof record["arguments"] === "string" ? record["arguments"] : "",
+    };
+  }
+  if (
+    record["type"] === "function_call_result" ||
+    record["type"] === "function_call_output"
+  ) {
+    return { kind: "result", callId, output: record["output"] };
+  }
+  return undefined;
 }
 
 function unreplayableToolOutputMessage(): AgentInputItem {
@@ -371,7 +271,7 @@ export function prepareFunctionItemForModelInput(
   const record = item as unknown as Record<string, unknown>;
   const itemType = record["type"];
   if (itemType === "function_call" || itemType === "function_call_result") {
-    return withCallIdField(record, "callId");
+    return withSdkCallId(record);
   }
   if (itemType === "function_call_output") {
     return toSdkFunctionCallResultItem(record);
@@ -382,7 +282,7 @@ export function prepareFunctionItemForModelInput(
 // Self-heals rows poisoned by a prior compaction bug that sent both `input`
 // and `previous_response_id` to `responses.compact`, causing the server to
 // splice a second, re-minted copy of the conversation onto the stored
-// history (see durable-compaction-session.ts). Both copies can share the same
+// history. Both copies can share the same
 // provider-assigned `id` on items the server passed through unchanged, which
 // the Responses API rejects outright ("Duplicate item found with id ...") the
 // next time that history is replayed. Keeps the first occurrence of each id;

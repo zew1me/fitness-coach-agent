@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from postgrest.exceptions import APIError as PostgRESTAPIError
 
 from backend.config import settings
+from backend.engine.load_progression import MIN_DENSITY_SAMPLE_SECONDS
 from backend.models.athlete import (
     AthleteProfile,
     RecalibrationCandidateStatus,
@@ -31,6 +32,7 @@ from backend.models.training import (
     ActivitySource,
     DailyLoadSnapshot,
     Goal,
+    PlanLoadPrescription,
     PlanWorkout,
     TrainingPlan,
 )
@@ -723,6 +725,42 @@ class SupabaseRepository:
         response = await query.order("activity_date", desc=True).limit(limit).execute()
         return [Activity.model_validate(r) for r in (response.data or [])]
 
+    async def has_activities_between(
+        self, user_id: str, *, start: date, end: date, exclude_sources: Collection[str] = ()
+    ) -> bool:
+        """Detect activity potentially missing from a CTL baseline without loading payloads."""
+        client = self._require_client()
+        query = _exclude_activity_sources(client.table("activities").select("id"), exclude_sources)
+        response = await (
+            query.eq("user_id", user_id)
+            .gte("activity_date", start.isoformat())
+            .lte("activity_date", end.isoformat())
+            .limit(1)
+        ).execute()
+        return bool(response.data)
+
+    async def list_activity_load_samples(
+        self, user_id: str, *, since: date, limit: int = 60, exclude_sources: Collection[str] = ()
+    ) -> list[tuple[float | None, int | None]]:
+        """``(tss, duration_seconds)`` of recent activities, without the heavy payload columns.
+
+        Feeds the athlete's observed TSS-per-hour density (#631) on every coach turn, so
+        it selects two columns instead of whole rows with FIT structure.
+        """
+        client = self._require_client()
+        query = _exclude_activity_sources(
+            client.table("activities").select("tss,duration_seconds"), exclude_sources
+        )
+        response = await (
+            query.eq("user_id", user_id)
+            .gte("activity_date", since.isoformat())
+            .gt("tss", 0)
+            .gte("duration_seconds", MIN_DENSITY_SAMPLE_SECONDS)
+            .order("activity_date", desc=True)
+            .limit(limit)
+        ).execute()
+        return [(row.get("tss"), row.get("duration_seconds")) for row in (response.data or [])]
+
     async def list_activities_between(
         self, user_id: str, *, start: date, end: date
     ) -> list[Activity]:
@@ -960,12 +998,23 @@ class SupabaseRepository:
         return RecoveryLog.model_validate(rows[0])
 
     async def list_recovery_logs(
-        self, user_id: str, *, since: date | None = None, limit: int = 14
+        self,
+        user_id: str,
+        *,
+        since: date | None = None,
+        through: date | None = None,
+        hrv_ms_range: tuple[float, float] | None = None,
+        limit: int = 14,
     ) -> list[RecoveryLog]:
         client = self._require_client()
         query = client.table("recovery_logs").select("*").eq("user_id", user_id)
         if since:
             query = query.gte("log_date", since.isoformat())
+        if through:
+            query = query.lte("log_date", through.isoformat())
+        if hrv_ms_range is not None:
+            minimum, maximum = hrv_ms_range
+            query = query.gte("hrv_ms", minimum).lte("hrv_ms", maximum)
         response = await query.order("log_date", desc=True).limit(limit).execute()
         return [RecoveryLog.model_validate(r) for r in (response.data or [])]
 
@@ -1118,6 +1167,24 @@ class SupabaseRepository:
             query = query.gte("workout_date", since.isoformat())
         response = await query.order("workout_date").execute()
         return [PlanWorkout.model_validate(r) for r in (response.data or [])]
+
+    async def list_plan_load_prescriptions(
+        self, plan_id: str, *, start: date, end: date, limit: int
+    ) -> list[PlanLoadPrescription]:
+        client = self._require_client()
+        response = await (
+            client.table("plan_workouts")
+            .select(
+                "workout_date,sport,workout_type,target_tss,status,actual_activity_id,completion_source"
+            )
+            .eq("plan_id", plan_id)
+            .gte("workout_date", start.isoformat())
+            .lte("workout_date", end.isoformat())
+            .order("workout_date")
+            .limit(limit)
+            .execute()
+        )
+        return [PlanLoadPrescription.model_validate(row) for row in (response.data or [])]
 
     async def get_plan_workout(self, user_id: str, workout_id: str) -> PlanWorkout:
         client = self._require_client()
