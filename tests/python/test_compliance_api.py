@@ -326,6 +326,55 @@ class TestGetComplianceSummary:
         assert canary not in response.text
         assert "strava_sync" not in response.text
 
+    async def test_missing_auto_match_target_is_orphaned_while_visible_and_confirmed_remain(
+        self, monkeypatch
+    ) -> None:
+        deleted_id = "deleted-strava-activity"
+        visible_id = "visible-fit-activity"
+        repo = ComplianceRepository(
+            plan=_plan(),
+            workouts=[
+                _workout(
+                    id="workout-missing-auto-match",
+                    workout_date=TODAY - timedelta(days=3),
+                    status="completed",
+                    actual_activity_id=deleted_id,
+                    completion_source="auto_matched",
+                ),
+                _workout(
+                    id="workout-visible-auto-match",
+                    workout_date=TODAY - timedelta(days=2),
+                    status="completed",
+                    actual_activity_id=visible_id,
+                    completion_source="auto_matched",
+                ),
+                _workout(
+                    id="workout-confirmed-no-activity",
+                    workout_date=TODAY - timedelta(days=1),
+                    status="completed",
+                    actual_activity_id=None,
+                    completion_source="athlete_confirmed",
+                ),
+            ],
+            activities=[
+                _activity(
+                    id=visible_id,
+                    planned_workout_id="workout-visible-auto-match",
+                    source="fit_upload",
+                )
+            ],
+        )
+        monkeypatch.setattr(api_index, "repo", repo)
+
+        response = await _post("/api/engine/get-compliance-summary", {})
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["totals"]["completed"] == 2
+        assert body["totals"]["unconfirmed"] == 1
+        assert [s["id"] for s in body["unconfirmed_sessions"]] == ["workout-missing-auto-match"]
+        assert deleted_id not in response.text
+
 
 @pytest.mark.usefixtures("as_athlete")
 class TestUnplannedActivities:
@@ -695,6 +744,33 @@ class TestFindPlanWorkout:
         assert response.json()["candidates"][0]["status"] == "scheduled"
         assert canary not in response.text
         assert "strava_sync" not in response.text
+
+    async def test_missing_auto_match_target_is_hidden_from_tool_result(self, monkeypatch) -> None:
+        deleted_id = "deleted-strava-activity"
+        target = TODAY - timedelta(days=1)
+        repo = ComplianceRepository(
+            plan=_plan(),
+            workouts=[
+                _workout(
+                    id=WORKOUT_ID,
+                    workout_date=target,
+                    status="completed",
+                    actual_activity_id=deleted_id,
+                    completion_source="auto_matched",
+                )
+            ],
+            activities=[],
+        )
+        monkeypatch.setattr(api_index, "repo", repo)
+
+        response = await _post(
+            "/api/engine/find-plan-workout",
+            {"workout_date": target.isoformat(), "sport": "cycling"},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["candidates"][0]["status"] == "scheduled"
+        assert deleted_id not in response.text
 
     async def test_filters_by_sport(self, monkeypatch) -> None:
         target = TODAY - timedelta(days=1)

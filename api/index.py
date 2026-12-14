@@ -430,6 +430,7 @@ async def _sanitize_plan_workouts_for_ai[WorkoutT: (PlanWorkout, PlanLoadPrescri
         }
     )
     activities = await repo.get_activities_by_ids(user_id, activity_ids) if activity_ids else []
+    found_ids = {activity.id for activity in activities if activity.id is not None}
     excluded_ids = {
         activity.id
         for activity in activities
@@ -438,8 +439,8 @@ async def _sanitize_plan_workouts_for_ai[WorkoutT: (PlanWorkout, PlanLoadPrescri
 
     sanitized: list[WorkoutT] = []
     for workout in workouts:
-        orphaned_auto_match = (
-            workout.completion_source == "auto_matched" and workout.actual_activity_id is None
+        orphaned_auto_match = workout.completion_source == "auto_matched" and (
+            workout.actual_activity_id is None or workout.actual_activity_id not in found_ids
         )
         if workout.actual_activity_id not in excluded_ids and not orphaned_auto_match:
             sanitized.append(workout)
