@@ -29,10 +29,16 @@ class LoadRepository(EngineRepository):
         goals = await super().list_active_goals(user_id)
         return [goals[0].model_copy(update={"target_ctl": 50.0})]
 
-    async def has_activities_between(self, user_id: str, *, start: date, end: date) -> bool:
+    async def has_activities_between(
+        self, user_id: str, *, start: date, end: date, exclude_sources=()
+    ) -> bool:
+        assert exclude_sources == {"strava_sync"}
         return False
 
-    async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+    async def list_activity_load_samples(
+        self, user_id: str, *, since, limit: int = 60, exclude_sources=()
+    ):
+        assert exclude_sources == {"strava_sync"}
         return [(60.0, 3600)] * 3
 
     async def get_latest_load(self, user_id: str, sport: str | None = None):
@@ -222,6 +228,42 @@ async def test_summary_checks_an_exact_active_plan_without_phases(monkeypatch) -
 
 
 @pytest.mark.usefixtures("as_athlete")
+@pytest.mark.parametrize("source", ["strava_sync", "fit_upload", None])
+async def test_active_plan_grade_ignores_strava_and_orphaned_auto_matches(monkeypatch, source):
+    class LinkedActivity(LoadRepository):
+        async def get_activity(self, user_id: str, activity_id: str):
+            activity = await super().get_activity(user_id, activity_id)
+            return activity.model_copy(update={"source": source})
+
+    plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Exact schedule",
+        plan_type="weekly",
+        start_date=TODAY,
+        end_date=TODAY + timedelta(days=6),
+        generation_context={"plan_mode": "explicit"},
+    )
+    matched = _prescription(TODAY, 80, status="completed").model_copy(
+        update={
+            "actual_activity_id": "matched-activity" if source is not None else None,
+            "completion_source": "auto_matched",
+        }
+    )
+    rest = _prescription(plan.end_date, 0)
+    monkeypatch.setattr(api_index, "repo", LinkedActivity(plan, [matched, rest]))
+
+    response = await _post("/api/engine/get-athlete-summary")
+
+    assert response.status_code == 200
+    progression = response.json()["load_progression"]
+    if source == "fit_upload":
+        assert "active_plan_load_check" not in progression
+    else:
+        assert progression["active_plan_load_check"]["weeks"][0]["planned_tss"] == 80
+
+
+@pytest.mark.usefixtures("as_athlete")
 async def test_summary_does_not_grade_an_active_plan_from_stale_ctl(monkeypatch) -> None:
     class StaleSnapshot(LoadRepository):
         async def get_latest_load(self, user_id: str, sport: str | None = None):
@@ -301,7 +343,9 @@ async def test_summary_does_not_project_across_days_before_a_future_plan(monkeyp
 @pytest.mark.usefixtures("as_athlete")
 async def test_summary_omits_ramp_guidance_without_a_load_snapshot(monkeypatch) -> None:
     class SkipDensity(NoLoadRepository):
-        async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+        async def list_activity_load_samples(
+            self, user_id: str, *, since, limit: int = 60, exclude_sources=()
+        ):
             raise AssertionError("No summary ramp is calculated without a CTL snapshot")
 
     monkeypatch.setattr(api_index, "repo", SkipDensity())
@@ -318,7 +362,9 @@ async def test_explicit_plan_without_snapshot_skips_unused_calibration_reads(mon
         async def get_schedule(self, user_id: str):
             raise AssertionError("The explicit schedule does not need composition inputs")
 
-        async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+        async def list_activity_load_samples(
+            self, user_id: str, *, since, limit: int = 60, exclude_sources=()
+        ):
             raise AssertionError("No plan grade is calculated without a CTL snapshot")
 
     monkeypatch.setattr(api_index, "repo", SkipCalibration())
@@ -354,7 +400,9 @@ async def test_generated_performance_plan_can_use_density_without_snapshot(monke
 @pytest.mark.usefixtures("as_athlete")
 async def test_density_transport_error_keeps_summary_with_default_density(monkeypatch) -> None:
     class FailingDensity(LoadRepository):
-        async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+        async def list_activity_load_samples(
+            self, user_id: str, *, since, limit: int = 60, exclude_sources=()
+        ):
             raise ReadTimeout("samples unavailable")
 
     monkeypatch.setattr(api_index, "repo", FailingDensity())
@@ -416,9 +464,12 @@ async def test_exact_plan_grade_accounts_for_logged_activity(monkeypatch, guard_
     class Recording(LoadRepository):
         saved: list[PlanWorkout]
 
-        async def has_activities_between(self, user_id: str, *, start: date, end: date) -> bool:
+        async def has_activities_between(
+            self, user_id: str, *, start: date, end: date, exclude_sources=()
+        ) -> bool:
             assert user_id == "athlete-1"
             assert start == end == TODAY
+            assert exclude_sources == {"strava_sync"}
             if guard_result == "outage":
                 raise ConnectError("unavailable")
             return guard_result
@@ -893,7 +944,9 @@ async def test_density_postgrest_outage_uses_default_but_bad_data_propagates(
     monkeypatch, code, status
 ):
     class FailingDensity(LoadRepository):
-        async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+        async def list_activity_load_samples(
+            self, user_id: str, *, since, limit: int = 60, exclude_sources=()
+        ):
             raise PostgRESTAPIError({"code": code, "message": "failure"})
 
     monkeypatch.setattr(api_index, "repo", FailingDensity())
@@ -928,9 +981,12 @@ async def test_prescription_outage_omits_grade_but_bad_data_propagates(monkeypat
 @pytest.mark.usefixtures("as_athlete")
 async def test_unlinked_activity_after_snapshot_withholds_active_forecast(monkeypatch):
     class LoggedActivity(LoadRepository):
-        async def has_activities_between(self, user_id: str, *, start: date, end: date) -> bool:
+        async def has_activities_between(
+            self, user_id: str, *, start: date, end: date, exclude_sources=()
+        ) -> bool:
             assert user_id == "athlete-1"
             assert start == end == TODAY
+            assert exclude_sources == {"strava_sync"}
             return True
 
     plan = TrainingPlan(
@@ -952,7 +1008,9 @@ async def test_unlinked_activity_after_snapshot_withholds_active_forecast(monkey
 @pytest.mark.parametrize(("code", "status"), [("PGRST003", 200), ("22P02", 422)])
 async def test_activity_guard_outage_fails_closed(monkeypatch, code, status):
     class FailedGuard(LoadRepository):
-        async def has_activities_between(self, user_id: str, *, start: date, end: date) -> bool:
+        async def has_activities_between(
+            self, user_id: str, *, start: date, end: date, exclude_sources=()
+        ) -> bool:
             raise PostgRESTAPIError({"code": code, "message": "failure"})
 
     plan = TrainingPlan(

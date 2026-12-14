@@ -243,7 +243,9 @@ class TestAdjustPlan:
 
     async def test_unchanged_adjustment_reuses_original_load_and_duration(self, monkeypatch):
         class FractionalDensity(SupabaseRepository):
-            async def list_activity_load_samples(self, user_id: str, *, since, limit: int = 60):
+            async def list_activity_load_samples(
+                self, user_id: str, *, since, limit: int = 60, exclude_sources=()
+            ):
                 # 60.745 TSS/h sizes at least one session a minute differently from the
                 # displayed 60.7, so a fallback to display precision changes a duration.
                 return [(60.745, 3600)] * 3

@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
 from backend.engine.training_load import recompute_load_series
+from backend.models.training import AI_EXCLUDED_ACTIVITY_SOURCES
 
 if TYPE_CHECKING:
     from backend.models.training import DailyLoadSnapshot, PendingLoadRebuild
@@ -55,13 +56,22 @@ async def rebuild_load(
     # automatic rebuild, include existing scored history even if it predates this upload.
     start = seed.snapshot_date + timedelta(days=1) if seed else since
     if automatic and seed is None:
-        earlier = await repo.get_first_scored_activity_date(user_id, sport=sport, before=since)
+        earlier = await repo.get_first_scored_activity_date(
+            user_id, sport=sport, before=since, exclude_sources=AI_EXCLUDED_ACTIVITY_SOURCES
+        )
         start = earlier or start
     through = min(today, start + timedelta(days=_AUTOMATIC_BATCH_DAYS - 1)) if automatic else today
 
     # Read every page before publishing. The SQL commit rejects this computation if
     # any concurrent write changed the generation, even when the start date didn't move.
-    daily = await repo.get_daily_activity_tss(user_id, sport=sport, since=start, through=through)
+    # Both manual and automatic rebuilds publish snapshots the coach reads.
+    daily = await repo.get_daily_activity_tss(
+        user_id,
+        sport=sport,
+        since=start,
+        through=through,
+        exclude_sources=AI_EXCLUDED_ACTIVITY_SOURCES,
+    )
     snapshots = recompute_load_series(
         daily,
         start,

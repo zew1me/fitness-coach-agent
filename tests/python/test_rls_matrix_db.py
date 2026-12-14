@@ -82,6 +82,7 @@ SERVER_ONLY_TABLES = (
     "threshold_recalibration_candidates",
     "chat_model_states",
     "intervals_connections",
+    "strava_connections",
     "agent_emails",
     "coach_data_changes",
 )
@@ -102,6 +103,7 @@ SERVER_ONLY_USER_TABLES = (
     "threshold_recalibration_candidates",
     "chat_model_states",
     "intervals_connections",
+    "strava_connections",
     "coach_data_changes",
 )
 
@@ -293,6 +295,13 @@ def _seed(cursor: Cursor[Any], athlete: Athlete) -> None:
     cursor.execute(
         "insert into public.intervals_connections"
         " (user_id, intervals_athlete_id, access_token_ciphertext) values (%s, 'i0', 'x')",
+        (user,),
+    )
+    cursor.execute(
+        "insert into public.strava_connections"
+        " (user_id, strava_athlete_id, access_token_ciphertext,"
+        " refresh_token_ciphertext, expires_at)"
+        " values (%s, 1, 'x', 'y', now())",
         (user,),
     )
 

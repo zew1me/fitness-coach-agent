@@ -9,6 +9,7 @@ import { StatusCard } from "../../components/status-card";
 import { IntervalsSection } from "./intervals-section";
 import { LoadedView } from "./metric-sections";
 import styles from "./profile.module.css";
+import { StravaConnection } from "./strava-connection";
 import { useIntervalsConnection } from "./use-intervals-connection";
 import { useProfileData } from "./use-profile-data";
 
@@ -55,15 +56,18 @@ export default function ProfilePage(): ReactNode {
           />
         )}
         {(metrics !== null || error !== null) && (
-          <IntervalsSection
-            action={intervals.action}
-            error={intervals.error}
-            notice={intervals.notice}
-            onConnect={intervals.connect}
-            onDisconnect={intervals.disconnect}
-            onSync={intervals.sync}
-            status={intervals.status}
-          />
+          <>
+            <IntervalsSection
+              action={intervals.action}
+              error={intervals.error}
+              notice={intervals.notice}
+              onConnect={intervals.connect}
+              onDisconnect={intervals.disconnect}
+              onSync={intervals.sync}
+              status={intervals.status}
+            />
+            <StravaConnection />
+          </>
         )}
         {metrics !== null && userId !== "" && (
           <LoadedView

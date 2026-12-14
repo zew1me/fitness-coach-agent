@@ -4,7 +4,7 @@ from collections.abc import Awaitable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -189,8 +189,12 @@ class FakeTableQuery:
 
     @staticmethod
     def _conflict_value(row: dict[str, object], column: str) -> object:
-        if column == "intervals_source_file_key":
-            return row.get("source_file_key") if row.get("source") == "intervals_sync" else None
+        source_by_generated_column = {
+            "intervals_source_file_key": "intervals_sync",
+            "strava_source_file_key": "strava_sync",
+        }
+        if source := source_by_generated_column.get(column):
+            return row.get("source_file_key") if row.get("source") == source else None
         return row.get(column)
 
     def _matching_rows(self) -> list[dict[str, object]]:
@@ -1482,6 +1486,29 @@ async def test_list_live_activity_sources_returns_only_live_sources_for_the_owne
 
 
 @pytest.mark.asyncio
+async def test_create_strava_activity_uses_source_rpc(monkeypatch) -> None:
+    client = FakeSupabaseClient()
+    repo = SupabaseRepository(client=client)
+    activity = Activity(
+        user_id="athlete-1",
+        sport="cycling",
+        activity_date=date(2026, 4, 1),
+        source="strava_sync",
+        source_file_key="strava:123:456",
+    )
+    row = activity.model_dump(mode="json") | {"id": "persisted-activity"}
+    rpc = Mock(return_value=FakeRpcQuery(row))
+    monkeypatch.setattr(client, "rpc", rpc)
+    created = await repo.create_strava_activity(activity, connection_id="connection-1")
+    assert created is not None and created.id == "persisted-activity"
+    rpc.assert_called_once()
+    name, payload = rpc.call_args.args
+    assert name == "create_strava_activity_with_source"
+    assert payload["p_connection_id"] == "connection-1"
+    assert payload["p_source"] == {"object_key": "strava:123:456", "external_id": "123:456"}
+
+
+@pytest.mark.asyncio
 async def test_create_activity_builds_summary_when_activity_has_default_summary() -> None:
     repo = SupabaseRepository(client=FakeSupabaseClient())
 
@@ -1505,6 +1532,86 @@ async def test_create_activity_builds_summary_when_activity_has_default_summary(
     assert activity.activity_summary["heart_rate"]["avg_bpm"] == 145
     assert activity.activity_summary["data_quality"]["has_gps"] is True
     assert activity.activity_summary["data_quality"]["has_rr_intervals"] is True
+
+
+@pytest.mark.asyncio
+async def test_list_activities_excludes_sources_before_limit() -> None:
+    repo = SupabaseRepository(
+        client=FakeSupabaseClient(
+            activity_rows=[
+                {
+                    "id": "strava-latest",
+                    "user_id": "athlete-1",
+                    "sport": "running",
+                    "activity_date": "2026-04-04",
+                    "source": "strava_sync",
+                },
+                {
+                    "id": "manual-1",
+                    "user_id": "athlete-1",
+                    "sport": "running",
+                    "activity_date": "2026-04-03",
+                    "source": "manual",
+                },
+                {
+                    "id": "strava-older",
+                    "user_id": "athlete-1",
+                    "sport": "running",
+                    "activity_date": "2026-04-02",
+                    "source": "strava_sync",
+                },
+                {
+                    "id": "manual-2",
+                    "user_id": "athlete-1",
+                    "sport": "running",
+                    "activity_date": "2026-04-01",
+                    "source": "manual",
+                },
+            ]
+        )
+    )
+
+    activities = await repo.list_activities("athlete-1", limit=2, exclude_sources={"strava_sync"})
+
+    assert [activity.id for activity in activities] == ["manual-1", "manual-2"]
+
+
+@pytest.mark.asyncio
+async def test_get_activities_by_ids_omits_missing_and_other_users() -> None:
+    repo = SupabaseRepository(
+        client=FakeSupabaseClient(
+            activity_rows=[
+                {
+                    "id": "activity-1",
+                    "user_id": "athlete-1",
+                    "sport": "running",
+                    "activity_date": "2026-04-02",
+                    "source": "strava_sync",
+                },
+                {
+                    "id": "activity-2",
+                    "user_id": "athlete-1",
+                    "sport": "cycling",
+                    "activity_date": "2026-04-01",
+                    "source": "manual",
+                },
+                {
+                    "id": "activity-3",
+                    "user_id": "athlete-2",
+                    "sport": "running",
+                    "activity_date": "2026-04-03",
+                    "source": "manual",
+                },
+            ]
+        )
+    )
+
+    activities = await repo.get_activities_by_ids(
+        "athlete-1", ["activity-1", "missing", "activity-2", "activity-3"]
+    )
+
+    assert {activity.id for activity in activities} == {"activity-1", "activity-2"}
+    assert await repo.get_activities_by_ids("athlete-1", []) == []
 
 
 @pytest.mark.asyncio
@@ -2876,15 +2983,22 @@ async def test_confirm_active_threshold_marks_only_the_athletes_active_row_user_
 
 async def test_load_sample_limit_counts_only_usable_activities() -> None:
     rows: list[dict[str, object]] = [
+        {
+            "user_id": "athlete",
+            "activity_date": "2026-12-07",
+            "tss": 100,
+            "duration_seconds": 3600,
+            "source": "strava_sync",
+        },
         {"user_id": "athlete", "activity_date": "2026-12-06", "tss": 0, "duration_seconds": 3600},
         {"user_id": "athlete", "activity_date": "2026-12-05", "tss": 30, "duration_seconds": 1199},
         {"user_id": "athlete", "activity_date": "2026-12-04", "tss": 40, "duration_seconds": 1200},
         {"user_id": "athlete", "activity_date": "2026-12-03", "tss": 50, "duration_seconds": 3600},
     ]
     repo = SupabaseRepository(client=FakeSupabaseClient(activity_rows=rows))
-    assert await repo.list_activity_load_samples("athlete", since=date(2026, 12, 1), limit=1) == [
-        (40, 1200)
-    ]
+    assert await repo.list_activity_load_samples(
+        "athlete", since=date(2026, 12, 1), limit=1, exclude_sources={"strava_sync"}
+    ) == [(40, 1200)]
 
 
 async def test_list_plan_load_prescriptions_respects_horizon_and_limit() -> None:
@@ -2896,8 +3010,9 @@ async def test_list_plan_load_prescriptions_respects_horizon_and_limit() -> None
             "sport": "running",
             "workout_type": "endurance",
             "target_tss": 40,
-            "status": "scheduled",
-            "actual_activity_id": None,
+            "status": "completed",
+            "actual_activity_id": "activity-1",
+            "completion_source": "auto_matched",
         }
         for offset in range(-1, 4)
     ]
@@ -2907,14 +3022,20 @@ async def test_list_plan_load_prescriptions_respects_horizon_and_limit() -> None
         "plan", start=start, end=start + timedelta(days=2), limit=1
     )
     assert [w.workout_date for w in workouts] == [start + timedelta(days=1)]
+    assert workouts[0].completion_source == "auto_matched"
 
 
-async def test_has_activities_between_scopes_user_and_dates() -> None:
+async def test_has_activities_between_scopes_user_dates_and_sources() -> None:
     client = FakeSupabaseClient(
         activity_rows=[
             {"id": "old", "user_id": "athlete-1", "activity_date": "2026-01-01"},
             {"id": "other", "user_id": "athlete-2", "activity_date": "2026-01-02"},
-            {"id": "new", "user_id": "athlete-1", "activity_date": "2026-01-03"},
+            {
+                "id": "new",
+                "user_id": "athlete-1",
+                "activity_date": "2026-01-03",
+                "source": "strava_sync",
+            },
         ]
     )
     repo = SupabaseRepository(client=client)
@@ -2923,4 +3044,7 @@ async def test_has_activities_between_scopes_user_and_dates() -> None:
     )
     assert await repo.has_activities_between(
         "athlete-1", start=date(2026, 1, 2), end=date(2026, 1, 3)
+    )
+    assert not await repo.has_activities_between(
+        "athlete-1", start=date(2026, 1, 2), end=date(2026, 1, 3), exclude_sources={"strava_sync"}
     )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import date, timedelta
 from unittest.mock import AsyncMock
 
@@ -98,8 +99,15 @@ async def test_model_banister_falls_back_to_stored_daily_tss_and_accepts_explici
         since: date,
         through: date,
         sport: str | None = None,
+        exclude_sources: Collection[str] = (),
     ) -> dict[date, float]:
-        captured.update(user_id=user_id, since=since, through=through, sport=sport)
+        captured.update(
+            user_id=user_id,
+            since=since,
+            through=through,
+            sport=sport,
+            exclude_sources=exclude_sources,
+        )
         return {
             _AS_OF - timedelta(days=20): 90.0,
             _AS_OF - timedelta(days=10): 110.0,
@@ -129,6 +137,7 @@ async def test_model_banister_falls_back_to_stored_daily_tss_and_accepts_explici
         "since": _AS_OF - timedelta(days=180),
         "through": _AS_OF,
         "sport": "cycling",
+        "exclude_sources": {"strava_sync"},
     }
     body = response.json()
     assert body["as_of_date"] == _AS_OF.isoformat()
@@ -148,8 +157,8 @@ async def test_model_banister_returns_422_when_stored_history_is_empty(
         since: date,
         through: date,
         sport: str | None = None,
+        exclude_sources: Collection[str] = (),
     ) -> dict[date, float]:
-        del since, through, sport
         return {}
 
     monkeypatch.setattr(api_index.repo, "get_daily_activity_tss", fake_empty_tss)
@@ -311,8 +320,8 @@ async def test_model_banister_returns_503_when_load_read_fails(
         since: date,
         through: date,
         sport: str | None = None,
+        exclude_sources: Collection[str] = (),
     ) -> dict[date, float]:
-        del since, through, sport
         raise httpx.ConnectError("upstream down")
 
     monkeypatch.setattr(api_index.repo, "get_daily_activity_tss", failing_tss)

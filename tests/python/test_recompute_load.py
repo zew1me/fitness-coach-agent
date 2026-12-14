@@ -365,6 +365,24 @@ async def test_rebuild_retains_future_dated_work_until_it_is_due() -> None:
     assert pending == []
 
 
+async def test_automatic_rebuild_excludes_strava_from_history_and_daily_load() -> None:
+    today = date(2026, 12, 12)
+    client = LoadClient(
+        activity_rows=[
+            _activity_row(today, 40),
+            {**_activity_row(today, 90), "id": str(uuid4()), "source": "strava_sync"},
+            {**_activity_row(today - timedelta(days=5), 90), "source": "strava_sync"},
+        ]
+    )
+    repo = SupabaseRepository(client=client)
+    await repo.request_load_rebuild(USER_ID, None, today)
+
+    assert await repo.refresh_training_load(USER_ID, today)
+    assert [(row["snapshot_date"], row["daily_tss"]) for row in _load_rows(client)] == [
+        (today.isoformat(), 40)
+    ]
+
+
 async def test_partial_automatic_rebuild_advances_pending_work() -> None:
     today = date(2026, 12, 12)
     since = today - timedelta(days=90)
