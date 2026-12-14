@@ -38,6 +38,13 @@ type ObservedTurn = {
 
 type PendingTurn = ObservedTurn | { kind: "submitted" };
 
+type UserTurns = {
+  active: PendingTurn | undefined;
+  released: readonly ObservedTurn[];
+};
+
+const NO_PENDING_TURNS: UserTurns = { active: undefined, released: [] };
+
 function hasLeaseReleased(
   status: ParsedChatTurnLeaseStatus,
   turn: ObservedTurn,
@@ -76,7 +83,7 @@ async function findReplyForTurn(
 type ChatTurnLeaseContextValue = {
   finishSubmission: (_userId: string, _reply: ChatMessage | null) => void;
   observeLease: (_userId: string, _turnId: string | null | undefined) => void;
-  pendingTurns: ReadonlyMap<string, PendingTurn>;
+  pendingTurns: ReadonlyMap<string, UserTurns>;
   recordRelease: (_userId: string, _turn: ObservedTurn) => void;
   registerConsumer: (_userId: string) => () => void;
   startSubmission: (_userId: string) => void;
@@ -104,7 +111,7 @@ export function ChatTurnLeaseProvider({
   const queryClient = useContext(QueryClientContext);
   const { notifyCoachReply } = useNotifications();
   const [pendingTurns, setPendingTurns] = useState<
-    ReadonlyMap<string, PendingTurn>
+    ReadonlyMap<string, UserTurns>
   >(new Map());
   const pendingTurnsRef = useRef(pendingTurns);
   const lastReplyIdsRef = useRef(new Map<string, string>());
@@ -114,17 +121,17 @@ export function ChatTurnLeaseProvider({
 
   // Claim completion synchronously: a poll or a send can settle before React
   // commits, and an old observer must not clear a newer submission.
-  const updatePendingTurn = useCallback(
-    (
-      userId: string,
-      update: (_current: PendingTurn | undefined) => PendingTurn | undefined,
-    ): boolean => {
-      const current = pendingTurnsRef.current.get(userId);
+  const updatePendingTurns = useCallback(
+    (userId: string, update: (_current: UserTurns) => UserTurns): boolean => {
+      const current = pendingTurnsRef.current.get(userId) ?? NO_PENDING_TURNS;
       const next = update(current);
       if (next === current) return false;
       const turns = new Map(pendingTurnsRef.current);
-      if (next === undefined) turns.delete(userId);
-      else turns.set(userId, next);
+      if (next.active === undefined && next.released.length === 0) {
+        turns.delete(userId);
+      } else {
+        turns.set(userId, next);
+      }
       pendingTurnsRef.current = turns;
       setPendingTurns(turns);
       return true;
@@ -141,14 +148,19 @@ export function ChatTurnLeaseProvider({
   );
   const startSubmission = useCallback(
     (userId: string): void => {
-      updatePendingTurn(userId, () => ({ kind: "submitted" }));
+      updatePendingTurns(userId, (turns) => ({
+        ...turns,
+        active: { kind: "submitted" },
+      }));
     },
-    [updatePendingTurn],
+    [updatePendingTurns],
   );
   const finishSubmission = useCallback(
     (userId: string, reply: ChatMessage | null): void => {
-      const finished = updatePendingTurn(userId, (turn) =>
-        turn?.kind === "submitted" ? undefined : turn,
+      const finished = updatePendingTurns(userId, (turns) =>
+        turns.active?.kind === "submitted"
+          ? { ...turns, active: undefined }
+          : turns,
       );
       if (!finished || reply === null) return;
       // The send path refreshes the thread itself; also mark cached data stale
@@ -159,27 +171,47 @@ export function ChatTurnLeaseProvider({
       });
       announceReply(userId, reply);
     },
-    [announceReply, queryClient, updatePendingTurn],
+    [announceReply, queryClient, updatePendingTurns],
   );
   const observeLease = useCallback(
     (userId: string, turnId: string | null | undefined): void => {
       if (!turnId) return;
-      updatePendingTurn(
-        userId,
-        (turn) => turn ?? { kind: "observed", turnId, releasedAt: null },
-      );
+      updatePendingTurns(userId, (turns) => {
+        const { active, released } = turns;
+        if (
+          active?.kind === "submitted" ||
+          active?.turnId === turnId ||
+          released.some((turn) => turn.turnId === turnId)
+        ) {
+          return turns;
+        }
+        // A successor lease implies release of the previous one, but not
+        // that its matching assistant reply has been persisted yet.
+        return {
+          active: { kind: "observed", turnId, releasedAt: null },
+          released: active
+            ? [...released, { ...active, releasedAt: Date.now() }]
+            : released,
+        };
+      });
     },
-    [updatePendingTurn],
+    [updatePendingTurns],
   );
   const recordRelease = useCallback(
     (userId: string, turn: ObservedTurn): void => {
-      updatePendingTurn(userId, (current) =>
-        current === turn && turn.releasedAt === null
-          ? { ...turn, releasedAt: Date.now() }
-          : current,
+      updatePendingTurns(userId, (turns) =>
+        turns.active === turn
+          ? {
+              active: undefined,
+              released: [
+                ...turns.released,
+                { ...turn, releasedAt: Date.now() },
+              ],
+            }
+          : turns,
       );
     },
-    [updatePendingTurn],
+    [updatePendingTurns],
   );
   const registerConsumer = useCallback((userId: string): (() => void) => {
     setConsumerCounts((current) => {
@@ -204,13 +236,11 @@ export function ChatTurnLeaseProvider({
 
   const observedTurnsToPoll = useMemo(() => {
     const turns: Array<[string, ObservedTurn]> = [];
-    for (const [userId, turn] of pendingTurns) {
-      if (
-        turn.kind === "observed" &&
-        (turn.releasedAt !== null || !consumerCounts.has(userId))
-      ) {
-        turns.push([userId, turn]);
+    for (const [userId, { active, released }] of pendingTurns) {
+      if (active?.kind === "observed" && !consumerCounts.has(userId)) {
+        turns.push([userId, active]);
       }
+      for (const turn of released) turns.push([userId, turn]);
     }
     return turns;
   }, [consumerCounts, pendingTurns]);
@@ -228,8 +258,13 @@ export function ChatTurnLeaseProvider({
       turn: ObservedTurn,
       reply?: ChatMessage,
     ): void => {
-      const finished = updatePendingTurn(userId, (current) =>
-        current === turn ? undefined : current,
+      const finished = updatePendingTurns(userId, (turns) =>
+        turns.released.includes(turn)
+          ? {
+              ...turns,
+              released: turns.released.filter((entry) => entry !== turn),
+            }
+          : turns,
       );
       if (!finished || reply === undefined) return;
       void queryClient?.invalidateQueries({
@@ -285,7 +320,7 @@ export function ChatTurnLeaseProvider({
     observedTurnsToPoll,
     queryClient,
     recordRelease,
-    updatePendingTurn,
+    updatePendingTurns,
   ]);
 
   const value = useMemo(
@@ -320,12 +355,10 @@ export function useChatTurnLease(userId: string): ChatTurnLease {
   const [leaseActive, setLeaseActive] = useState(false);
   const [releaseVersion, setReleaseVersion] = useState(0);
   const [statusKnown, setStatusKnown] = useState(context === null);
-  const pendingTurn = context?.pendingTurns.get(userId);
+  const pendingTurn = context?.pendingTurns.get(userId)?.active;
   const submitting = pendingTurn?.kind === "submitted";
   const unreleasedTurn =
-    pendingTurn?.kind === "observed" && pendingTurn.releasedAt === null
-      ? pendingTurn
-      : undefined;
+    pendingTurn?.kind === "observed" ? pendingTurn : undefined;
   // A status poll can resolve between a refused send and React committing its
   // cancellation. Don't let that poll's refresh clear the send error.
   const turnCancelledRef = useRef(false);
@@ -348,15 +381,12 @@ export function useChatTurnLease(userId: string): ChatTurnLease {
 
         setLeaseActive(status.in_flight);
         setStatusKnown(true);
-        if (unreleasedTurn && hasLeaseReleased(status, unreleasedTurn)) {
-          context.recordRelease(userId, unreleasedTurn);
-        }
         if (status.in_flight) {
           context.observeLease(userId, status.turn_id);
-        } else if (
-          leaseActive ||
-          (unreleasedTurn && !turnCancelledRef.current)
-        ) {
+          return;
+        }
+        if (unreleasedTurn) context.recordRelease(userId, unreleasedTurn);
+        if (leaseActive || (unreleasedTurn && !turnCancelledRef.current)) {
           // An idle lease is not a completed local submission: the POST may
           // not have acquired a lease yet, or it may finish between polls.
           setReleaseVersion((current) => current + 1);

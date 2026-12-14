@@ -84,12 +84,13 @@ function activeStatus(turnId: string): {
   };
 }
 
+function ObservedChatConsumer(): ReactNode {
+  useChatTurnLease("athlete-1");
+  return null;
+}
+
 async function leaveChatDuringObservedTurn(): Promise<void> {
-  function ChatConsumer(): ReactNode {
-    useChatTurnLease("athlete-1");
-    return null;
-  }
-  const { rerender } = render(wrapper({ children: <ChatConsumer /> }));
+  const { rerender } = render(wrapper({ children: <ObservedChatConsumer /> }));
   await act(async () => Promise.resolve());
   rerender(wrapper({ children: null }));
 }
@@ -299,6 +300,54 @@ describe("ChatTurnLeaseProvider background completion", () => {
     expect(notificationMocks.notifyCoachReply).toHaveBeenCalledExactlyOnceWith({
       preview: "Solid threshold work.",
     });
+  });
+
+  it("keeps both observed turns when leaving chat before the first receipt appears", async () => {
+    vi.useFakeTimers();
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("turn-a"));
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [],
+      next_cursor: null,
+    });
+    const { rerender } = render(
+      wrapper({ children: <ObservedChatConsumer /> }),
+    );
+    await act(async () => Promise.resolve());
+
+    // Another tab takes over before A's reply is visible in the transcript.
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("turn-b"));
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(loadRecentChatMessagesMock).toHaveBeenCalled();
+    expect(notificationMocks.notifyCoachReply).not.toHaveBeenCalled();
+    rerender(wrapper({ children: null }));
+
+    const replyA = replyMessage("reply-a", "Completed reply A.", "turn-a");
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [replyA],
+      next_cursor: null,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(notificationMocks.notifyCoachReply).toHaveBeenCalledExactlyOnceWith({
+      preview: "Completed reply A.",
+    });
+
+    // Releasing B must not reuse A's receipt while B's write is still pending.
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(notificationMocks.notifyCoachReply).toHaveBeenCalledTimes(1);
+
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [
+        replyA,
+        replyMessage("reply-b", "Completed reply B.", "turn-b"),
+      ],
+      next_cursor: null,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(notificationMocks.notifyCoachReply.mock.calls).toEqual([
+      [{ preview: "Completed reply A." }],
+      [{ preview: "Completed reply B." }],
+    ]);
   });
 
   it("pages past newer replies to find the receipt for the observed turn", async () => {
