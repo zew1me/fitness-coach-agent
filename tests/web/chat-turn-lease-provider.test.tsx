@@ -48,12 +48,16 @@ function userMessage(id: string, text: string): ChatMessage {
   };
 }
 
-function replyMessage(id: string, text: string): ChatMessage {
+function replyMessage(id: string, text: string, turnId = id): ChatMessage {
   return {
     attachments: [],
     created_at: "2026-07-10T00:00:00Z",
     id,
-    metadata: { message_kind: "assistant_reply", finish_reason: "stop" },
+    metadata: {
+      message_kind: "assistant_reply",
+      finish_reason: "stop",
+      turn_id: turnId,
+    },
     parts: [{ type: "text", text }],
     role: "assistant",
     thread_id: "thread-1",
@@ -66,6 +70,30 @@ function wrapper({ children }: Readonly<{ children: ReactNode }>): ReactNode {
   return <ChatTurnLeaseProvider>{children}</ChatTurnLeaseProvider>;
 }
 
+const idleStatus = { expires_at: null, in_flight: false };
+
+function activeStatus(turnId: string): {
+  expires_at: string;
+  in_flight: boolean;
+  turn_id: string;
+} {
+  return {
+    expires_at: "2026-07-10T00:01:00Z",
+    in_flight: true,
+    turn_id: turnId,
+  };
+}
+
+async function leaveChatDuringObservedTurn(): Promise<void> {
+  function ChatConsumer(): ReactNode {
+    useChatTurnLease("athlete-1");
+    return null;
+  }
+  const { rerender } = render(wrapper({ children: <ChatConsumer /> }));
+  await act(async () => Promise.resolve());
+  rerender(wrapper({ children: null }));
+}
+
 afterEach(() => {
   vi.resetAllMocks();
   vi.useRealTimers();
@@ -76,9 +104,9 @@ describe("useChatTurnLease", () => {
     vi.useFakeTimers();
     loadLeaseStatusMock
       .mockRejectedValueOnce(new Error("temporary outage"))
-      .mockResolvedValue({ expires_at: null, in_flight: false });
+      .mockResolvedValue(idleStatus);
 
-    const { result } = renderHook(() => useChatTurnLease("athlete-1", null), {
+    const { result } = renderHook(() => useChatTurnLease("athlete-1"), {
       wrapper,
     });
 
@@ -90,6 +118,27 @@ describe("useChatTurnLease", () => {
 
     expect(loadLeaseStatusMock.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(result.current.turnInFlight).toBe(false);
+  });
+
+  it("uses a legacy lease status for send gating but not completion evidence", async () => {
+    vi.useFakeTimers();
+    loadLeaseStatusMock.mockResolvedValue({
+      expires_at: "2026-07-10T00:01:00Z",
+      in_flight: true,
+    });
+
+    const { result } = renderHook(() => useChatTurnLease("athlete-1"), {
+      wrapper,
+    });
+    await act(async () => Promise.resolve());
+    expect(result.current.turnInFlight).toBe(true);
+
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+
+    expect(result.current.turnInFlight).toBe(false);
+    expect(result.current.releaseVersion).toBe(1);
+    expect(loadRecentChatMessagesMock).not.toHaveBeenCalled();
   });
 });
 
@@ -107,7 +156,7 @@ describe("useChatTurnLease cancelTurn", () => {
           }),
       );
 
-    const { result } = renderHook(() => useChatTurnLease("athlete-1", null), {
+    const { result } = renderHook(() => useChatTurnLease("athlete-1"), {
       wrapper,
     });
     await act(async () => Promise.resolve());
@@ -137,15 +186,9 @@ describe("useChatTurnLease cancelTurn", () => {
       messages: [],
       next_cursor: null,
     });
-    let inFlight = false;
-    loadLeaseStatusMock.mockImplementation(() =>
-      Promise.resolve({
-        expires_at: inFlight ? "2026-07-10T00:01:00Z" : null,
-        in_flight: inFlight,
-      }),
-    );
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
 
-    const { result } = renderHook(() => useChatTurnLease("athlete-1", null), {
+    const { result } = renderHook(() => useChatTurnLease("athlete-1"), {
       wrapper,
     });
     await act(async () => Promise.resolve());
@@ -153,7 +196,7 @@ describe("useChatTurnLease cancelTurn", () => {
 
     // Another tab acquires the lease right before this tab sends; this tab gets
     // 409 and cancels its local submission, then observes the other tab's lease.
-    inFlight = true;
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("other-tab-turn"));
     act(() => {
       result.current.startTurn();
       result.current.cancelTurn();
@@ -162,7 +205,7 @@ describe("useChatTurnLease cancelTurn", () => {
     expect(result.current.turnInFlight).toBe(true);
     expect(result.current.releaseVersion).toBe(0);
 
-    inFlight = false;
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
     await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
     expect(result.current.turnInFlight).toBe(false);
     expect(result.current.releaseVersion).toBe(1);
@@ -181,7 +224,7 @@ describe("ChatTurnLeaseProvider background completion", () => {
     let finishTurn: ((_reply: ChatMessage | null) => void) | undefined;
     let turnInFlight = false;
     function ChatConsumer(): ReactNode {
-      const lease = useChatTurnLease("athlete-1", "prior-reply");
+      const lease = useChatTurnLease("athlete-1");
       takeTurn = lease.startTurn;
       finishTurn = lease.finishTurn;
       turnInFlight = lease.turnInFlight;
@@ -207,29 +250,15 @@ describe("ChatTurnLeaseProvider background completion", () => {
 
   it("waits for a new persisted reply after an observed lease releases away from chat", async () => {
     vi.useFakeTimers();
-    let inFlight = true;
-    loadLeaseStatusMock.mockImplementation(() =>
-      Promise.resolve({
-        expires_at: inFlight ? "2026-07-10T00:01:00Z" : null,
-        in_flight: inFlight,
-      }),
-    );
-
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("observed-turn"));
     loadRecentChatMessagesMock.mockResolvedValue({
       messages: [replyMessage("prior-reply", "Yesterday's reply.")],
       next_cursor: null,
     });
-    function ChatConsumer(): ReactNode {
-      useChatTurnLease("athlete-1", "prior-reply");
-      return null;
-    }
-
-    const { rerender } = render(wrapper({ children: <ChatConsumer /> }));
-    await act(async () => Promise.resolve());
 
     // Unmount without a local send (e.g. after a full reload mid-turn).
-    rerender(wrapper({ children: null }));
-    inFlight = false;
+    await leaveChatDuringObservedTurn();
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
     await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
     expect(loadRecentChatMessagesMock).toHaveBeenCalled();
     expect(notificationMocks.notifyCoachReply).not.toHaveBeenCalled();
@@ -238,7 +267,7 @@ describe("ChatTurnLeaseProvider background completion", () => {
       messages: [
         replyMessage("prior-reply", "Yesterday's reply."),
         userMessage("user-1", "How did intervals look?"),
-        replyMessage("new-reply", "Nice intervals."),
+        replyMessage("new-reply", "Nice intervals.", "observed-turn"),
       ],
       next_cursor: null,
     });
@@ -250,35 +279,21 @@ describe("ChatTurnLeaseProvider background completion", () => {
     });
   });
 
-  it("finds a completed reply after baseline even when another tab sends a newer user message", async () => {
+  it("finds the completed reply when a newer user message and lease arrive before the next poll", async () => {
     vi.useFakeTimers();
-    let inFlight = true;
-    loadLeaseStatusMock.mockImplementation(() =>
-      Promise.resolve({
-        expires_at: inFlight ? "2026-07-10T00:01:00Z" : null,
-        in_flight: inFlight,
-      }),
-    );
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("observed-turn"));
+    await leaveChatDuringObservedTurn();
 
     loadRecentChatMessagesMock.mockResolvedValue({
       messages: [
         replyMessage("prior-reply", "Yesterday's reply."),
         userMessage("user-1", "Check my intervals."),
-        replyMessage("reply-1", "Solid threshold work."),
+        replyMessage("reply-1", "Solid threshold work.", "observed-turn"),
         userMessage("user-2", "What about tomorrow?"),
       ],
       next_cursor: null,
     });
-    function ChatConsumer(): ReactNode {
-      useChatTurnLease("athlete-1", "prior-reply");
-      return null;
-    }
-
-    const { rerender } = render(wrapper({ children: <ChatConsumer /> }));
-    await act(async () => Promise.resolve());
-
-    rerender(wrapper({ children: null }));
-    inFlight = false;
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("newer-turn"));
     await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
 
     expect(notificationMocks.notifyCoachReply).toHaveBeenCalledExactlyOnceWith({
@@ -286,47 +301,31 @@ describe("ChatTurnLeaseProvider background completion", () => {
     });
   });
 
-  it("follows older pages to locate the baseline and ignores replies before it", async () => {
+  it("pages past newer replies to find the receipt for the observed turn", async () => {
     vi.useFakeTimers();
-    let inFlight = true;
-    loadLeaseStatusMock.mockImplementation(() =>
-      Promise.resolve({
-        expires_at: inFlight ? "2026-07-10T00:01:00Z" : null,
-        in_flight: inFlight,
-      }),
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("observed-turn"));
+    loadRecentChatMessagesMock.mockImplementation((_fetchImpl, _signal, opts) =>
+      Promise.resolve(
+        opts?.before === "cursor-1"
+          ? {
+              messages: [
+                userMessage("user-1", "Turn A"),
+                replyMessage("reply-1", "Completed reply A.", "observed-turn"),
+              ],
+              next_cursor: null,
+            }
+          : {
+              messages: [
+                userMessage("user-2", "Turn B"),
+                replyMessage("reply-2", "Completed reply B.", "newer-turn"),
+              ],
+              next_cursor: "cursor-1",
+            },
+      ),
     );
 
-    loadRecentChatMessagesMock.mockImplementation(
-      (_fetchImpl, _signal, opts) => {
-        if (opts?.before === "cursor-1") {
-          return Promise.resolve({
-            messages: [
-              replyMessage("older-reply", "Last week's reply."),
-              replyMessage("prior-reply", "Yesterday's reply."),
-              userMessage("user-1", "Turn A"),
-            ],
-            next_cursor: null,
-          });
-        }
-        return Promise.resolve({
-          messages: [
-            replyMessage("reply-1", "Completed reply A."),
-            userMessage("user-2", "Turn B started"),
-          ],
-          next_cursor: "cursor-1",
-        });
-      },
-    );
-    function ChatConsumer(): ReactNode {
-      useChatTurnLease("athlete-1", "prior-reply");
-      return null;
-    }
-
-    const { rerender } = render(wrapper({ children: <ChatConsumer /> }));
-    await act(async () => Promise.resolve());
-
-    rerender(wrapper({ children: null }));
-    inFlight = false;
+    await leaveChatDuringObservedTurn();
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
     await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
 
     expect(notificationMocks.notifyCoachReply).toHaveBeenCalledExactlyOnceWith({
@@ -334,12 +333,31 @@ describe("ChatTurnLeaseProvider background completion", () => {
     });
   });
 
+  it("does not announce a reply missing from the cache when a later observed turn fails", async () => {
+    vi.useFakeTimers();
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("failed-turn"));
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [
+        // The localhost cache can end at A even though the server has B and C.
+        replyMessage("cached-reply", "Yesterday's reply.", "cached-turn"),
+        userMessage("user-b", "How did intervals look?"),
+        replyMessage("reply-b", "Nice intervals.", "intervening-turn"),
+        userMessage("user-c", "What about tomorrow?"),
+      ],
+      next_cursor: null,
+    });
+
+    await leaveChatDuringObservedTurn();
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+
+    expect(loadRecentChatMessagesMock).toHaveBeenCalled();
+    expect(notificationMocks.notifyCoachReply).not.toHaveBeenCalled();
+  });
+
   it("stops monitoring a released lease that never has a successful reply", async () => {
     vi.useFakeTimers();
-    loadLeaseStatusMock.mockResolvedValue({
-      expires_at: null,
-      in_flight: true,
-    });
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("error-turn"));
     loadRecentChatMessagesMock.mockResolvedValue({
       messages: [
         replyMessage("older-reply", "Older completed reply."),
@@ -347,23 +365,14 @@ describe("ChatTurnLeaseProvider background completion", () => {
         userMessage("user-1", "Check my run."),
         {
           ...replyMessage("error-reply", "The coach is unavailable."),
-          metadata: { finish_reason: "error" },
+          metadata: { finish_reason: "error", turn_id: "error-turn" },
         },
       ],
       next_cursor: null,
     });
-    function ChatConsumer(): ReactNode {
-      useChatTurnLease("athlete-1", "prior-reply");
-      return null;
-    }
 
-    const { rerender } = render(wrapper({ children: <ChatConsumer /> }));
-    await act(async () => Promise.resolve());
-    rerender(wrapper({ children: null }));
-    loadLeaseStatusMock.mockResolvedValue({
-      expires_at: null,
-      in_flight: false,
-    });
+    await leaveChatDuringObservedTurn();
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
     await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
     await act(() => vi.advanceTimersByTimeAsync(20_000));
     const numberOfReads = loadRecentChatMessagesMock.mock.calls.length;

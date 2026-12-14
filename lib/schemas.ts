@@ -139,6 +139,8 @@ export type ParsedChatThreadResponse = z.infer<typeof chatThreadResponseSchema>;
 export const chatTurnLeaseStatusSchema = z.object({
   expires_at: z.string().datetime().nullable(),
   in_flight: z.boolean(),
+  // Legacy responses can gate the composer without supplying a turn receipt key.
+  turn_id: z.string().min(1).nullish(),
 });
 
 export type ParsedChatTurnLeaseStatus = z.infer<

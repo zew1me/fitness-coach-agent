@@ -6,7 +6,6 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import { onlyWelcomeMessage } from "../lib/chat-ui-messages";
-import { latestAssistantMessage } from "../lib/notifications";
 import { siteConfig } from "../lib/site";
 import type {
   AthleteProfile,
@@ -373,10 +372,7 @@ function CoachChatBody({
     token.user_id,
   );
   const { cancelTurn, finishTurn, releaseVersion, startTurn, turnInFlight } =
-    useChatTurnLease(
-      token.user_id,
-      latestAssistantMessage(persistedMessages)?.id ?? null,
-    );
+    useChatTurnLease(token.user_id);
   const [sending, setSending] = useState(false);
   const [syncingThread, setSyncingThread] = useState(false);
   const olderRequestVersionRef = useRef(0);

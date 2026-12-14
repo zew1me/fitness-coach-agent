@@ -1919,8 +1919,8 @@ describe("streamCoachTurn durable-session setup degradation", () => {
 
   function degradingDurableFetch(
     options: DegradingDurableOptions,
-  ): ReturnType<typeof vi.fn<(...args: never[]) => Promise<Response>>> {
-    return vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+  ): ReturnType<typeof vi.fn<typeof fetch>> {
+    return vi.fn<typeof fetch>((input, init) => {
       const url = String(input);
       if (url === "http://localhost/api/chat/model-state/lease") {
         return Promise.resolve(
@@ -2021,6 +2021,7 @@ describe("streamCoachTurn durable-session setup degradation", () => {
         baseUrl: "http://localhost",
         context: athleteContextFixture,
         messages: messages(),
+        leaseId: "lease-1",
         useDurableSession: true,
         deferTurnCompletion: (task) => {
           if (scheduling === "rejects")
@@ -2032,6 +2033,19 @@ describe("streamCoachTurn durable-session setup degradation", () => {
       expect(body).toContain('"finishReason":"stop"');
       expect(body).not.toContain('"type":"error"');
       expect(orchestratorMocks.compact).not.toHaveBeenCalled();
+      const replyWrite = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === "http://localhost/api/chat/messages" &&
+          init?.method === "POST",
+      );
+      expect(JSON.parse(String(replyWrite?.[1]?.body))).toMatchObject({
+        role: "assistant",
+        metadata: {
+          finish_reason: "stop",
+          turn_id:
+            "62347e78440f09d723a76daa7b7f9302d5308d46dea28d67628bee7247a42812",
+        },
+      });
       const leaseUrl = "http://localhost/api/chat/model-state/lease";
       if (scheduling === "accepts") {
         expect(finish).toBeDefined();

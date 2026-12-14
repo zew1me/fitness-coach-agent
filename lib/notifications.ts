@@ -90,16 +90,6 @@ export function shouldShowNotificationPrompt(
   );
 }
 
-export function latestAssistantMessage(
-  messages: readonly ChatMessage[],
-): ChatMessage | null {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i];
-    if (message?.role === "assistant") return message;
-  }
-  return null;
-}
-
 export function extractAssistantReplyPreview(
   message: ChatMessage | null,
 ): string | undefined {

@@ -105,6 +105,12 @@ Direct callers such as the eval harness wait for post-turn maintenance so
 they can inspect the written state. The Agents SDK receives only the CRUD
 session and does not call a compaction endpoint.
 
+The lease-status API exposes an active turn's `turn_id`, a SHA-256 hex digest
+of the lease owner ID, not the owner ID itself. Durable replies persist the same
+`turn_id` in transcript metadata. Background notifications require a successful
+reply with a matching ID; cached transcript order cannot attribute replies to
+observed turns.
+
 Missing, invalid, incomplete, or oversized summaries leave the old window
 intact. A replacement that would not shrink it is not written. A pre-turn
 failure degrades to a stateless reply, except a state/lease **409** or an

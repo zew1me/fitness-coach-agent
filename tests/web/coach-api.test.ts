@@ -4,6 +4,7 @@ import {
   disconnectIntervals,
   loadChatMessages,
   loadChatThread,
+  loadChatTurnLeaseStatus,
   loadIntervalsStatus,
   loadRecentChatMessages,
   startIntervalsAuthorization,
@@ -165,6 +166,25 @@ describe("loadRecentChatMessages", () => {
         method: "GET",
       }),
     );
+  });
+});
+
+describe("loadChatTurnLeaseStatus", () => {
+  it.each([
+    {
+      expires_at: "2026-07-10T00:01:00Z",
+      in_flight: true,
+      turn_id:
+        "62347e78440f09d723a76daa7b7f9302d5308d46dea28d67628bee7247a42812",
+    },
+    { expires_at: "2026-07-10T00:01:00Z", in_flight: true },
+  ])("reads lease status with or without a turn ID: %j", async (status) => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(browserToken())
+      .mockResolvedValueOnce(jsonResponse(status));
+
+    await expect(loadChatTurnLeaseStatus(fetchMock)).resolves.toEqual(status);
   });
 });
 

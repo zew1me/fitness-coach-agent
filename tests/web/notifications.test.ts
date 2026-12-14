@@ -7,7 +7,6 @@ import {
   getNotificationPermission,
   isNotificationsEnabled,
   isNotificationSupported,
-  latestAssistantMessage,
   NOTIFICATION_PREFERENCE_STORAGE_KEY,
   NOTIFICATION_PROMPT_DISMISSED_STORAGE_KEY,
   readNotificationPreference,
@@ -108,16 +107,13 @@ describe("lib/notifications", () => {
     );
   });
 
-  it("finds the latest assistant message and truncates long previews cleanly", () => {
-    const messages = [
-      makeMessage("m1", "assistant", "Welcome!"),
-      makeMessage("m2", "user", "How was my ride?"),
-      makeMessage("m3", "assistant", "Great   aerobic\n\nsession today!"),
-      makeMessage("m4", "user", "Thanks"),
-    ];
-    const latest = latestAssistantMessage(messages);
-    expect(latest?.id).toBe("m3");
-    expect(extractAssistantReplyPreview(latest)).toBe(
+  it("normalizes and truncates reply previews cleanly", () => {
+    const reply = makeMessage(
+      "m3",
+      "assistant",
+      "Great   aerobic\n\nsession today!",
+    );
+    expect(extractAssistantReplyPreview(reply)).toBe(
       "Great aerobic session today!",
     );
 

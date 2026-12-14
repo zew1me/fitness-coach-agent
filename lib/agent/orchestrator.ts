@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import {
   MCPServerStreamableHttp,
   withTrace,
@@ -233,7 +235,7 @@ async function persistAssistantMessage(
   options: Pick<
     StreamCoachTurnOptions,
     "accessToken" | "baseUrl" | "extraHeaders" | "context"
-  > & { logger: Logger },
+  > & { logger: Logger; turnId: string | undefined },
   responseMessage: UIMessage,
   finishReason: string | undefined,
 ): Promise<void> {
@@ -254,6 +256,7 @@ async function persistAssistantMessage(
           message_kind: "assistant_reply",
           finish_reason: finishReason,
           client_message_id: responseMessage.id,
+          turn_id: options.turnId,
           // Persist the exact pre-turn snapshot only on success. Events committed while
           // streaming are absent here and remain pending for the next turn.
           ...(finishReason === "stop" &&
@@ -556,9 +559,9 @@ type CoachTurnRequest = {
   deferTurnCompletion: StreamCoachTurnBaseOptions["deferTurnCompletion"];
   extraHeaders: Record<string, string> | undefined;
   incoming: AgentInputItem[];
+  leaseId: string;
   logger: Logger;
   persistedUserMessageId: string | undefined;
-  providedLeaseId: string | undefined;
   runContext: CoachAgentRunContext;
   selectedMessages: UIMessage[];
   signal: AbortSignal | undefined;
@@ -617,7 +620,6 @@ function startTurnLeaseRenewal(
 }
 
 function createTurnLifecycle(request: CoachTurnRequest): TurnLifecycle {
-  const leaseId = request.providedLeaseId ?? crypto.randomUUID();
   // Lease renewal runs concurrently with the turn; if the lease is lost
   // (another request took it over), abort this turn via the same signal
   // already threaded through runner.run() rather than letting it keep
@@ -634,7 +636,7 @@ function createTurnLifecycle(request: CoachTurnRequest): TurnLifecycle {
     // typescript-eslint from narrowing it to a stale literal across
     // `await`s — the signal can flip to aborted at any time.
     isTurnAborted: () => effectiveSignal.aborted,
-    leaseId,
+    leaseId: request.leaseId,
     leaseStatus: { acquired: request.acquiredLease !== undefined, lost: false },
     onLeaseLost: (error) => {
       lifecycle.leaseStatus.lost = true;
@@ -1047,10 +1049,10 @@ export function streamCoachTurn({
   context,
   deferTurnCompletion,
   extraHeaders,
-  leaseId: providedLeaseId,
+  leaseId = generateUuid(),
   logger = createLogger(),
   messages,
-  messagesAreModelSelected = false,
+  messagesAreModelSelected,
   persistedUserMessageId,
   signal,
   streamErrorMessage = "Coach is unavailable right now. Please try again.",
@@ -1077,9 +1079,9 @@ export function streamCoachTurn({
       selectedMessages,
       useDurableSession ? transcriptIds : undefined,
     ),
+    leaseId,
     logger,
     persistedUserMessageId,
-    providedLeaseId,
     runContext: {
       hasActivityFileAttachment: hasActivityFileAttachment(latestUserTurn),
       toolCalled: false,
@@ -1106,6 +1108,11 @@ export function streamCoachTurn({
           ...(extraHeaders ? { extraHeaders } : {}),
           context,
           logger,
+          // Match the fingerprint in GET /api/chat/model-state/lease without
+          // exposing the lease owner ID in the visible transcript.
+          turnId: useDurableSession
+            ? createHash("sha256").update(leaseId, "utf8").digest("hex")
+            : undefined,
         },
         responseMessage,
         finishReason,

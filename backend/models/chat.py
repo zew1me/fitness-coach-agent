@@ -78,6 +78,7 @@ class ChatModelStateReplaceRequest(BaseModel):
 class ChatTurnLeaseStatus(BaseModel):
     expires_at: datetime | None = None
     in_flight: bool
+    turn_id: str | None = None
 
 
 class ChatTurnLeaseRequest(BaseModel):

@@ -18,6 +18,7 @@ import {
   loadRecentChatMessages,
 } from "../lib/coach-api";
 import { extractAssistantReplyPreview } from "../lib/notifications";
+import type { ParsedChatTurnLeaseStatus } from "../lib/schemas";
 import type { ChatMessage } from "../lib/types";
 
 import { useNotifications } from "./notifications-provider";
@@ -31,94 +32,50 @@ const MAX_REPLY_LOOKUP_PAGES = 5;
 
 type ObservedTurn = {
   kind: "observed";
-  previousAssistantId: string | null;
+  turnId: string;
   releasedAt: number | null;
 };
 
 type PendingTurn = ObservedTurn | { kind: "submitted" };
 
-function isCompletedAssistantReply(
-  reply: ChatMessage,
-  userId: string,
-): boolean {
-  return (
-    reply.user_id === userId &&
-    reply.role === "assistant" &&
-    reply.metadata["finish_reason"] === "stop"
-  );
-}
-
-function newestCompletedReply(
-  messages: readonly ChatMessage[],
-  userId: string,
-): ChatMessage | undefined {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i];
-    if (message !== undefined && isCompletedAssistantReply(message, userId)) {
-      return message;
-    }
-  }
-  return undefined;
-}
-
-function replyInPageAfterBaseline(
-  messages: readonly ChatMessage[],
-  userId: string,
-  previousAssistantId: string | null,
-): { baselineFound: boolean; reply: ChatMessage | undefined } {
-  if (previousAssistantId === null) {
-    return {
-      baselineFound: true,
-      reply: newestCompletedReply(messages, userId),
-    };
-  }
-  const baselineIndex = messages.findIndex(
-    (message) => message.id === previousAssistantId,
-  );
-  if (baselineIndex === -1) {
-    return { baselineFound: false, reply: undefined };
-  }
-  // Messages are ascending oldest-first; only entries after baselineIndex
-  // belong to the observed turn.
-  return {
-    baselineFound: true,
-    reply: newestCompletedReply(messages.slice(baselineIndex + 1), userId),
-  };
-}
-
-async function findReplyAfterBaseline(
-  userId: string,
+function hasLeaseReleased(
+  status: ParsedChatTurnLeaseStatus,
   turn: ObservedTurn,
+): boolean {
+  // A newer lease can take over entirely between polls.
+  return !status.in_flight || (status.turn_id ?? turn.turnId) !== turn.turnId;
+}
+
+async function findReplyForTurn(
+  userId: string,
+  turnId: string,
   signal: AbortSignal,
 ): Promise<ChatMessage | undefined> {
   let before: string | undefined;
-  let candidateFromNewerPages: ChatMessage | undefined;
-
   for (let pageIndex = 0; pageIndex < MAX_REPLY_LOOKUP_PAGES; pageIndex += 1) {
     if (signal.aborted) return undefined;
     const page = await loadRecentChatMessages(fetch, signal, {
       ...(before !== undefined ? { before } : {}),
       limit: RECENT_REPLY_PAGE_SIZE,
     });
-    const matched = replyInPageAfterBaseline(
-      page.messages,
-      userId,
-      turn.previousAssistantId,
+    // Transcript order is not evidence: cached history can omit intervening
+    // replies, and a later turn can write messages before this poll lands.
+    const reply = page.messages.find(
+      (message) =>
+        message.user_id === userId &&
+        message.role === "assistant" &&
+        message.metadata["finish_reason"] === "stop" &&
+        message.metadata["turn_id"] === turnId,
     );
-    if (matched.baselineFound) {
-      return candidateFromNewerPages ?? matched.reply;
-    }
-    candidateFromNewerPages ??= newestCompletedReply(page.messages, userId);
-    if (page.next_cursor === null) return candidateFromNewerPages;
+    if (reply !== undefined || page.next_cursor === null) return reply;
     before = page.next_cursor;
   }
-
-  return candidateFromNewerPages;
+  return undefined;
 }
 
 type ChatTurnLeaseContextValue = {
   finishSubmission: (_userId: string, _reply: ChatMessage | null) => void;
-  observeLease: (_userId: string, _previousAssistantId: string | null) => void;
+  observeLease: (_userId: string, _turnId: string | null | undefined) => void;
   pendingTurns: ReadonlyMap<string, PendingTurn>;
   recordRelease: (_userId: string, _turn: ObservedTurn) => void;
   registerConsumer: (_userId: string) => () => void;
@@ -205,11 +162,11 @@ export function ChatTurnLeaseProvider({
     [announceReply, queryClient, updatePendingTurn],
   );
   const observeLease = useCallback(
-    (userId: string, previousAssistantId: string | null): void => {
+    (userId: string, turnId: string | null | undefined): void => {
+      if (!turnId) return;
       updatePendingTurn(
         userId,
-        (turn) =>
-          turn ?? { kind: "observed", previousAssistantId, releasedAt: null },
+        (turn) => turn ?? { kind: "observed", turnId, releasedAt: null },
       );
     },
     [updatePendingTurn],
@@ -289,11 +246,11 @@ export function ChatTurnLeaseProvider({
         const status = await loadChatTurnLeaseStatus(fetch, signal).catch(
           () => undefined,
         );
-        if (!signal.aborted && status?.in_flight === false)
+        if (!signal.aborted && status && hasLeaseReleased(status, turn))
           recordRelease(userId, turn);
         return;
       }
-      const reply = await findReplyAfterBaseline(userId, turn, signal).catch(
+      const reply = await findReplyForTurn(userId, turn.turnId, signal).catch(
         () => undefined,
       );
       if (signal.aborted) return;
@@ -357,10 +314,7 @@ export function ChatTurnLeaseProvider({
   );
 }
 
-export function useChatTurnLease(
-  userId: string,
-  latestAssistantId: string | null,
-): ChatTurnLease {
+export function useChatTurnLease(userId: string): ChatTurnLease {
   const context = useContext(ChatTurnLeaseContext);
   const registerConsumer = context?.registerConsumer;
   const [leaseActive, setLeaseActive] = useState(false);
@@ -372,14 +326,10 @@ export function useChatTurnLease(
     pendingTurn?.kind === "observed" && pendingTurn.releasedAt === null
       ? pendingTurn
       : undefined;
-  const latestAssistantIdRef = useRef(latestAssistantId);
   // A status poll can resolve between a refused send and React committing its
   // cancellation. Don't let that poll's refresh clear the send error.
   const turnCancelledRef = useRef(false);
 
-  useEffect(() => {
-    latestAssistantIdRef.current = latestAssistantId;
-  }, [latestAssistantId]);
   useEffect(() => registerConsumer?.(userId), [registerConsumer, userId]);
 
   // The poll interval is created conditionally, but the cleanup below always
@@ -392,22 +342,24 @@ export function useChatTurnLease(
     const controller = new AbortController();
     let cancelled = false;
     const refresh = async (): Promise<void> => {
-      const previousAssistantId = latestAssistantIdRef.current;
       try {
         const status = await loadChatTurnLeaseStatus(fetch, controller.signal);
         if (cancelled) return;
 
         setLeaseActive(status.in_flight);
         setStatusKnown(true);
+        if (unreleasedTurn && hasLeaseReleased(status, unreleasedTurn)) {
+          context.recordRelease(userId, unreleasedTurn);
+        }
         if (status.in_flight) {
-          context.observeLease(userId, previousAssistantId);
-        } else {
-          if (unreleasedTurn) context.recordRelease(userId, unreleasedTurn);
+          context.observeLease(userId, status.turn_id);
+        } else if (
+          leaseActive ||
+          (unreleasedTurn && !turnCancelledRef.current)
+        ) {
           // An idle lease is not a completed local submission: the POST may
           // not have acquired a lease yet, or it may finish between polls.
-          if (leaseActive || (unreleasedTurn && !turnCancelledRef.current)) {
-            setReleaseVersion((current) => current + 1);
-          }
+          setReleaseVersion((current) => current + 1);
         }
       } catch {
         // Keep the composer blocked until status can be verified. Failing open
