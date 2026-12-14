@@ -337,7 +337,7 @@ export function useChatTurnLease(
           if (unreleasedTurn) context.recordRelease(userId, unreleasedTurn);
           // An idle lease is not a completed local submission: the POST may
           // not have acquired a lease yet, or it may finish between polls.
-          if ((leaseActive || unreleasedTurn) && !turnCancelledRef.current) {
+          if (leaseActive || (unreleasedTurn && !turnCancelledRef.current)) {
             setReleaseVersion((current) => current + 1);
           }
         }

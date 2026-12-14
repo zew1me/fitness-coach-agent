@@ -117,6 +117,40 @@ describe("useChatTurnLease cancelTurn", () => {
 
     expect(result.current.releaseVersion).toBe(0);
   });
+
+  it("still bumps releaseVersion when a later observed active lease releases after cancelTurn", async () => {
+    vi.useFakeTimers();
+    loadLatestChatMessageMock.mockResolvedValue(undefined);
+    let inFlight = false;
+    loadLeaseStatusMock.mockImplementation(() =>
+      Promise.resolve({
+        expires_at: inFlight ? "2026-07-10T00:01:00Z" : null,
+        in_flight: inFlight,
+      }),
+    );
+
+    const { result } = renderHook(() => useChatTurnLease("athlete-1", null), {
+      wrapper,
+    });
+    await act(async () => Promise.resolve());
+    expect(result.current.turnInFlight).toBe(false);
+
+    // Another tab acquires the lease right before this tab sends; this tab gets
+    // 409 and cancels its local submission, then observes the other tab's lease.
+    inFlight = true;
+    act(() => {
+      result.current.startTurn();
+      result.current.cancelTurn();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(result.current.turnInFlight).toBe(true);
+    expect(result.current.releaseVersion).toBe(0);
+
+    inFlight = false;
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(result.current.turnInFlight).toBe(false);
+    expect(result.current.releaseVersion).toBe(1);
+  });
 });
 
 describe("ChatTurnLeaseProvider background completion", () => {
