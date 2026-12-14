@@ -1,6 +1,7 @@
 from copy import deepcopy
 from datetime import date, timedelta
-from uuid import NAMESPACE_URL, UUID, uuid5
+from typing import cast
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import httpx
 import pytest
@@ -11,9 +12,86 @@ import api.index as api_index
 from backend.engine.training_load import compute_next_load
 from backend.models.auth import UserContext
 from backend.repos.supabase_repo import SupabaseRepository
-from tests.python.test_supabase_repo import FakeSupabaseClient, FakeTableQuery
+from tests.python.test_supabase_repo import FakeRpcQuery, FakeSupabaseClient, FakeTableQuery
 
 USER_ID = "athlete-1"
+
+
+class LoadClient(FakeSupabaseClient):
+    def rpc(self, function_name: str, params: dict[str, object]) -> FakeRpcQuery:
+        if function_name == "request_load_rebuild":
+            return FakeRpcQuery(self._mark_work(params))
+        if function_name == "finish_load_rebuild":
+            return FakeRpcQuery(self._finish_work(params))
+        return super().rpc(function_name, params)
+
+    def _mark_work(self, params: dict[str, object]) -> dict[str, object]:
+        rows = self._tables["load_rebuild_pending"]._rows
+        prior = self._work(params)
+        since = _text(params["p_since"])
+        if prior is not None:
+            since = min(since, _text(prior["pending_from"]))
+            rows.remove(prior)
+        result = {
+            "user_id": params["p_user_id"],
+            "sport": params["p_sport"],
+            "pending_from": since,
+            "generation": str(uuid4()),
+        }
+        rows.append(result)
+        return result
+
+    def _work(self, params: dict[str, object]) -> dict[str, object] | None:
+        return next(
+            (
+                row
+                for row in self._tables["load_rebuild_pending"]._rows
+                if (row["user_id"], row["sport"]) == (params["p_user_id"], params["p_sport"])
+            ),
+            None,
+        )
+
+    def _finish_work(self, params: dict[str, object]) -> bool:
+        work = self._work(params)
+        if work is None or work["generation"] != params["p_generation"]:
+            return False
+        snapshots = params["p_snapshots"]
+        assert isinstance(snapshots, list)
+        rows = _load_rows(self)
+        for item in snapshots:
+            assert isinstance(item, dict)
+            value = dict(
+                cast(dict[str, object], item), user_id=work["user_id"], sport=work["sport"]
+            )
+            key = ("user_id", "sport", "snapshot_date")
+            prior = next((row for row in rows if all(row[k] == value[k] for k in key)), None)
+            if prior is None:
+                rows.append(value)
+            else:
+                prior.update(value)
+        next_from = self._next_pending_date(params)
+        if next_from is None:
+            self._tables["load_rebuild_pending"]._rows.remove(work)
+        else:
+            work.update(pending_from=next_from, generation=str(uuid4()))
+        return True
+
+    def _next_pending_date(self, params: dict[str, object]) -> str | None:
+        through = _text(params["p_through"])
+        if through < _text(params["p_today"]):
+            return (date.fromisoformat(through) + timedelta(days=1)).isoformat()
+        sport = params["p_sport"]
+        return min(
+            (
+                _text(row["activity_date"])
+                for row in self._tables["activities"]._rows
+                if row["user_id"] == params["p_user_id"]
+                and (sport is None or row["sport"] == sport)
+                and row.get("tss") is not None
+                and _text(row["activity_date"]) > through
+            ),
+            default=None,
+        )
 
 
 def _user_context() -> UserContext:
@@ -89,7 +167,7 @@ def _snapshot_row(
 @pytest.mark.usefixtures("as_athlete")
 async def test_recompute_load_with_default_since_is_idempotent(monkeypatch) -> None:
     today = date.today()
-    client = FakeSupabaseClient(
+    client = LoadClient(
         activity_rows=[_activity_row(today, 84.0)],
         daily_load_snapshot_rows=[_snapshot_row(today, ctl=60.0, atl=70.0, daily_tss=84.0)],
     )
@@ -114,7 +192,7 @@ async def test_backward_recompute_seeds_from_day_before_window(monkeypatch) -> N
     seed_ctl = 12.0
     seed_atl = 18.0
     first_day_tss = 84.0
-    client = FakeSupabaseClient(
+    client = LoadClient(
         activity_rows=[
             _activity_row(since, first_day_tss),
             _activity_row(today, 45.0),
@@ -148,7 +226,7 @@ async def test_backward_recompute_seeds_from_day_before_window(monkeypatch) -> N
 @pytest.mark.usefixtures("as_athlete")
 async def test_recompute_load_without_seed_reports_degraded_fallback(monkeypatch) -> None:
     today = date.today()
-    client = FakeSupabaseClient(activity_rows=[_activity_row(today, 42.0)])
+    client = LoadClient(activity_rows=[_activity_row(today, 42.0)])
     monkeypatch.setattr(api_index, "repo", SupabaseRepository(client=client))
 
     response = await _post_recompute_load({})
@@ -176,7 +254,7 @@ async def test_stale_seed_rebuilds_the_gap_before_the_window(monkeypatch) -> Non
     seed_atl = 40.0
     gap_tss = 90.0
     since_tss = 60.0
-    client = FakeSupabaseClient(
+    client = LoadClient(
         activity_rows=[
             _activity_row(gap_activity_date, gap_tss),
             _activity_row(since, since_tss),
@@ -219,7 +297,7 @@ async def test_stale_seed_rebuild_is_stable_across_runs(monkeypatch) -> None:
     today = date.today()
     since = today - timedelta(days=1)
     seed_date = since - timedelta(days=3)
-    client = FakeSupabaseClient(
+    client = LoadClient(
         activity_rows=[_activity_row(seed_date + timedelta(days=1), 75.0)],
         daily_load_snapshot_rows=[_snapshot_row(seed_date, ctl=25.0, atl=35.0)],
     )
@@ -247,7 +325,7 @@ async def test_stale_seed_rebuild_is_stable_across_runs(monkeypatch) -> None:
 async def test_large_history_rebuild_includes_every_day(monkeypatch, activity_count) -> None:
     today = date.today()
     since = today - timedelta(days=activity_count - 1)
-    client = FakeSupabaseClient(
+    client = LoadClient(
         activity_rows=[
             _activity_row(today - timedelta(days=offset), 50.0) for offset in range(activity_count)
         ],
@@ -268,10 +346,49 @@ async def test_large_history_rebuild_includes_every_day(monkeypatch, activity_co
         assert (row["ctl"], row["atl"], row["tsb"]) == (round(ctl, 1), round(atl, 1), round(tsb, 1))
 
 
+async def test_rebuild_retains_future_dated_work_until_it_is_due() -> None:
+    today = date(2026, 12, 12)
+    tomorrow = today + timedelta(days=1)
+    client = LoadClient(activity_rows=[_activity_row(today, 40), _activity_row(tomorrow, 999)])
+    repo = SupabaseRepository(client=client)
+    initial = await repo.request_load_rebuild(USER_ID, None, today)
+
+    assert await repo.refresh_training_load(USER_ID, today)
+    assert [row["daily_tss"] for row in _load_rows(client)] == [40]
+    pending = client._tables["load_rebuild_pending"]._rows
+    assert len(pending) == 1
+    assert pending[0]["pending_from"] == tomorrow.isoformat()
+    assert pending[0]["generation"] != str(initial.generation)
+
+    assert await repo.refresh_training_load(USER_ID, tomorrow)
+    assert [row["daily_tss"] for row in _load_rows(client)] == [40, 999]
+    assert pending == []
+
+
+async def test_partial_automatic_rebuild_advances_pending_work() -> None:
+    today = date(2026, 12, 12)
+    since = today - timedelta(days=90)
+    client = LoadClient(activity_rows=[_activity_row(since, 40), _activity_row(today, 70)])
+    repo = SupabaseRepository(client=client)
+    initial = await repo.request_load_rebuild(USER_ID, None, since)
+
+    assert not await repo.refresh_training_load(USER_ID, today)
+    assert len(_load_rows(client)) == 90
+    pending = client._tables["load_rebuild_pending"]._rows
+    assert len(pending) == 1
+    assert pending[0]["pending_from"] == today.isoformat()
+    assert pending[0]["generation"] != str(initial.generation)
+
+    assert await repo.refresh_training_load(USER_ID, today)
+    assert len(_load_rows(client)) == 91
+    assert _load_rows(client)[-1]["daily_tss"] == 70
+    assert pending == []
+
+
 @pytest.mark.usefixtures("as_athlete")
 async def test_dense_same_day_rebuild_is_repeatable_and_excludes_future(monkeypatch) -> None:
     today = date.today()
-    client = FakeSupabaseClient(
+    client = LoadClient(
         activity_rows=[
             {**_activity_row(today, 1.0), "id": str(UUID(int=number))} for number in range(1, 1103)
         ]
@@ -292,7 +409,7 @@ async def test_multi_day_rebuild_aggregates_across_pages_and_is_repeatable(monke
     today = date.today()
     since = today - timedelta(days=2)
     # Both days appear in all three nonempty pages, with a rest day between them.
-    client = FakeSupabaseClient(
+    client = LoadClient(
         activity_rows=[
             {
                 **_activity_row(since if number % 2 else today, 1.0 if number % 2 else 2.0),
@@ -335,7 +452,7 @@ async def test_multi_day_rebuild_aggregates_across_pages_and_is_repeatable(monke
 )
 async def test_late_page_failure_preserves_all_existing_snapshots(monkeypatch, failure) -> None:
     today = date.today()
-    client = FakeSupabaseClient(
+    client = LoadClient(
         activity_rows=[
             {**_activity_row(today, 1.0), "id": str(UUID(int=number))} for number in range(1, 502)
         ],

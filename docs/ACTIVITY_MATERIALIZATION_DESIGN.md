@@ -1315,8 +1315,13 @@ the inverse twice.
 
 ## Training load rebuild
 
-Merging changes historical daily TSS, so `daily_load_snapshots` must be rebuilt — and **#447
-means it currently cannot be**, for two independent reasons.
+**Current baseline (#622):** The activity write trigger already queues aggregate and sport load
+work for stored TSS/date changes. A rebuild publishes only if the pending generation still
+matches, which also detects edits to the same day. See [training-load rebuilds](training-load-rebuilds.md)
+for the shipped scope and retry behavior. Future merge/unmerge code must invalidate the affected
+series in its transaction and follow the same generation contract.
+
+Merging changes historical daily TSS, so `daily_load_snapshots` must be rebuilt.
 
 ### Pending rebuilds live in their own table
 
@@ -1364,12 +1369,11 @@ sentinel value. Ownership:
 | Operation                      | Rule                                                                                                                                                                     |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | recompose / bridge / un-bridge | Upsert **two** rows — the activity's sport and the aggregate — taking `least(existing, excluded)`. May only widen a window to an earlier date, never narrow or clear it. |
-| recompute                      | Deletes the row with a compare-and-swap on the `pending_from` it captured at the start of the run.                                                                       |
+| recompute                      | Publishes and advances or deletes the row with a compare-and-swap on the captured generation.                                                                            |
 
 An unconditional clear loses work: recompute reads a marker, rebuilds for several seconds, and a
-merge committing in that window writes an earlier marker that the clear then erases. Because the
-marker only ever moves earlier, a failed CAS means strictly more work is outstanding than this run
-did, so the correct response is to leave it pending for the next run.
+merge committing in that window invalidates what it read. A generation change invalidates the
+publisher even when the earliest day is unchanged; leave it pending for the next run.
 
 ### Rebuilding
 

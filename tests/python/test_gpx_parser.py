@@ -251,6 +251,68 @@ def test_parse_fit_handles_missing_timer_time_falls_back_to_elapsed(
     assert activity.moving_duration_seconds is None
 
 
+def test_parse_fit_computes_record_np_for_dense_elapsed_only_cycling(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    start = datetime(2026, 7, 12, 10, 0, 0, tzinfo=UTC)
+    _patch_fitparse["session"] = [
+        _fit_message(sport="cycling", start_time=start, total_elapsed_time=60),
+    ]
+    _patch_fitparse["record"] = [
+        _fit_message(timestamp=start + timedelta(seconds=second), power=240) for second in range(60)
+    ]
+
+    activity = parse_fit(tmp_path / "ride.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.duration_seconds == 60
+    assert activity.moving_duration_seconds is None
+    assert activity.normalized_power_watts == 240
+    assert activity.normalized_power_source == "fit_1hz_records"
+
+
+def test_parse_fit_skips_record_np_for_sparse_elapsed_only_cycling(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    start = datetime(2026, 7, 12, 10, 0, 0, tzinfo=UTC)
+    _patch_fitparse["session"] = [
+        _fit_message(sport="cycling", start_time=start, total_elapsed_time=60),
+    ]
+    # 50s of 60s elapsed is below the 90% coverage gate, so paused/incomplete rides stay unscored.
+    _patch_fitparse["record"] = [
+        _fit_message(timestamp=start + timedelta(seconds=second), power=240) for second in range(50)
+    ]
+
+    activity = parse_fit(tmp_path / "ride.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.duration_seconds == 60
+    assert activity.normalized_power_watts is None
+    assert activity.normalized_power_source is None
+
+
+def test_parse_fit_does_not_fall_back_to_elapsed_for_zero_timer_np(
+    _patch_fitparse: dict[str, list[_FakeMessage]],
+    tmp_path: Path,
+) -> None:
+    start = datetime(2026, 7, 12, 10, 0, 0, tzinfo=UTC)
+    _patch_fitparse["session"] = [
+        _fit_message(sport="cycling", start_time=start, total_elapsed_time=60, total_timer_time=0),
+    ]
+    _patch_fitparse["record"] = [
+        _fit_message(timestamp=start + timedelta(seconds=second), power=240) for second in range(60)
+    ]
+
+    activity = parse_fit(tmp_path / "ride.fit")
+
+    assert isinstance(activity, ParsedActivity)
+    assert activity.duration_seconds == 0
+    assert activity.normalized_power_watts is None
+    assert activity.normalized_power_source is None
+
+
 @pytest.mark.parametrize("timestamp_tz", [UTC, None])
 def test_parse_fit_uses_activity_local_timestamp_for_activity_date(
     _patch_fitparse: dict[str, list[_FakeMessage]],

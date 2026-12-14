@@ -1290,6 +1290,49 @@ describe("app/api/chat route engine tool execution", () => {
     );
   });
 
+  it("records an undated FTP using the athlete's browser day, not the UTC day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-13T01:00:00Z"));
+    try {
+      const fetchMock = vi.fn(() =>
+        Promise.resolve(Response.json({ sport: "cycling" })),
+      );
+      const tools = createCoachTools({
+        accessToken: "token-1",
+        baseUrl: "http://localhost",
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        timeZone: "America/Los_Angeles",
+      });
+      const record = tools["record_cycling_ftp"] as {
+        execute: (input: unknown) => Promise<unknown>;
+      };
+      await record.execute({ ftp_watts: 250, effective_from: null });
+      await record.execute({ ftp_watts: 250, effective_from: "2026-12-01" });
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        1,
+        "http://localhost/api/engine/record-cycling-ftp",
+        expect.objectContaining({
+          body: JSON.stringify({
+            ftp_watts: 250,
+            effective_from: "2026-12-12",
+          }),
+        }),
+      );
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        2,
+        "http://localhost/api/engine/record-cycling-ftp",
+        expect.objectContaining({
+          body: JSON.stringify({
+            ftp_watts: 250,
+            effective_from: "2026-12-01",
+          }),
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("executes estimate_thresholds by calling the engine thresholds endpoint", async () => {
     const fetchMock = vi.fn(() =>
       Promise.resolve(

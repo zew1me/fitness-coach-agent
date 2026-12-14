@@ -1035,13 +1035,18 @@ describe("eval scenario outcome", () => {
 
       const inserts: Array<{ table: string; rows: unknown[] }> = [];
       const rpcs: Array<{ fn: string; params: Record<string, unknown> }> = [];
+      const cleared = vi.fn();
       const fakeDb = {
-        from(table: string): {
-          insert: (rows: unknown[]) => {
-            select: () => Promise<{ data: Array<{ id: string }>; error: null }>;
-          };
-        } {
+        from(table: string) {
           return {
+            delete: (): {
+              eq: (column: string, value: string) => Promise<{ error: null }>;
+            } => ({
+              eq: (column: string, value: string): Promise<{ error: null }> => {
+                cleared(table, column, value);
+                return Promise.resolve({ error: null });
+              },
+            }),
             insert(rows: unknown[]): {
               select: () => Promise<{
                 data: Array<{ id: string }>;
@@ -1108,6 +1113,11 @@ describe("eval scenario outcome", () => {
         });
 
         expect(inserts.map((entry) => entry.table)).not.toContain("activities");
+        expect(cleared).toHaveBeenCalledExactlyOnceWith(
+          "load_rebuild_pending",
+          "user_id",
+          "athlete-1",
+        );
         expect(rpcs).toHaveLength(2);
         expect(rpcs[0]?.fn).toBe("create_activity_with_source");
         expect(rpcs[0]?.params).toMatchObject({
