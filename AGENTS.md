@@ -196,7 +196,7 @@ superseded plans is preserved.
 - **Finished goals (#701):** an active goal whose `target_date` has passed is finished even if
   never marked completed. Generate never auto-selects it (the first _current_ goal, or none, is
   used) and rejects an explicit `goal_id` for it with 409 telling the coach to complete or
-  abandon it via `update_goals`; the athlete summary's CTL target also skips it. Undated goals
+  abandon it via `update_goals`; the athlete summary's CTL target and active-plan load check also skip it. Undated goals
   and goals dated today still count.
 - **Cleanup primitive:** `delete_future_scheduled_workouts` only removes _future,
   `status='scheduled'`, unmatched_ rows — completed/matched rows carry
