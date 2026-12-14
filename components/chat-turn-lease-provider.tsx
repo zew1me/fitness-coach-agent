@@ -306,20 +306,19 @@ export function ChatTurnLeaseProvider({
       }
     };
 
-    let polling = false;
-    const poll = async (): Promise<void> => {
-      if (polling) return;
-      polling = true;
-      await Promise.all(
-        observedTurnsToPoll.map(([userId, turn]) => checkTurn(userId, turn)),
-      );
-      polling = false;
+    const inFlightTurns = new Set<ObservedTurn>();
+    const poll = (): void => {
+      for (const [userId, turn] of observedTurnsToPoll) {
+        if (inFlightTurns.has(turn)) continue;
+        inFlightTurns.add(turn);
+        void checkTurn(userId, turn).finally(() => {
+          inFlightTurns.delete(turn);
+        });
+      }
     };
 
-    void poll();
-    const intervalId = window.setInterval(() => {
-      void poll();
-    }, LEASE_STATUS_POLL_INTERVAL_MS);
+    poll();
+    const intervalId = window.setInterval(poll, LEASE_STATUS_POLL_INTERVAL_MS);
 
     return (): void => {
       controller.abort();

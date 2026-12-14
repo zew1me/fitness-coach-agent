@@ -389,6 +389,55 @@ describe("ChatTurnLeaseProvider background completion", () => {
     ]);
   });
 
+  it("retries a released turn independently while another turn check stays pending", async () => {
+    vi.useFakeTimers();
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("turn-a"));
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [],
+      next_cursor: null,
+    });
+    const { rerender } = render(
+      wrapper({ children: <ObservedChatConsumer /> }),
+    );
+    await act(async () => Promise.resolve());
+
+    // Release turn A via successor turn B, then release turn B while away.
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("turn-b"));
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    rerender(wrapper({ children: null }));
+
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+
+    // Both turns are now released and idle between intervals. Hold turn A's
+    // next receipt request open while turn B's requests settle normally.
+    const pendingA = new Promise<{
+      messages: ChatMessage[];
+      next_cursor: string | null;
+    }>(() => {});
+    const replyB = replyMessage("reply-b", "Completed reply B.", "turn-b");
+    loadRecentChatMessagesMock.mockReset();
+    loadRecentChatMessagesMock
+      .mockReturnValueOnce(pendingA)
+      .mockResolvedValueOnce({ messages: [], next_cursor: null })
+      .mockResolvedValueOnce({ messages: [], next_cursor: null })
+      .mockResolvedValue({ messages: [replyB], next_cursor: null });
+
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(loadRecentChatMessagesMock).toHaveBeenCalledTimes(2);
+
+    // Next interval: turn A is still in flight (no overlap), while turn B retries.
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(loadRecentChatMessagesMock).toHaveBeenCalledTimes(3);
+    expect(notificationMocks.notifyCoachReply).not.toHaveBeenCalled();
+
+    // Following interval: turn B retries again and notifies despite turn A hanging.
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(notificationMocks.notifyCoachReply).toHaveBeenCalledExactlyOnceWith({
+      preview: "Completed reply B.",
+    });
+  });
+
   it("pages past newer replies to find the receipt for the observed turn", async () => {
     vi.useFakeTimers();
     loadLeaseStatusMock.mockResolvedValue(activeStatus("observed-turn"));
