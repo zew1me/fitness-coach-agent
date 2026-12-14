@@ -174,11 +174,18 @@ export function ChatTurnLeaseProvider({
     [announceReply, queryClient, updatePendingTurns],
   );
   const observeLease = useCallback(
-    (userId: string, turnId: string | null | undefined): void => {
+    (
+      userId: string,
+      turnId: string | null | undefined,
+      expectedActive?: ObservedTurn,
+    ): void => {
       if (!turnId) return;
       updatePendingTurns(userId, (turns) => {
         const { active, released } = turns;
         if (
+          // A background poll can settle after a consumer observes a newer
+          // lease but before React aborts the poll in the effect cleanup.
+          (expectedActive !== undefined && active !== expectedActive) ||
           active?.kind === "submitted" ||
           active?.turnId === turnId ||
           released.some((turn) => turn.turnId === turnId)
@@ -281,7 +288,7 @@ export function ChatTurnLeaseProvider({
       );
       if (signal.aborted || !status || !hasLeaseReleased(status, turn)) return;
       if (status.in_flight && status.turn_id) {
-        observeLease(userId, status.turn_id);
+        observeLease(userId, status.turn_id, turn);
       } else {
         recordRelease(userId, turn);
       }

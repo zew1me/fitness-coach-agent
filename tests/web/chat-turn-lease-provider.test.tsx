@@ -2,6 +2,7 @@
 
 import { act, render, renderHook } from "@testing-library/react";
 import React, { type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const notificationMocks = vi.hoisted(() => ({
@@ -386,6 +387,66 @@ describe("ChatTurnLeaseProvider background completion", () => {
     expect(notificationMocks.notifyCoachReply.mock.calls).toEqual([
       [{ preview: "Completed reply A." }],
       [{ preview: "Completed reply B." }],
+    ]);
+  });
+
+  it("does not release a newer consumer lease from a stale background poll", async () => {
+    vi.useFakeTimers();
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("turn-a"));
+    const replyA = replyMessage("reply-a", "Completed reply A.", "turn-a");
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [replyA],
+      next_cursor: null,
+    });
+    const { rerender } = render(
+      wrapper({ children: <ObservedChatConsumer /> }),
+    );
+    await act(async () => Promise.resolve());
+
+    let resolveBackgroundPoll!: (
+      _status: ReturnType<typeof activeStatus>,
+    ) => void;
+    loadLeaseStatusMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveBackgroundPoll = resolve;
+        }),
+    );
+    rerender(wrapper({ children: null }));
+    const backgroundSignal = loadLeaseStatusMock.mock.lastCall?.[1];
+
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("turn-c"));
+    await act(async () => {
+      // Mount the consumer but keep its registration update batched. Its
+      // refresh observes C before the old poll for A returns B, and before
+      // the provider's next effect cleanup can abort that old poll.
+      flushSync(() =>
+        rerender(wrapper({ children: <ObservedChatConsumer /> })),
+      );
+      await Promise.resolve();
+      expect(loadLeaseStatusMock.mock.lastCall?.[1]).not.toBe(backgroundSignal);
+      expect(backgroundSignal?.aborted).toBe(false);
+      resolveBackgroundPoll(activeStatus("turn-b"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(notificationMocks.notifyCoachReply).toHaveBeenCalledExactlyOnceWith({
+      preview: "Completed reply A.",
+    });
+
+    // A is complete; C is still active and must not start checking for a reply.
+    loadRecentChatMessagesMock.mockClear();
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(loadRecentChatMessagesMock).not.toHaveBeenCalled();
+
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [replyMessage("reply-c", "Completed reply C.", "turn-c")],
+      next_cursor: null,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(notificationMocks.notifyCoachReply.mock.calls).toEqual([
+      [{ preview: "Completed reply A." }],
+      [{ preview: "Completed reply C." }],
     ]);
   });
 
