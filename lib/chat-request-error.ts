@@ -5,9 +5,12 @@ const DEFAULT_CHAT_REQUEST_ERROR = "Unable to send your message.";
  * status from `/api/chat`, or a network failure reaching it.
  */
 export class ChatRequestError extends Error {
-  constructor(message: string) {
+  readonly status: number | undefined;
+
+  constructor(message: string, status?: number) {
     super(message);
     this.name = "ChatRequestError";
+    this.status = status;
   }
 }
 
@@ -27,6 +30,7 @@ export async function chatRequestErrorFromResponse(
   }
   return new ChatRequestError(
     jsonErrorField(body) ?? (body || DEFAULT_CHAT_REQUEST_ERROR),
+    response.status,
   );
 }
 

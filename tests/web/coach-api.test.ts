@@ -4,7 +4,9 @@ import {
   disconnectIntervals,
   loadChatMessages,
   loadChatThread,
+  loadChatTurnLeaseStatus,
   loadIntervalsStatus,
+  loadRecentChatMessages,
   startIntervalsAuthorization,
   syncIntervals,
   uploadFile,
@@ -137,6 +139,52 @@ describe("loadChatMessages", () => {
       );
 
     await expect(loadChatMessages("cursor", fetchMock)).rejects.toThrow();
+  });
+});
+
+describe("loadRecentChatMessages", () => {
+  it("fetches recent messages with no-store cache and optional cursor/limit", async () => {
+    const page = {
+      messages: [],
+      next_cursor: null,
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(browserToken())
+      .mockResolvedValueOnce(jsonResponse(page));
+
+    await expect(
+      loadRecentChatMessages(fetchMock, undefined, {
+        before: "cursor-1",
+        limit: 20,
+      }),
+    ).resolves.toEqual(page);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/chat/messages?limit=20&before=cursor-1",
+      expect.objectContaining({
+        cache: "no-store",
+        method: "GET",
+      }),
+    );
+  });
+});
+
+describe("loadChatTurnLeaseStatus", () => {
+  it.each([
+    {
+      expires_at: "2026-07-10T00:01:00Z",
+      in_flight: true,
+      turn_id:
+        "62347e78440f09d723a76daa7b7f9302d5308d46dea28d67628bee7247a42812",
+    },
+    { expires_at: "2026-07-10T00:01:00Z", in_flight: true },
+  ])("reads lease status with or without a turn ID: %j", async (status) => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(browserToken())
+      .mockResolvedValueOnce(jsonResponse(status));
+
+    await expect(loadChatTurnLeaseStatus(fetchMock)).resolves.toEqual(status);
   });
 });
 

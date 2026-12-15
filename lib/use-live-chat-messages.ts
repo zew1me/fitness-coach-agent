@@ -9,22 +9,19 @@ import {
 import { toLiveChatMessage, toUiMessage } from "./chat-ui-messages";
 import type { ChatMessage } from "./types";
 
-type LiveChatMessages = Pick<
-  UseChatHelpers<UIMessage>,
-  "sendMessage" | "setMessages"
-> & {
+type LiveChatMessages = Pick<UseChatHelpers<UIMessage>, "setMessages"> & {
   displayedMessages: ChatMessage[];
+  sendMessage: (
+    ..._args: Parameters<UseChatHelpers<UIMessage>["sendMessage"]>
+  ) => Promise<ChatMessage | null>;
 };
 
-// Reads and clears the recorded failure in one step. A function call also keeps
-// TypeScript from narrowing the ref to `null` across the awaited send, which
-// the transport's fetch mutates.
-function takeRequestFailure(
-  ref: RefObject<ChatRequestError | null>,
-): ChatRequestError | null {
-  const failure = ref.current;
+// Read and clear values filled by send callbacks. A function call also keeps
+// TypeScript from narrowing the ref to `null` across the awaited send.
+function takeRefValue<T>(ref: RefObject<T | null>): T | null {
+  const value = ref.current;
   ref.current = null;
-  return failure;
+  return value;
 }
 
 function browserTimeZone(): string {
@@ -67,6 +64,7 @@ export function useLiveChatMessages(
   // inside an already-started stream are not recorded: the assistant has
   // replied with its own error text by then and the turn is persisted.
   const requestFailureRef = useRef<ChatRequestError | null>(null);
+  const completedReplyRef = useRef<UIMessage | null>(null);
   const {
     messages: liveMessages,
     sendMessage: sdkSendMessage,
@@ -74,6 +72,19 @@ export function useLiveChatMessages(
   } = useChat({
     id: threadId,
     messages: chatMessages,
+    onFinish: ({ message, isAbort, isError, finishReason }) => {
+      // Resolution alone isn't a receipt: the SDK can also resolve on abort,
+      // stream error, or EOF without the server's explicit successful finish.
+      if (
+        !isAbort &&
+        !isError &&
+        finishReason === "stop" &&
+        message.role === "assistant" &&
+        message.parts.some((part) => part.type !== "step-start")
+      ) {
+        completedReplyRef.current = message;
+      }
+    },
     transport: new DefaultChatTransport({
       api: "/api/chat",
       credentials: "include",
@@ -123,12 +134,15 @@ export function useLiveChatMessages(
 
   const sendMessage = useCallback<LiveChatMessages["sendMessage"]>(
     async (...args) => {
-      takeRequestFailure(requestFailureRef);
+      takeRefValue(requestFailureRef);
+      takeRefValue(completedReplyRef);
       await sdkSendMessage(...args);
-      const failure = takeRequestFailure(requestFailureRef);
+      const failure = takeRefValue(requestFailureRef);
       if (failure !== null) throw failure;
+      const reply = takeRefValue(completedReplyRef);
+      return reply === null ? null : toLiveChatMessage(reply, threadId, userId);
     },
-    [sdkSendMessage],
+    [sdkSendMessage, threadId, userId],
   );
 
   return { displayedMessages, sendMessage, setMessages };

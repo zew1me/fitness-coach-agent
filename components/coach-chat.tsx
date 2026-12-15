@@ -30,6 +30,7 @@ import { Composer } from "./chat-composer";
 import { MessagesSection } from "./chat-messages";
 import { useChatTurnLease } from "./chat-turn-lease-provider";
 import styles from "./coach-chat.module.css";
+import { NotificationPromptBanner } from "./notifications-provider";
 import { ProfileDrawer } from "./profile-drawer";
 import { SessionLoading } from "./session-loading";
 
@@ -370,7 +371,7 @@ function CoachChatBody({
     threadId,
     token.user_id,
   );
-  const { cancelTurn, releaseVersion, startTurn, turnInFlight } =
+  const { cancelTurn, finishTurn, releaseVersion, startTurn, turnInFlight } =
     useChatTurnLease(token.user_id);
   const [sending, setSending] = useState(false);
   const [syncingThread, setSyncingThread] = useState(false);
@@ -417,6 +418,7 @@ function CoachChatBody({
     cancelTurn,
     composerBusy,
     draft,
+    finishTurn,
     olderRequestVersionRef,
     refetchThread,
     refreshSession,
@@ -443,14 +445,17 @@ function CoachChatBody({
     <main className={styles.page}>
       <div className={styles.shell}>
         <div className={styles.frame}>
-          <ChatTopbar
-            coachingStatus={coachingStatusLabel(threadData.profile_complete)}
-            onExport={() => exportChatHistoryJsonl(persistedMessages)}
-            onOpenDrawer={() => {
-              void drawer.openDrawer();
-            }}
-            profile={athleteProfile.profile}
-          />
+          <div>
+            <ChatTopbar
+              coachingStatus={coachingStatusLabel(threadData.profile_complete)}
+              onExport={() => exportChatHistoryJsonl(persistedMessages)}
+              onOpenDrawer={() => {
+                void drawer.openDrawer();
+              }}
+              profile={athleteProfile.profile}
+            />
+            <NotificationPromptBanner />
+          </div>
 
           <MessagesSection
             hiddenMessageCount={messageWindow.hiddenMessageCount}

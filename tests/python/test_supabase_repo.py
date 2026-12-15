@@ -2169,7 +2169,14 @@ async def test_chat_turn_lease_status_returns_only_an_active_unexpired_lease() -
     assert status.model_dump() == {
         "expires_at": status.expires_at,
         "in_flight": True,
+        "turn_id": "a645025325022d41aae336a291fefd18c5bc2558750cf1b717caf5c67153b694",
     }
+    await repo.renew_chat_turn_lease(
+        thread_id="thread-1", user_id="athlete-1", lease_id="lease-owner", ttl_seconds=60
+    )
+    renewed = await repo.get_chat_turn_lease_status(thread_id="thread-1", user_id="athlete-1")
+    assert renewed.expires_at != status.expires_at
+    assert renewed.turn_id == status.turn_id
 
 
 @pytest.mark.asyncio

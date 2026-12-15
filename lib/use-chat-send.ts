@@ -10,16 +10,21 @@ import {
   removePreviewUrls,
   uploadedFileParts,
 } from "./chat-attachments";
+import { ChatRequestError } from "./chat-request-error";
 import { errorMessage } from "./errors";
+import type { ChatMessage } from "./types";
 import type { ChatDraft } from "./use-chat-draft";
 
 type ChatSendOptions = {
   draft: ChatDraft;
   composerBusy: boolean;
-  sendMessage: UseChatHelpers<UIMessage>["sendMessage"];
+  sendMessage: (
+    ..._args: Parameters<UseChatHelpers<UIMessage>["sendMessage"]>
+  ) => Promise<ChatMessage | null>;
   setMessages: UseChatHelpers<UIMessage>["setMessages"];
   startTurn: () => void;
-  cancelTurn: () => void;
+  finishTurn: (_reply: ChatMessage | null) => void;
+  cancelTurn: (_leaseConflict?: boolean) => void;
   setSending: (_sending: boolean) => void;
   setSyncingThread: (_syncing: boolean) => void;
   setThreadError: (_error: string | null) => void;
@@ -94,6 +99,7 @@ export function useChatSend({
   sendMessage,
   setMessages,
   startTurn,
+  finishTurn,
   cancelTurn,
   setSending,
   setSyncingThread,
@@ -144,10 +150,11 @@ export function useChatSend({
       draft.skipNextAttachmentPreviewCleanupRef.current =
         pendingAttachments.length > 0;
       draft.setAttachments([]);
-      await sendMessage({
+      const reply = await sendMessage({
         id: messageId,
         parts: [...messageParts, ...uploadedFileParts(pendingAttachments)],
       });
+      finishTurn(reply);
       // Send succeeded: free the preview URLs now that we won't restore them.
       removePreviewUrls(pendingAttachments);
       setSending(false);
@@ -169,7 +176,7 @@ export function useChatSend({
       Sentry.logger.error("message send failed");
       console.error("Sending coach message failed", error);
       setSyncingThread(false);
-      cancelTurn();
+      cancelTurn(error instanceof ChatRequestError && error.status === 409);
       // Drop the optimistic user bubble the SDK added, then restore the draft.
       setMessages((current) =>
         current.filter((message) => message.id !== messageId),

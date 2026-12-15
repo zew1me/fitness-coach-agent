@@ -462,9 +462,11 @@ class ModelStateChatService:
 
     async def get_turn_lease_status(self, user_id: str) -> ChatTurnLeaseStatus:
         assert user_id == "athlete-1"
+        lease_id = self.state.lease_id
         return ChatTurnLeaseStatus(
-            in_flight=self.state.lease_id is not None,
-            expires_at=(datetime(2026, 7, 10, tzinfo=UTC) if self.state.lease_id else None),
+            in_flight=lease_id is not None,
+            expires_at=datetime(2026, 7, 10, tzinfo=UTC) if lease_id else None,
+            turn_id=sha256(lease_id.encode("utf-8")).hexdigest() if lease_id else None,
         )
 
     async def replace_model_state(
@@ -5656,10 +5658,11 @@ async def test_chat_turn_lease_status_hides_private_model_state(
         )
         active = await client.get("/api/chat/model-state/lease")
 
-    assert initial.json() == {"expires_at": None, "in_flight": False}
+    assert initial.json() == {"expires_at": None, "in_flight": False, "turn_id": None}
     assert active.json() == {
         "expires_at": "2026-07-10T00:00:00Z",
         "in_flight": True,
+        "turn_id": "62347e78440f09d723a76daa7b7f9302d5308d46dea28d67628bee7247a42812",
     }
 
 

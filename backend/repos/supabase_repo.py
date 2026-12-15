@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
+from hashlib import sha256
 from typing import Any, TypeVar
 from uuid import UUID, uuid4
 
@@ -1705,7 +1706,13 @@ class SupabaseRepository:
                 return ChatTurnLeaseStatus(in_flight=False)
             if expires_at.tzinfo is None or expires_at <= datetime.now(UTC):
                 return ChatTurnLeaseStatus(in_flight=False)
-            return ChatTurnLeaseStatus(in_flight=True, expires_at=expires_at)
+            # Correlate transcript receipts without exposing the lease owner ID.
+            # Keep the fingerprint format in sync with the chat orchestrator.
+            return ChatTurnLeaseStatus(
+                in_flight=True,
+                expires_at=expires_at,
+                turn_id=sha256(lease_id.encode("utf-8")).hexdigest(),
+            )
 
         return await _with_schema_cache_retry(_attempt)
 
