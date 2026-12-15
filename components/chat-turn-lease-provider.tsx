@@ -37,7 +37,9 @@ type ObservedTurn = {
   releasedAt: number | null;
 };
 
-type PendingTurn = ObservedTurn | { kind: "submitted"; turnId?: string };
+type PendingTurn =
+  | ObservedTurn
+  | { kind: "submitted"; observedTurnIds: readonly string[] };
 
 type UserTurns = {
   active: PendingTurn | undefined;
@@ -45,6 +47,42 @@ type UserTurns = {
 };
 
 const NO_PENDING_TURNS: UserTurns = { active: undefined, released: [] };
+
+function hasObservedTurn(
+  { active, released }: UserTurns,
+  turnId: string,
+): boolean {
+  return (
+    (active?.kind === "submitted"
+      ? active.observedTurnIds.includes(turnId)
+      : active?.turnId === turnId) ||
+    released.some((turn) => turn.turnId === turnId)
+  );
+}
+
+function settleSubmission(turns: UserTurns, leaseConflict: boolean): UserTurns {
+  const { active, released } = turns;
+  if (active?.kind !== "submitted") return turns;
+  // Only a lease conflict proves none of these leases belonged to the POST.
+  const turnId = active.observedTurnIds.at(-1);
+  if (!leaseConflict || turnId === undefined) {
+    return { ...turns, active: undefined };
+  }
+
+  // Start predecessor lookup windows now, when they can first be checked.
+  const releasedAt = Date.now();
+  return {
+    active: { kind: "observed", turnId, releasedAt: null },
+    released: [
+      ...released,
+      ...active.observedTurnIds.slice(0, -1).map<ObservedTurn>((id) => ({
+        kind: "observed",
+        turnId: id,
+        releasedAt,
+      })),
+    ],
+  };
+}
 
 function hasLeaseReleased(
   status: ParsedChatTurnLeaseStatus,
@@ -178,7 +216,7 @@ export function ChatTurnLeaseProvider({
     (userId: string): void => {
       updatePendingTurns(userId, (turns) => ({
         ...turns,
-        active: { kind: "submitted" },
+        active: { kind: "submitted", observedTurnIds: [] },
       }));
     },
     [updatePendingTurns],
@@ -189,18 +227,9 @@ export function ChatTurnLeaseProvider({
       reply: ChatMessage | null,
       leaseConflict = false,
     ): void => {
-      const finished = updatePendingTurns(userId, (turns) => {
-        if (turns.active?.kind !== "submitted") return turns;
-        // A lease conflict proves the POST never acquired the observed lease.
-        // Otherwise it may be our own, which only the stream can complete.
-        const turnId = leaseConflict ? turns.active.turnId : undefined;
-        return {
-          ...turns,
-          active: turnId
-            ? { kind: "observed", turnId, releasedAt: null }
-            : undefined,
-        };
-      });
+      const finished = updatePendingTurns(userId, (turns) =>
+        settleSubmission(turns, leaseConflict),
+      );
       if (!finished || reply === null) return;
       // The send path refreshes the thread itself; also mark cached data stale
       // if the originating view unmounted during the turn.
@@ -225,14 +254,19 @@ export function ChatTurnLeaseProvider({
           // A background poll can settle after a consumer observes a newer
           // lease but before React aborts the poll in the effect cleanup.
           (expectedActive !== undefined && active !== expectedActive) ||
-          active?.turnId === turnId ||
-          released.some((turn) => turn.turnId === turnId)
+          hasObservedTurn(turns, turnId)
         ) {
           return turns;
         }
         if (active?.kind === "submitted") {
-          // Keep the observation tentative until we know who acquired the lease.
-          return { ...turns, active: { kind: "submitted", turnId } };
+          // Keep each observation tentative until we know who acquired the lease.
+          return {
+            ...turns,
+            active: {
+              kind: "submitted",
+              observedTurnIds: [...active.observedTurnIds, turnId],
+            },
+          };
         }
         // A successor lease implies release of the previous one, but not
         // that its matching assistant reply has been persisted yet.
