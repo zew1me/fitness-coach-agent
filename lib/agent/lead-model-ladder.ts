@@ -43,7 +43,7 @@ import type { AthleteContextBundle } from "./types";
 import { recordStageUsage } from "./usage-metrics";
 
 const ACKNOWLEDGEMENT_PROMPT =
-  "You just completed an action for the athlete. Use the prior tool result in the conversation to write a brief 1-2 sentence acknowledgement of what changed, then end with one short question or prompt to continue. Do not call tools. Be warm and concise.";
+  "Use the prior tool result to write a brief, warm acknowledgement. Confirm an action only if the result shows it succeeded. If it failed or the outcome is unknown, say so. End with one short question or prompt to continue. Do not call tools.";
 const EMPTY_MODEL_RESPONSE = "Hey, can you remind me of where we are at?";
 
 type TurnRateLimit = { error: unknown; retryAfterMs?: number; tier: ModelTier };
@@ -123,50 +123,79 @@ export function rateLimitStreamErrorMessage(
   return `Coach is rate-limited right now. Please try again in about ${wait}.`;
 }
 
-function buildToolAcknowledgement(toolName: string | undefined): string {
-  const acknowledgements: Record<string, string> = {
-    adjust_plan:
-      "I've adjusted your plan. Want to review the changes or tune anything else?",
-    // The call marker alone does not tell us whether the analysis succeeded.
-    analyze_aerobic_decoupling:
-      "I couldn't provide an aerobic decoupling summary.",
-    analyze_hrv_baseline: "I checked your HRV readings for a trend.",
-    // The fallback knows which tool was called, not whether it succeeded.
-    analyze_w_prime_balance:
-      "I couldn't finish the reply to your W' balance request.",
-    calculate_zones: "Ok I've made some tweaks to your targets.",
-    estimate_thresholds:
-      "Thanks, I've factored the data you've shared into my notes.",
-    generate_training_plan: "I've got a fresh training for you.",
-    model_banister_performance:
-      "I modeled your fitness, fatigue, and taper trajectory from your training load.",
-    process_uploaded_file: "I've processed that file.",
-    recalibrate_thresholds:
-      "I checked your thresholds against recent efforts and noted the result.",
-    record_cycling_ftp:
-      "I couldn't confirm whether your cycling FTP was saved.",
-    save_activity_from_text: "I took note of that activity.",
-    // A tool call alone is not evidence that an edit succeeded or changed any fields.
-    update_activity:
-      "I couldn't finish reporting the result of your activity correction.",
-    update_athlete_profile:
-      "Thanks, I'll keep track of that information. Anything else you'd like to share with me at this time?",
-    update_goals: "Ok, I'm tracking that as a goal of yours.",
-    update_schedule:
-      "Ok, made some notes based on your availability. We can use this to adjust your upcoming workouts.",
-  };
-  return (
-    acknowledgements[toolName ?? ""] ?? "Done. What would you like to do next?"
-  );
+const UNKNOWN_TOOL_OUTCOME = "I couldn't confirm the result of that action.";
+
+type ToolResult = Record<string, unknown> | undefined;
+
+function toolResultRecord(output: unknown): ToolResult {
+  return typeof output === "object" && output !== null && !Array.isArray(output)
+    ? (output as Record<string, unknown>)
+    : undefined;
 }
 
-function hasBanisterResult(output: unknown): boolean {
-  // The engine returns a history_days field on success; coach tool errors are text.
+// Only acknowledge success for tools whose result contract we can check.
+const toolAcknowledgements = new Map<string, (result: ToolResult) => string>([
+  [
+    "analyze_aerobic_decoupling",
+    (): string => "I couldn't provide an aerobic decoupling summary.",
+  ],
+  [
+    "analyze_hrv_baseline",
+    (result): string =>
+      typeof result?.["baseline_established"] === "boolean"
+        ? "I checked your HRV readings for a trend."
+        : UNKNOWN_TOOL_OUTCOME,
+  ],
+  [
+    "analyze_w_prime_balance",
+    (): string => "I couldn't finish the reply to your W' balance request.",
+  ],
+  [
+    "model_banister_performance",
+    (result): string =>
+      typeof result?.["history_days"] === "number"
+        ? "I modeled your fitness, fatigue, and taper trajectory from your training load."
+        : "I couldn't confirm a fitness, fatigue, and taper projection.",
+  ],
+  [
+    "recalibrate_thresholds",
+    (result): string =>
+      Array.isArray(result?.["results"])
+        ? "I checked your thresholds against recent efforts and noted the result."
+        : UNKNOWN_TOOL_OUTCOME,
+  ],
+  [
+    "record_cycling_ftp",
+    (): string => "I couldn't confirm whether your cycling FTP was saved.",
+  ],
+  [
+    "update_activity",
+    (): string =>
+      "I couldn't finish reporting the result of your activity correction.",
+  ],
+  [
+    "update_athlete_profile",
+    (result): string =>
+      typeof result?.["user_id"] === "string" &&
+      typeof result["coaching_state"] === "string"
+        ? "Thanks, I'll keep track of that information. Anything else you'd like to share with me at this time?"
+        : "I couldn't confirm whether your profile was updated.",
+  ],
+  [
+    "update_goals",
+    (result): string =>
+      typeof result?.["id"] === "string" && typeof result["status"] === "string"
+        ? "Your goal was updated."
+        : "I couldn't confirm whether your goal was updated.",
+  ],
+]);
+
+function buildToolAcknowledgement(
+  toolCall: StreamTextState["lastToolCall"],
+): string {
+  const acknowledge = toolAcknowledgements.get(toolCall?.name ?? "");
   return (
-    typeof output === "object" &&
-    output !== null &&
-    "history_days" in output &&
-    typeof output.history_days === "number"
+    acknowledge?.(toolResultRecord(toolCall?.output)) ?? UNKNOWN_TOOL_OUTCOME
   );
 }
 
@@ -174,11 +203,7 @@ function buildRateLimitedToolAcknowledgement(
   toolCall: StreamTextState["lastToolCall"],
   error: unknown,
 ): string {
-  const acknowledgement =
-    toolCall?.name === "model_banister_performance" &&
-    !hasBanisterResult(toolCall.output)
-      ? "I couldn't confirm a fitness, fatigue, and taper projection."
-      : buildToolAcknowledgement(toolCall?.name);
+  const acknowledgement = buildToolAcknowledgement(toolCall);
   const waitMessage = rateLimitStreamErrorMessage(error, "");
   return waitMessage ? `${acknowledgement} ${waitMessage}` : acknowledgement;
 }

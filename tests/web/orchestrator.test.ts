@@ -698,7 +698,7 @@ describe("streamCoachTurn silent-turn fallbacks", () => {
               callId: "call-1",
               name: "update_athlete_profile",
             },
-            output: { updated: true },
+            output: { user_id: "athlete-1", coaching_state: "onboarding" },
           },
         },
       ],
@@ -750,7 +750,7 @@ describe("streamCoachTurn silent-turn fallbacks", () => {
   it.each([
     {
       tool: "update_athlete_profile",
-      output: { updated: true },
+      output: { user_id: "athlete-1", coaching_state: "onboarding" },
       acknowledgement:
         "Thanks, I'll keep track of that information. Anything else you'd like to share with me at this time?",
     },
@@ -1011,9 +1011,38 @@ describe("streamCoachTurn model ladder and rate limits", () => {
     {
       scenario: "profile update",
       tool: "update_athlete_profile",
-      output: { updated: true },
+      output: { user_id: "athlete-1", coaching_state: "onboarding" },
       outputCallId: "call-1",
       expected: "Thanks, I'll keep track of that information.",
+    },
+    {
+      scenario: "failed profile update",
+      tool: "update_athlete_profile",
+      output: "An error occurred while running the tool. Please try again.",
+      outputCallId: "call-1",
+      expected: "I couldn't confirm whether your profile was updated.",
+    },
+    {
+      scenario: "pending profile update",
+      tool: "update_athlete_profile",
+      output: undefined,
+      outputCallId: "call-1",
+      expected: "I couldn't confirm whether your profile was updated.",
+    },
+    {
+      scenario: "failed activity save",
+      tool: "save_activity_from_text",
+      output: { status: "not_saved" },
+      outputCallId: "call-1",
+      expected: "I couldn't confirm the result of that action.",
+    },
+    {
+      scenario: "pending activity correction",
+      tool: "update_activity",
+      output: undefined,
+      outputCallId: "call-1",
+      expected:
+        "I couldn't finish reporting the result of your activity correction.",
     },
     {
       scenario: "failed W' balance call",
@@ -1112,7 +1141,12 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       const text = await response.text();
 
       expect(text).toContain(expected);
-      if (tool === "analyze_aerobic_decoupling") {
+      if (
+        tool === "update_athlete_profile" &&
+        expected.startsWith("I couldn't")
+      ) {
+        expect(text).not.toContain("I'll keep track of that information");
+      } else if (tool === "analyze_aerobic_decoupling") {
         expect(text).not.toContain("I've analyzed the aerobic decoupling data");
       } else if (expected.startsWith("I couldn't")) {
         expect(text).not.toContain("I modeled your fitness");
@@ -1152,7 +1186,7 @@ describe("streamCoachTurn model ladder and rate limits", () => {
               callId: "call-1",
               name: "update_goals",
             },
-            output: { updated: true },
+            output: { id: "goal-1", status: "active" },
           },
         };
         throw responsesStreamRateLimitError();
@@ -1167,7 +1201,7 @@ describe("streamCoachTurn model ladder and rate limits", () => {
     });
     const text = await response.text();
 
-    expect(text).toContain("I'm tracking that as a goal of yours.");
+    expect(text).toContain("Your goal was updated.");
     expect(text).toContain("Please try again in about 5 seconds.");
     expect(orchestratorMocks.agentsRun).toHaveBeenCalledTimes(1);
     expect(sentryMocks.captureException).not.toHaveBeenCalled();
@@ -1202,7 +1236,7 @@ describe("streamCoachTurn model ladder and rate limits", () => {
             callId: "call-1",
             name: "update_athlete_profile",
           },
-          output: { updated: true },
+          output: { user_id: "athlete-1", coaching_state: "onboarding" },
         },
       },
     ]);
