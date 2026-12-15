@@ -367,6 +367,44 @@ describe("ChatTurnLeaseProvider background completion", () => {
     });
   });
 
+  it("announces a reply only once when another receipt arrives between its two paths", async () => {
+    vi.useFakeTimers();
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("turn-b"));
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [],
+      next_cursor: null,
+    });
+    const { result } = renderHook(() => useChatTurnLease("athlete-1"), {
+      wrapper,
+    });
+    await act(async () => Promise.resolve());
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("turn-a"));
+    act(() => result.current.startTurn());
+    await act(async () => Promise.resolve());
+    const replyA = replyMessage("reply-a", "Reply A", "turn-a");
+    act(() => result.current.finishTurn(replyA));
+    await act(async () => Promise.resolve());
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [replyMessage("reply-b", "Reply B", "turn-b")],
+      next_cursor: null,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [replyA],
+      next_cursor: null,
+    });
+    await act(() =>
+      vi.advanceTimersByTimeAsync(2 * LEASE_STATUS_POLL_INTERVAL_MS),
+    );
+    expect(notificationMocks.notifyCoachReply.mock.calls).toEqual([
+      [{ preview: "Reply A" }],
+      [{ preview: "Reply B" }],
+    ]);
+  });
+
   it("keeps both observed turns when leaving chat before the first receipt appears", async () => {
     vi.useFakeTimers();
     loadLeaseStatusMock.mockResolvedValue(activeStatus("turn-a"));

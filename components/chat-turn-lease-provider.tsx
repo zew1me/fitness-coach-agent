@@ -119,7 +119,7 @@ export function ChatTurnLeaseProvider({
     ReadonlyMap<string, UserTurns>
   >(new Map());
   const pendingTurnsRef = useRef(pendingTurns);
-  const lastReplyIdsRef = useRef(new Map<string, string>());
+  const announcedReplyIdsRef = useRef(new Map<string, Set<string>>());
   const [consumerCounts, setConsumerCounts] = useState<
     ReadonlyMap<string, number>
   >(new Map());
@@ -145,8 +145,13 @@ export function ChatTurnLeaseProvider({
   );
   const announceReply = useCallback(
     (userId: string, reply: ChatMessage): void => {
-      if (lastReplyIdsRef.current.get(userId) === reply.id) return;
-      lastReplyIdsRef.current.set(userId, reply.id);
+      let announced = announcedReplyIdsRef.current.get(userId);
+      if (announced?.has(reply.id)) return;
+      if (!announced) {
+        announced = new Set();
+        announcedReplyIdsRef.current.set(userId, announced);
+      }
+      announced.add(reply.id);
       notifyCoachReply({ preview: extractAssistantReplyPreview(reply) });
     },
     [notifyCoachReply],
