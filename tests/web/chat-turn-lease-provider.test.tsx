@@ -563,6 +563,23 @@ describe("ChatTurnLeaseProvider background completion", () => {
     });
   });
 
+  it("expires a released turn even if its receipt lookup never settles", async () => {
+    vi.useFakeTimers();
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("turn-a"));
+    await leaveChatDuringObservedTurn();
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
+    loadRecentChatMessagesMock.mockImplementation(() => new Promise(() => {}));
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    const lookupSignal = loadRecentChatMessagesMock.mock.lastCall?.[1];
+    expect(lookupSignal?.aborted).toBe(false);
+    await act(() => vi.advanceTimersByTimeAsync(12_000));
+    expect(lookupSignal?.aborted).toBe(true);
+    const count = loadRecentChatMessagesMock.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(loadRecentChatMessagesMock).toHaveBeenCalledTimes(count);
+    expect(notificationMocks.notifyCoachReply).not.toHaveBeenCalled();
+  });
+
   it("pages past newer replies to find the receipt for the observed turn", async () => {
     vi.useFakeTimers();
     loadLeaseStatusMock.mockResolvedValue(activeStatus("observed-turn"));

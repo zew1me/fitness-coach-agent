@@ -27,6 +27,7 @@ export const LEASE_STATUS_POLL_INTERVAL_MS = 750;
 // The lease can clear just before the assistant row is persisted. Give that
 // write time to land, but don't poll forever after an abandoned/failed turn.
 const RELEASED_REPLY_WAIT_MS = 10_000;
+const REPLY_LOOKUP_TIMEOUT_MS = 3_000;
 const RECENT_REPLY_PAGE_SIZE = 20;
 const MAX_REPLY_LOOKUP_PAGES = 5;
 
@@ -320,10 +321,18 @@ export function ChatTurnLeaseProvider({
         await checkActiveTurn(userId, turn);
         return;
       }
-      const reply = await findReplyForTurn(userId, turn.turnId, signal).catch(
-        () => undefined,
-      );
-      if (signal.aborted) return;
+      const lookup = new AbortController();
+      const abortLookup = (): void => lookup.abort();
+      signal.addEventListener("abort", abortLookup, { once: true });
+      const timeoutId = window.setTimeout(abortLookup, REPLY_LOOKUP_TIMEOUT_MS);
+      const reply = await findReplyForTurn(
+        userId,
+        turn.turnId,
+        lookup.signal,
+      ).catch(() => undefined);
+      window.clearTimeout(timeoutId);
+      signal.removeEventListener("abort", abortLookup);
+      if (signal.aborted || lookup.signal.aborted) return;
       if (reply !== undefined) {
         finishObservedTurn(userId, turn, reply);
       } else if (Date.now() - turn.releasedAt >= RELEASED_REPLY_WAIT_MS) {
@@ -334,6 +343,13 @@ export function ChatTurnLeaseProvider({
     const inFlightTurns = new Set<ObservedTurn>();
     const poll = (): void => {
       for (const [userId, turn] of observedTurnsToPoll) {
+        if (
+          turn.releasedAt !== null &&
+          Date.now() - turn.releasedAt >= RELEASED_REPLY_WAIT_MS
+        ) {
+          finishObservedTurn(userId, turn);
+          continue;
+        }
         if (inFlightTurns.has(turn)) continue;
         inFlightTurns.add(turn);
         void checkTurn(userId, turn).finally(() => {
