@@ -4832,6 +4832,126 @@ async def test_generate_plan_structure_uses_goal_and_load(
     assert body["workouts_created"] == body["total_weeks"] * 7
 
 
+def _finished_goal() -> Goal:
+    """An event goal whose date passed months ago but was never marked completed (#701)."""
+    return Goal(
+        id="old-goal",
+        user_id="athlete-1",
+        goal_type="event",
+        sport="running",
+        title="Backcountry Rise half marathon",
+        target_date=date.today() - timedelta(days=120),
+        priority=1,
+    )
+
+
+def _upcoming_goal() -> Goal:
+    return Goal(
+        id="new-goal",
+        user_id="athlete-1",
+        goal_type="improvement",
+        sport="cycling",
+        title="Build the bike",
+        priority=2,
+    )
+
+
+async def _generate_with_goals(
+    monkeypatch, goals: list[Goal], body: dict[str, Any]
+) -> httpx.Response:
+    class GoalsRepository(EngineRepository):
+        async def list_active_goals(self, user_id: str) -> list[Goal]:
+            return goals
+
+    api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
+        user_id="athlete-1",
+        scopes=["plans:write"],
+        client_id="test-client",
+        grant_id="grant-1",
+    )
+    monkeypatch.setattr(api_index, "repo", GoalsRepository())
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=api_index.app, raise_app_exceptions=False),
+            base_url="http://testserver",
+        ) as client:
+            return await client.post("/api/engine/generate-plan-structure", json=body)
+    finally:
+        api_index.app.dependency_overrides.clear()
+
+
+def test_goals_not_past_keeps_undated_and_today_but_drops_yesterday() -> None:
+    today = datetime.now(UTC).date()
+
+    def goal(goal_id: str, target: date | None) -> Goal:
+        return Goal(
+            id=goal_id, user_id="athlete-1", goal_type="event", title=goal_id, target_date=target
+        )
+
+    kept = api_index._goals_not_past(
+        [
+            goal("yesterday", today - timedelta(days=1)),
+            goal("today", today),
+            goal("undated", None),
+            goal("later", today + timedelta(days=30)),
+        ]
+    )
+
+    assert [g.id for g in kept] == ["today", "undated", "later"]
+
+
+@pytest.mark.asyncio
+async def test_generate_plan_structure_ignores_goal_whose_date_has_passed(monkeypatch) -> None:
+    response = await _generate_with_goals(monkeypatch, [_finished_goal()], {})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["target_goal"] is None
+    # No finished-run-goal sport or event taper leaks into the new plan.
+    assert body["plan_mode"] == "generated"
+    assert all(phase["focus"] != "taper" for phase in body["phases"])
+
+
+@pytest.mark.asyncio
+async def test_generate_plan_structure_selects_next_current_goal_over_finished_one(
+    monkeypatch,
+) -> None:
+    response = await _generate_with_goals(monkeypatch, [_finished_goal(), _upcoming_goal()], {})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["target_goal"]["id"] == "new-goal"
+    assert body["sport"] == "cycling"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_workouts", [False, True])
+async def test_generate_plan_structure_rejects_explicitly_requested_finished_goal(
+    monkeypatch, with_workouts: bool
+) -> None:
+    body: dict[str, Any] = {"goal_id": "old-goal"}
+    if with_workouts:
+        body["workouts"] = [
+            {
+                "description": None,
+                "phase_name": None,
+                "sport": "cycling",
+                "target_distance_meters": None,
+                "target_duration_minutes": 60,
+                "target_tss": None,
+                "title": "Endurance ride",
+                "workout_date": (date.today() + timedelta(days=1)).isoformat(),
+                "workout_type": "endurance",
+            }
+        ]
+
+    response = await _generate_with_goals(monkeypatch, [_finished_goal()], body)
+
+    assert response.status_code == 409
+    assert "target date has passed" in response.json()["detail"]
+    assert "complete" in response.json()["detail"]
+
+
 @pytest.mark.asyncio
 async def test_generate_plan_structure_does_not_persist_when_load_is_unavailable(
     monkeypatch,
