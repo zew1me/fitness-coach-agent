@@ -114,6 +114,17 @@ describe("lead agent tool exposure", () => {
     expect(names).toContain("update_goals");
   });
 
+  it("offers update_activity in the tool round after looking up the activity", async () => {
+    const budget = new ToolRoundBudget();
+    budget.noteModelCall();
+    budget.noteToolStart("get_recent_activities");
+    const names = (
+      await (await leadAgent()).getAllTools(runContext(budget))
+    ).map((candidate) => ("name" in candidate ? candidate.name : ""));
+    expect(names).toContain("update_activity");
+    expect(names).not.toContain("save_activity_from_text");
+  });
+
   it.each([
     {
       priorCalls: ["record_cycling_ftp"],

@@ -248,6 +248,11 @@ function routeSaveActivityFromText(
   context: CoachToolContext,
 ): unknown {
   const payload = engineInput(input);
+  if (payload["activity_id"] != null) {
+    return invalidToolInputResult("save_activity_from_text", [
+      "use update_activity to correct an existing activity by id",
+    ]);
+  }
   const text = stringField(payload, "text");
   const stub = text !== null ? parseUploadedFileText(text) : null;
   if (
@@ -357,6 +362,7 @@ function executeDeterministicEngineTool(
     recalibrate_thresholds: "/api/engine/recalibrate-thresholds",
     resolve_plan_workout: "/api/engine/resolve-plan-workout",
     save_recovery_data: "/api/engine/save-recovery-data",
+    update_activity: "/api/engine/update-activity",
     update_goals: "/api/engine/update-goals",
     update_schedule: "/api/engine/update-schedule",
   };
@@ -510,8 +516,8 @@ function isCoachToolEnabled(
   const { toolRounds, hasActivityFileAttachment } = context;
   if (!toolRounds.hasRoundsLeft()) return false;
 
-  // Don't offer activity writes again in a later round: repeating a write
-  // can duplicate a workout and inflate training load.
+  // Don't offer activity creation again: repeating it can duplicate a workout.
+  // The id-scoped update_activity stays enabled after a lookup.
   if (name === "save_activity_from_text") {
     return toolRounds.roundsUsed === 0 && !hasActivityFileAttachment;
   }

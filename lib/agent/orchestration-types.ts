@@ -31,6 +31,7 @@ export type DelegationPlan = z.infer<typeof delegationPlanSchema>;
 
 const proposedWriteToolNameSchema = z.enum([
   "save_activity_from_text",
+  "update_activity",
   "save_recovery_data",
   "update_schedule",
   "update_goals",
@@ -112,6 +113,9 @@ const proposedUpdateToolInputSchemas: Record<
 > = {
   save_activity_from_text: relaxForProposedUpdate(
     coachToolDefinitions.save_activity_from_text.inputSchema,
+  ),
+  update_activity: relaxForProposedUpdate(
+    coachToolDefinitions.update_activity.inputSchema,
   ),
   save_recovery_data: relaxForProposedUpdate(
     coachToolDefinitions.save_recovery_data.inputSchema,

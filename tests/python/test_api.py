@@ -216,6 +216,7 @@ class EngineRepository:
         user_id: str,
         workout_id: str,
         activity_id: str,
+        expected_activity_updated_at: datetime | None = None,
     ) -> Activity:
         activity = await self.get_activity(user_id, activity_id)
         return activity.model_copy(update={"planned_workout_id": None})
@@ -1863,6 +1864,8 @@ def test_build_uploaded_activity_preserves_source_date_and_classification_detail
         declared_sport="e_biking",
         sub_sport="road",
         device_profile_name="Road",
+        sport_source="sport",
+        sport_confidence="high",
     )
     captured: dict[str, str] = {}
 
@@ -1890,6 +1893,9 @@ def test_build_uploaded_activity_preserves_source_date_and_classification_detail
     assert activity.raw_extraction["declared_sport"] == "e_biking"
     assert activity.raw_extraction["sub_sport"] == "road"
     assert activity.raw_extraction["device_profile_name"] == "Road"
+    assert activity.raw_extraction["sport_source"] == "sport"
+    assert activity.raw_extraction["sport_confidence"] == "high"
+    assert "sport_candidates" not in activity.raw_extraction
     assert activity.activity_summary["session"]["declared_sport"] == "e_biking"
     assert activity.activity_summary["session"]["sub_sport"] == "road"
     assert activity.activity_summary["session"]["device_profile_name"] == "Road"
@@ -3108,9 +3114,10 @@ async def test_get_athlete_summary_hrv_history_handles_sparse_and_empty_logs(
 @pytest.mark.asyncio
 async def test_get_recent_activities_returns_normalized_activity_list(monkeypatch) -> None:
     class ActivityRepository(EngineRepository):
-        async def list_activities(self, user_id: str, *, sport=None, limit: int = 50):
+        async def list_activities(self, user_id: str, *, sport=None, activity_date=None, limit=50):
             assert user_id == "athlete-1"
             assert sport == "running"
+            assert activity_date == datetime(2026, 4, 10, tzinfo=UTC).date()
             assert limit == 2
             return [
                 Activity(
@@ -3136,7 +3143,7 @@ async def test_get_recent_activities_returns_normalized_activity_list(monkeypatc
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         response = await client.post(
             "/api/engine/get-recent-activities",
-            json={"limit": 2, "sport": "running"},
+            json={"limit": 2, "sport": "running", "activity_date": "2026-04-10"},
         )
 
     api_index.app.dependency_overrides.clear()
@@ -4252,7 +4259,7 @@ async def test_activity_date_update_unlinks_old_workout_and_matches_new_date(mon
             self.updated_activity: Activity | None = None
 
         async def get_activity(self, user_id: str, activity_id: str) -> Activity:
-            return Activity(
+            return self.updated_activity or Activity(
                 id=activity_id,
                 user_id=user_id,
                 sport="cycling",
@@ -4274,13 +4281,17 @@ async def test_activity_date_update_unlinks_old_workout_and_matches_new_date(mon
             user_id: str,
             workout_id: str,
             activity_id: str,
+            expected_activity_updated_at: datetime | None = None,
         ) -> Activity:
             self.unlink_calls.append((user_id, workout_id, activity_id))
             assert self.workout_actual_activity_id == activity_id
             self.workout_actual_activity_id = None
             assert self.updated_activity is not None
             assert self.updated_activity.id == activity_id
-            return self.updated_activity.model_copy(update={"planned_workout_id": None})
+            self.updated_activity = self.updated_activity.model_copy(
+                update={"planned_workout_id": None}
+            )
+            return self.updated_activity
 
         async def list_plan_workouts_between(
             self, user_id: str, *, start: date, end: date
@@ -4521,7 +4532,7 @@ async def test_activity_date_update_swallows_outer_plan_matching_failure(monkeyp
 
     match_attempts = 0
 
-    async def fail_plan_match(_user_id: str, _activity: Activity) -> None:
+    async def fail_plan_match(_user_id: str, _activity: Activity, **_kwargs: object) -> None:
         nonlocal match_attempts
         match_attempts += 1
         raise RuntimeError("matching unavailable")

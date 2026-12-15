@@ -169,6 +169,11 @@ const toolAcknowledgements = new Map<string, (result: ToolResult) => string>([
     (): string => "I couldn't confirm whether your cycling FTP was saved.",
   ],
   [
+    "update_activity",
+    (): string =>
+      "I couldn't finish reporting the result of your activity correction.",
+  ],
+  [
     "update_athlete_profile",
     (result): string =>
       typeof result?.["user_id"] === "string" &&

@@ -353,6 +353,13 @@ can rule out running evidence, but cannot override a recording's non-running dis
 matching an activity bucketed as `general`, use its retained concrete discipline, if available,
 rather than treating it as a generic workout.
 
+Uploads record `sport_source` and `sport_confidence` as evidence for the original assignment.
+An ambiguous single-session FIT can carry a `sport_candidates` hint for strength based on
+its working sets with reps or an open strength workout in the active plan on that date.
+Hints neither assign a sport nor complete a workout. To correct an existing activity, the
+coach looks up its ID and calls `update_activity`; `save_activity_from_text` is for new logs.
+Corrections keep the original file evidence, and changed sport/date can trigger a plan rematch.
+
 **Never reintroduce a hardcoded sport fallback.** Pace inference needs elapsed time,
 which a course has none of, so the old `"running"` default labelled every uploaded ride
 a run. That is not cosmetic: sport is a hard equality gate in

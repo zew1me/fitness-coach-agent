@@ -1037,6 +1037,14 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       expected: "I couldn't confirm the result of that action.",
     },
     {
+      scenario: "pending activity correction",
+      tool: "update_activity",
+      output: undefined,
+      outputCallId: "call-1",
+      expected:
+        "I couldn't finish reporting the result of your activity correction.",
+    },
+    {
       scenario: "failed W' balance call",
       tool: "analyze_w_prime_balance",
       output:

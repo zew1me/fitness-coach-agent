@@ -1,9 +1,12 @@
 import { z } from "zod";
 
+import { updateActivityInputSchema } from "../schemas";
+
 const userInputSchema = z.object({});
 
 const recentActivitiesInputSchema = z.object({
   limit: z.number().int().min(1).max(100).default(20),
+  activity_date: z.iso.date().optional(),
   sport: z.string().min(1).optional(),
 });
 
@@ -189,8 +192,7 @@ const zonesInputSchema = z.object({
   sport: z.string().min(1),
 });
 
-const activityTextInputSchema = z.object({
-  activity_id: z.string().min(1).optional(),
+const activityTextInputSchema = z.strictObject({
   text: z.string().min(1),
 });
 
@@ -404,7 +406,7 @@ export const coachToolDefinitions = {
     userInputSchema,
   ),
   get_recent_activities: defineTool(
-    "Load recent normalized activities.",
+    "Load normalized activities, newest first. Pass activity_date (YYYY-MM-DD) to look up any specific logged day, including dates outside the recent list.",
     recentActivitiesInputSchema,
   ),
   get_active_plan: defineTool(
@@ -424,8 +426,12 @@ export const coachToolDefinitions = {
     resolvePlanWorkoutInputSchema,
   ),
   save_activity_from_text: defineTool(
-    "Persist an activity described in natural language after deterministic scoring.",
+    "Log a new activity described in natural language. Never use this to correct an existing activity; use update_activity instead.",
     activityTextInputSchema,
+  ),
+  update_activity: defineTool(
+    "Correct one existing activity using its real activity_id. If you do not have the id, call get_recent_activities first; ask which activity if more than one fits. Send only athlete-confirmed corrections and pass null for each unchanged field. Sport is the category (for example strength, cycling, running, yoga or mobility); activity_date is the local date (YYYY-MM-DD).",
+    updateActivityInputSchema,
   ),
   process_uploaded_file: defineTool(
     "Process GPX, FIT, TCX, screenshot, or .zip uploads through the engine. A .zip is " +

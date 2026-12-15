@@ -83,6 +83,7 @@ describe("coachToolDefinitions", () => {
       "find_plan_workout",
       "resolve_plan_workout",
       "save_activity_from_text",
+      "update_activity",
       "process_uploaded_file",
       "save_recovery_data",
       "update_schedule",
@@ -735,8 +736,7 @@ describe("coachToolDefinitions engine routing", () => {
         execute: (input: unknown) => Promise<unknown>;
       }
     ).execute({
-      activity_id: "activity-1",
-      text: "Add RPE 9 and two gels.",
+      text: "Log an easy run, RPE 3.",
       user_id: "ignored-client-user",
     });
 
@@ -752,12 +752,54 @@ describe("coachToolDefinitions engine routing", () => {
     });
     expect(requests).toEqual([
       {
-        body: {
-          activity_id: "activity-1",
-          text: "Add RPE 9 and two gels.",
-        },
+        body: { text: "Log an easy run, RPE 3." },
         url: "https://coach.test/api/engine/save-activity-from-text",
       },
+    ]);
+  });
+
+  it("validates and dispatches explicit activity corrections", async () => {
+    const input = {
+      activity_id: "e0146029-c788-4d7f-9af5-c230500279ab",
+      sport: "strength",
+      activity_date: null,
+      rpe: null,
+      athlete_notes: null,
+      fatigue_notes: null,
+      fueling_notes: null,
+    };
+    const schema = coachToolDefinitions.update_activity.inputSchema;
+    expect(schema.parse(input)).toEqual(input);
+    expect(
+      schema.safeParse({ ...input, activity_id: "guessed-id" }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({ ...input, activity_date: "2026-02-30" }).success,
+    ).toBe(false);
+    expect(schema.safeParse({ ...input, rpe: 11 }).success).toBe(false);
+    expect(schema.safeParse({ ...input, duration_seconds: 1800 }).success).toBe(
+      false,
+    );
+    expect(
+      coachToolDefinitions.save_activity_from_text.inputSchema.safeParse({
+        activity_id: input.activity_id,
+        text: "Correct an existing activity",
+      }).success,
+    ).toBe(false);
+
+    const output = { status: "updated", changed_fields: ["sport"] };
+    const { fetchImpl, requests } = createRecordingFetch(output);
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const update = tools["update_activity"] as {
+      execute: (input: unknown) => Promise<unknown>;
+    };
+    await expect(update.execute(input)).resolves.toEqual(output);
+    expect(requests).toEqual([
+      { body: input, url: "https://coach.test/api/engine/update-activity" },
     ]);
   });
 

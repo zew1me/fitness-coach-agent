@@ -1,0 +1,447 @@
+"""Structured activity corrections must target a real, athlete-owned row."""
+
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+from httpx import ASGITransport, AsyncClient, ConnectError
+
+from api import index as api_index
+from backend.models.athlete import AthleteProfile, SportThreshold
+from backend.models.auth import UserContext
+from backend.models.training import Activity, PlanWorkout
+from backend.repos.supabase_repo import ActivityUpdateConflictError, RecordNotFoundError
+
+ACTIVITY_ID = "e0146029-c788-4d7f-9af5-c230500279ab"
+DAY = date(2026, 7, 6)
+
+
+class CorrectionRepo:
+    def __init__(self) -> None:
+        self.activity = Activity(
+            id=ACTIVITY_ID,
+            user_id="athlete-1",
+            sport="cycling",
+            activity_date=DAY,
+            source="fit_upload",
+            started_at=datetime(2026, 7, 6, 1, tzinfo=UTC),
+            raw_extraction={"declared_sport": "cycling", "fit_session_count": 1},
+            duration_seconds=1800,
+            distance_meters=16000,
+            avg_hr_bpm=142,
+            tss=85,
+            intensity_factor=0.9,
+            activity_summary={"load": {"tss_power": 85, "method": "tss_power"}},
+            planned_workout_id="ride",
+        )
+        self.workouts = {
+            "ride": self.workout("ride", "endurance", status="completed"),
+            "gym": self.workout("gym", "strength"),
+        }
+        self.events: list[str] = []
+
+    @staticmethod
+    def workout(workout_id: str, workout_type: str, *, status: str = "scheduled") -> PlanWorkout:
+        return PlanWorkout(
+            id=workout_id,
+            user_id="athlete-1",
+            plan_id="plan-1",
+            workout_date=DAY,
+            day_of_week=DAY.weekday(),
+            week_number=1,
+            sport="cycling",
+            workout_type=workout_type,
+            title=workout_id,
+            target_duration_minutes=30,
+            status=status,
+            actual_activity_id=ACTIVITY_ID if status == "completed" else None,
+        )
+
+    async def get_activity(self, user_id: str, activity_id: str) -> Activity:
+        if (user_id, activity_id) != (self.activity.user_id, self.activity.id):
+            raise RecordNotFoundError("activity not found")
+        return self.activity
+
+    async def get_athlete_profile(self, user_id: str) -> AthleteProfile:
+        return AthleteProfile(user_id=user_id, resting_hr_bpm=55, max_hr_bpm=185)
+
+    async def get_active_thresholds(self, _user_id: str) -> list[SportThreshold]:
+        return []
+
+    async def update_activity(self, activity: Activity) -> Activity:
+        self.events.append("update")
+        self.activity = activity
+        return activity
+
+    async def get_plan_workout(self, user_id: str, workout_id: str) -> PlanWorkout:
+        assert user_id == self.activity.user_id
+        return self.workouts[workout_id]
+
+    async def unlink_plan_workout_from_activity(
+        self,
+        *,
+        user_id: str,
+        workout_id: str,
+        activity_id: str,
+        expected_activity_updated_at: datetime | None = None,
+    ) -> Activity:
+        self.events.append(f"unlink:{workout_id}")
+        self.workouts[workout_id] = self.workout(workout_id, self.workouts[workout_id].workout_type)
+        self.activity = (await self.get_activity(user_id, activity_id)).model_copy(
+            update={"planned_workout_id": None}
+        )
+        return self.activity
+
+    async def list_plan_workouts_between(
+        self, user_id: str, *, start: date, end: date
+    ) -> list[PlanWorkout]:
+        assert user_id == self.activity.user_id
+        return [w for w in self.workouts.values() if start <= w.workout_date <= end]
+
+    async def match_plan_workout_to_activity(
+        self,
+        *,
+        user_id: str,
+        workout_id: str,
+        activity_id: str,
+        completion_source: str,
+        expected_activity_updated_at: datetime | None = None,
+    ) -> None:
+        if (
+            expected_activity_updated_at is not None
+            and self.activity.updated_at != expected_activity_updated_at
+        ):
+            raise ActivityUpdateConflictError("Activity changed before linking.")
+        self.events.append(f"match:{workout_id}")
+        assert completion_source == "auto_matched"
+        self.activity = (await self.get_activity(user_id, activity_id)).model_copy(
+            update={"planned_workout_id": workout_id}
+        )
+
+
+@pytest.fixture
+def correction_repo(monkeypatch):
+    repo = CorrectionRepo()
+    monkeypatch.setattr(api_index, "repo", repo)
+    monkeypatch.setitem(
+        api_index.app.dependency_overrides,
+        api_index.require_user_context,
+        lambda: UserContext(
+            user_id="athlete-1", scopes=["activities:write"], client_id="test", grant_id="test"
+        ),
+    )
+    return repo
+
+
+async def correct(**fields):
+    async with AsyncClient(
+        transport=ASGITransport(app=api_index.app), base_url="http://test"
+    ) as client:
+        return await client.post(
+            "/api/engine/update-activity", json={"activity_id": ACTIVITY_ID, **fields}
+        )
+
+
+@pytest.mark.asyncio
+async def test_correction_rescores_fit_rematches_and_is_idempotent(correction_repo) -> None:
+    response = await correct(sport="Weight Training", rpe=6, athlete_notes="Gym session")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    activity = body["activity"]
+    assert body["status"] == "updated"
+    assert body["changed_fields"] == ["athlete_notes", "rpe", "sport"]
+    assert body["matched_plan_workout"]["plan_workout_id"] == "gym"
+    assert activity["planned_workout_id"] == "gym"
+    assert activity["sport"] == "strength"
+    assert activity["rpe"] == 6
+    assert activity["athlete_notes"] == "Gym session"
+    assert activity["tss"] > 0 and activity["tss"] != 85
+    assert activity["intensity_factor"] is None
+    assert activity["raw_extraction"]["declared_sport"] == "cycling"
+    assert activity["activity_summary"]["session"]["sport"] == "strength"
+    load = activity["activity_summary"]["load"]
+    assert load["method"] == "tss_hr"
+    assert load["session_rpe_load"] == 180
+    assert "tss_power" not in load
+    assert correction_repo.events == ["update", "unlink:ride", "match:gym"]
+
+    repeated = await correct(sport="strength_training", rpe=6, athlete_notes="Gym session")
+    assert repeated.status_code == 200
+    assert repeated.json()["changed_fields"] == []
+    assert correction_repo.events == ["update", "unlink:ride", "match:gym"]
+
+
+@pytest.mark.asyncio
+async def test_correction_preserves_compatible_plan_link(correction_repo) -> None:
+    correction_repo.activity.sport = "training"
+    correction_repo.activity.planned_workout_id = "gym"
+    correction_repo.workouts["gym"] = CorrectionRepo.workout("gym", "strength", status="completed")
+
+    response = await correct(sport="strength")
+
+    assert response.status_code == 200
+    assert response.json()["activity"]["planned_workout_id"] == "gym"
+    assert correction_repo.events == ["update"]
+
+
+@pytest.mark.asyncio
+async def test_general_bucket_discipline_correction_can_rematch(correction_repo) -> None:
+    correction_repo.activity.sport = "general"
+    correction_repo.activity.raw_extraction["declared_sport"] = "snowboarding"
+    correction_repo.workouts["surf"] = CorrectionRepo.workout("surf", "endurance").model_copy(
+        update={"sport": "surfing"}
+    )
+    correction_repo.workouts["ride"].sport = "snowboarding"
+
+    response = await correct(sport="Surfing")
+
+    assert response.status_code == 200
+    assert response.json()["changed_fields"] == ["sport"]
+    assert response.json()["activity"]["sport"] == "general"
+    assert response.json()["activity"]["raw_extraction"]["declared_sport"] == "snowboarding"
+    assert response.json()["activity"]["planned_workout_id"] == "surf"
+    assert correction_repo.events == ["update", "unlink:ride", "match:surf"]
+    assert (await correct(sport="surfing")).json()["changed_fields"] == []
+    assert correction_repo.events == ["update", "unlink:ride", "match:surf"]
+
+
+@pytest.mark.asyncio
+async def test_running_bucket_correction_does_not_score_skating_as_running(correction_repo) -> None:
+    correction_repo.activity.sport = "running"
+    correction_repo.activity.raw_extraction["declared_sport"] = "running"
+    correction_repo.activity.avg_pace_sec_per_km = 300
+    correction_repo.workouts["ride"].sport = "running"
+
+    response = await correct(sport="Inline Skating")
+
+    assert response.status_code == 200
+    assert response.json()["changed_fields"] == ["sport"]
+    activity = response.json()["activity"]
+    assert activity["sport"] == "running"
+    assert activity["avg_pace_sec_per_km"] == 300
+    assert activity["activity_summary"]["load"]["method"] == "tss_hr"
+    assert correction_repo.events == ["update"]
+
+
+@pytest.mark.asyncio
+async def test_equivalent_retry_finishes_a_failed_match(correction_repo, monkeypatch) -> None:
+    match = correction_repo.match_plan_workout_to_activity
+
+    async def fail_once(**kwargs):
+        correction_repo.events.append("match_failed")
+        monkeypatch.setattr(correction_repo, "match_plan_workout_to_activity", match)
+        raise RuntimeError("matching temporarily unavailable")
+
+    monkeypatch.setattr(correction_repo, "match_plan_workout_to_activity", fail_once)
+    first = await correct(sport="strength")
+    assert first.status_code == 200
+    assert first.json()["changed_fields"] == ["sport"]
+    assert first.json()["activity"]["planned_workout_id"] is None
+
+    retry = await correct(sport="strength_training")
+    assert retry.status_code == 200
+    assert retry.json()["changed_fields"] == []
+    assert retry.json()["matched_plan_workout"]["plan_workout_id"] == "gym"
+    assert correction_repo.events == ["update", "unlink:ride", "match_failed", "match:gym"]
+
+
+@pytest.mark.asyncio
+async def test_sport_only_correction_preserves_null_fields(correction_repo) -> None:
+    correction_repo.activity.rpe = 8
+    correction_repo.activity.athlete_notes = "Good form"
+    correction_repo.activity.fatigue_notes = "Arms tired"
+    correction_repo.activity.fueling_notes = "A bottle"
+
+    response = await correct(
+        sport="strength",
+        activity_date=None,
+        rpe=None,
+        athlete_notes=None,
+        fatigue_notes=None,
+        fueling_notes=None,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["changed_fields"] == ["sport"]
+    activity = response.json()["activity"]
+    assert activity["activity_date"] == DAY.isoformat()
+    assert activity["rpe"] == 8
+    assert activity["athlete_notes"] == "Good form"
+    assert activity["fatigue_notes"] == "Arms tired"
+    assert activity["fueling_notes"] == "A bottle"
+
+
+@pytest.mark.asyncio
+async def test_date_only_retry_rechecks_the_old_link_after_unlink_failure(
+    correction_repo, monkeypatch
+) -> None:
+    correction_repo.workouts["ride"].workout_date = DAY + timedelta(days=1)
+    correction_repo.workouts["earlier"] = CorrectionRepo.workout("earlier", "endurance").model_copy(
+        update={"workout_date": DAY - timedelta(days=1)}
+    )
+    unlink = correction_repo.unlink_plan_workout_from_activity
+
+    async def fail_once(**kwargs):
+        correction_repo.events.append("unlink_failed")
+        monkeypatch.setattr(correction_repo, "unlink_plan_workout_from_activity", unlink)
+        raise RuntimeError("unlink temporarily unavailable")
+
+    monkeypatch.setattr(correction_repo, "unlink_plan_workout_from_activity", fail_once)
+    first = await correct(activity_date="2026-07-05")
+    assert first.status_code == 200
+    assert first.json()["changed_fields"] == ["activity_date"]
+    assert first.json()["activity"]["planned_workout_id"] == "ride"
+    assert correction_repo.events == ["update", "unlink_failed"]
+
+    retry = await correct(activity_date="2026-07-05")
+    assert retry.status_code == 200
+    assert retry.json()["changed_fields"] == []
+    assert retry.json()["matched_plan_workout"]["plan_workout_id"] == "earlier"
+    assert correction_repo.events == ["update", "unlink_failed", "unlink:ride", "match:earlier"]
+
+
+@pytest.mark.asyncio
+async def test_date_correction_records_provenance_and_rematches(correction_repo) -> None:
+    response = await correct(
+        activity_date="2026-07-05", fatigue_notes="Tired", fueling_notes="A gel"
+    )
+
+    assert response.status_code == 200
+    activity = response.json()["activity"]
+    assert activity["activity_date"] == "2026-07-05"
+    assert activity["duration_seconds"] == 1800
+    assert activity["distance_meters"] == 16000
+    assert activity["raw_extraction"]["prior_activity_date"] == DAY.isoformat()
+    assert activity["raw_extraction"]["activity_date_source"] == "athlete_correction"
+    assert activity["activity_summary"]["subjective"]["fatigue_notes"] == "Tired"
+    assert activity["activity_summary"]["fueling"]["notes"] == "A gel"
+    assert correction_repo.events[:2] == ["update", "unlink:ride"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [("fit_local_timestamp", "refused_authoritative"), ("utc_fallback", "refused_implausible")],
+)
+async def test_date_correction_cannot_override_recording_evidence(
+    correction_repo, source, reason
+) -> None:
+    correction_repo.activity.raw_extraction["activity_date_source"] = source
+
+    response = await correct(activity_date="2026-07-02", rpe=9)
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == {"field": "activity_date", "reason": reason}
+    assert correction_repo.events == []
+
+
+@pytest.mark.asyncio
+async def test_notes_only_leave_load_and_plan_alone(correction_repo) -> None:
+    response = await correct(athlete_notes="Hard effort", sport=None, activity_date=None)
+
+    assert response.status_code == 200
+    assert response.json()["changed_fields"] == ["athlete_notes"]
+    assert response.json()["activity"]["tss"] == 85
+    assert response.json()["activity"]["planned_workout_id"] == "ride"
+    assert correction_repo.events == ["update"]
+
+
+@pytest.mark.asyncio
+async def test_date_only_edit_preserves_imported_non_fit_load(correction_repo) -> None:
+    correction_repo.activity.source = "intervals_sync"
+    correction_repo.activity.avg_hr_bpm = None
+
+    response = await correct(activity_date="2026-07-05")
+
+    assert response.status_code == 200
+    assert response.json()["changed_fields"] == ["activity_date"]
+    assert response.json()["activity"]["tss"] == 85
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("avg_hr", [None, 142])
+async def test_sport_correction_preserves_authoritative_provider_tss(
+    correction_repo, avg_hr
+) -> None:
+    correction_repo.activity.source = "intervals_sync"
+    correction_repo.activity.avg_hr_bpm = avg_hr
+    correction_repo.activity.activity_summary["load"] = {"primary_load": 85}
+
+    response = await correct(sport="strength")
+
+    assert response.status_code == 200
+    activity = response.json()["activity"]
+    assert activity["sport"] == "strength"
+    assert activity["tss"] == 85
+    assert activity["activity_summary"]["load"]["primary_load"] == 85
+
+
+@pytest.mark.asyncio
+async def test_fit_correction_does_not_erase_load_on_context_error(
+    correction_repo, monkeypatch
+) -> None:
+    async def unavailable(_user_id):
+        raise ConnectError("profile temporarily unavailable")
+
+    monkeypatch.setattr(correction_repo, "get_athlete_profile", unavailable)
+    response = await correct(sport="strength")
+
+    assert response.status_code == 503
+    assert correction_repo.activity.tss == 85
+    assert correction_repo.activity.intensity_factor == 0.9
+    assert correction_repo.events == []
+
+
+@pytest.mark.asyncio
+async def test_rematch_skips_candidate_when_a_newer_correction_won(
+    correction_repo, monkeypatch
+) -> None:
+    original_list = correction_repo.list_plan_workouts_between
+    revision = datetime(2026, 7, 7, tzinfo=UTC)
+    correction_repo.activity.updated_at = revision
+
+    async def list_after_new_correction(*args, **kwargs):
+        correction_repo.activity = correction_repo.activity.model_copy(
+            update={"sport": "yoga", "updated_at": revision + timedelta(seconds=1)}
+        )
+        return await original_list(*args, **kwargs)
+
+    monkeypatch.setattr(correction_repo, "list_plan_workouts_between", list_after_new_correction)
+    response = await correct(sport="strength")
+
+    assert response.status_code == 200
+    assert "matched_plan_workout" not in response.json()
+    assert correction_repo.activity.sport == "yoga"
+    assert correction_repo.events == ["update", "unlink:ride"]
+
+
+@pytest.mark.asyncio
+async def test_stale_edit_returns_409_without_rematching(correction_repo, monkeypatch) -> None:
+    async def conflicted(_activity):
+        raise ActivityUpdateConflictError("Reload and retry.")
+
+    monkeypatch.setattr(correction_repo, "update_activity", conflicted)
+    response = await correct(sport="strength")
+
+    assert response.status_code == 409
+    assert correction_repo.activity.sport == "cycling"
+    assert correction_repo.events == []
+
+
+@pytest.mark.asyncio
+async def test_correction_rejects_unknown_sport(correction_repo) -> None:
+    response = await correct(sport="training")
+
+    assert response.status_code == 422
+    assert "Allowed categories:" in response.text and "strength" in response.text
+    assert correction_repo.events == []
+
+
+@pytest.mark.asyncio
+async def test_correction_cannot_update_another_athletes_activity(correction_repo) -> None:
+    correction_repo.activity.user_id = "another-athlete"
+
+    response = await correct(sport="strength")
+
+    assert response.status_code == 404
+    assert correction_repo.events == []

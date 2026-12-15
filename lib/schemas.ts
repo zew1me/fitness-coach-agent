@@ -225,6 +225,17 @@ const calendarActivitySchema = z.looseObject({
   planned_workout_id: z.string().nullable().optional(),
 });
 
+// Nullable fields satisfy strict tool schemas; null leaves the existing value unchanged.
+export const updateActivityInputSchema = z.strictObject({
+  activity_id: z.uuid(),
+  sport: z.string().trim().min(1).nullable(),
+  activity_date: z.iso.date().nullable(),
+  rpe: z.number().int().min(1).max(10).nullable(),
+  athlete_notes: z.string().nullable(),
+  fatigue_notes: z.string().nullable(),
+  fueling_notes: z.string().nullable(),
+});
+
 export const resolvePlanWorkoutResponseSchema = z.object({
   workout: calendarPlannedWorkoutSchema,
 });

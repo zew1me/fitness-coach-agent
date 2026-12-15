@@ -519,6 +519,11 @@ would orphan.
 retires the previous one in the same transaction, so at most one is ever live. Recompose is
 unchanged — it reads the live set — and edit history comes free.
 
+The current structured `update_activity` edit (#604) and the legacy text edit still update
+`activities` in place. They do not change the immutable source. Phase 3 must capture existing
+sport corrections in the override backfill and switch both edit paths to writing overrides;
+otherwise recompose can restore a sport the athlete already corrected.
+
 `activity_sources_one_live_override_idx` makes that two-step enforceable. A half-applied
 edit leaves two live rank-0 sources, and since the tie-break prefers the earlier
 `created_at`, the athlete's **older** edit would win and their correction would appear
@@ -670,15 +675,15 @@ After fidelity, a total and stable tie-break: earlier `created_at`, then lexicog
 smaller `id`. The reconciler sorts the complete source set by this order every time and
 never relies on call order or JSON iteration order.
 
-| Field group                                                                                                                                                                                                           | Rule                                                                                                                   |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Measurements — `duration_seconds`, `distance_meters`, `elevation_gain_meters`, `avg_hr_bpm`, `max_hr_bpm`, `avg_power_watts`, `normalized_power_watts`, `avg_pace_sec_per_km`, `avg_cadence_rpm`, `zone_distribution` | First non-null value in fidelity order                                                                                 |
-| `started_at`, `activity_date`                                                                                                                                                                                         | Highest-fidelity source that has one — a FIT timestamp is authoritative                                                |
-| `sport`                                                                                                                                                                                                               | Highest-fidelity source that declares a real sport. `"general"` is treated as _undeclared_, not as a conflicting value |
-| Derived — `tss`, `intensity_factor`, `activity_summary`, `summary_schema_version`                                                                                                                                     | See "Derived values" below                                                                                             |
-| Athlete-authored — `rpe`, `athlete_notes`, `fatigue_notes`, `fueling_notes`                                                                                                                                           | Exact four-key value from the one live `athlete_override`; all four become NULL when no live override exists           |
-| `source`, `source_file_key`, `raw_extraction`                                                                                                                                                                         | Copied as one triplet from the first live non-override source in the same total fidelity order; see below              |
-| `planned_workout_id`                                                                                                                                                                                                  | Never field-merged. Transferred only by the explicit link RPC under lock. Dropped by the Phase-5 prerequisite          |
+| Field group                                                                                                                                                                                                           | Rule                                                                                                                                                                   |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Measurements — `duration_seconds`, `distance_meters`, `elevation_gain_meters`, `avg_hr_bpm`, `max_hr_bpm`, `avg_power_watts`, `normalized_power_watts`, `avg_pace_sec_per_km`, `avg_cadence_rpm`, `zone_distribution` | First non-null value in fidelity order                                                                                                                                 |
+| `started_at`, `activity_date`                                                                                                                                                                                         | Highest-fidelity source that has one — a FIT timestamp is authoritative                                                                                                |
+| `sport`                                                                                                                                                                                                               | An explicit athlete override wins (including `"general"`); otherwise the highest-fidelity source that declares a real sport. `"general"` on ingestion is _undeclared_. |
+| Derived — `tss`, `intensity_factor`, `activity_summary`, `summary_schema_version`                                                                                                                                     | See "Derived values" below                                                                                                                                             |
+| Athlete-authored — `rpe`, `athlete_notes`, `fatigue_notes`, `fueling_notes`                                                                                                                                           | Exact four-key value from the one live `athlete_override`; all four become NULL when no live override exists                                                           |
+| `source`, `source_file_key`, `raw_extraction`                                                                                                                                                                         | Copied as one triplet from the first live non-override source in the same total fidelity order; see below                                                              |
+| `planned_workout_id`                                                                                                                                                                                                  | Never field-merged. Transferred only by the explicit link RPC under lock. Dropped by the Phase-5 prerequisite                                                          |
 
 ### Derived values
 
@@ -1549,9 +1554,12 @@ first or athlete edits have no write path at all. Phase 4 then wires the scorer 
 live and tested against single-source activities. Convert `repo.update_activity`,
 `merge_activity_text_update`, **and `build_activity_from_text`** to write an `athlete_override` source
 and route through recompose. Before enabling that path, backfill every existing non-null athlete field
-into a complete four-key override, convert any post-backfill projection drift (including corrected
-dates) into override provenance, assert that every row without one has four NULL athlete columns, then
-revoke direct `activities` UPDATE.
+into a complete four-key override, with a separate `sport` field when the athlete explicitly
+corrected the category. Before enabling recompose, compare existing projection dates and sports
+against source evidence for **all** activities, including those with four NULL athlete-authored
+fields. Capture corrections as override provenance even for sport-only edits. Verify that no
+corrected date or sport will revert and no non-null athlete-authored field lacks an override,
+then revoke direct `activities` UPDATE.
 
 The third writer is easy to miss and is not optional: it populates `rpe`, `athlete_notes`, and
 `fueling_notes` directly on a `text_extract` activity today

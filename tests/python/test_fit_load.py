@@ -8,7 +8,7 @@ import api.index as api_index
 from backend.engine.gpx_parser import ParsedActivity
 from backend.engine.tss import normalized_power_from_records
 from backend.models.athlete import AthleteProfile, SportThreshold
-from backend.models.training import Activity
+from backend.models.training import Activity, PlanWorkout, TrainingPlan
 from backend.repos.supabase_repo import RecordNotFoundError, SupabaseRepository
 from backend.services.fit_load import score_uploaded_fit
 
@@ -53,6 +53,63 @@ def _activity(**fields) -> Activity:
             **fields,
         }
     )
+
+
+@pytest.mark.parametrize("scenario", ["active_plan", "superseded_plan", "file_sets", "db_error"])
+async def test_upload_persists_advisory_strength_evidence(monkeypatch, scenario: str) -> None:
+    repo = AsyncMock(spec=SupabaseRepository)
+    day = _START.date()
+    repo.get_active_plan.return_value = TrainingPlan(
+        id="active",
+        user_id="athlete",
+        title="Plan",
+        plan_type="weekly",
+        start_date=day,
+        end_date=day + timedelta(days=6),
+    )
+    repo.list_plan_workouts_between.return_value = [
+        PlanWorkout(
+            plan_id="superseded" if scenario == "superseded_plan" else "active",
+            user_id="athlete",
+            workout_date=day,
+            day_of_week=day.weekday(),
+            week_number=1,
+            sport="cycling",
+            workout_type="strength",
+            title="Gym",
+        )
+    ]
+    if scenario == "db_error":
+        repo.get_active_plan.side_effect = httpx.ConnectError("plan unavailable")
+    repo.create_activity.side_effect = lambda activity, **_: activity
+    raw: dict[str, object] = {
+        "fit_session_count": 1,
+        "declared_sport": "training",
+        "sub_sport": "generic",
+        "sport_source": "unknown",
+        "sport_confidence": "low",
+    }
+    if scenario == "file_sets":
+        raw["sport_candidates"] = [{"sport": "strength", "reason": "sets"}]
+    activity = _activity(sport="general", avg_hr_bpm=None, raw_extraction=raw)
+    monkeypatch.setattr(api_index, "repo", repo)
+
+    result = await api_index._persist_extracted_activity(
+        "athlete", activity, calling_endpoint="process_uploaded_file"
+    )
+
+    saved = repo.create_activity.await_args.args[0]
+    assert saved.sport == "general"
+    assert saved.raw_extraction["sport_confidence"] == "low"
+    reasons = {"active_plan": "planned_strength", "file_sets": "sets"}
+    if reason := reasons.get(scenario):
+        assert saved.raw_extraction["sport_candidates"] == [{"sport": "strength", "reason": reason}]
+    else:
+        assert "sport_candidates" not in saved.raw_extraction
+    assert "needs_confirmation" not in result
+    repo.match_plan_workout_to_activity.assert_not_awaited()
+    if scenario == "file_sets":
+        repo.get_active_plan.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

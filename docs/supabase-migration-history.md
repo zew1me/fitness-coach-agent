@@ -40,6 +40,9 @@
 - `20261206030000_activity_sources_contract.sql` — contract step: revokes direct `activities` INSERT from every application role, drops the legacy-insert capture trigger, and drops the completed backfill's RPCs, progress table and keyset index (#533 PR C)
 - `20261212201630_queue_training_load_rebuilds.sql` — queues changed activity load in the existing pending table and adds service-only, generation-checked rebuild RPCs (#622)
 - `20261212201631_record_cycling_ftp.sql` — service-only RPC to record athlete-reported cycling FTP with dated history (#622)
+- `20261214101325_guard_plan_match_activity_revision.sql` — service-only rematch RPC that checks the corrected activity revision while holding the existing link locks (#604). Apply this additive migration before deploying the correction endpoint.
+- `20261215012941_guard_unlink_activity_revision.sql` — service-only unlink wrapper rejects stale activity revisions under the link locks; apply before deploying the guarded correction endpoint.
+- `20261215013114_guard_rematch_workout_eligibility.sql` — guarded rematching rechecks workout eligibility while locked; apply before deploying activity corrections.
 
 `20261011183239` requires PostgreSQL 15+ (the local configuration uses 17). It retains the
 aggregate snapshot with the newest `created_at`, breaking ties by descending `id`, and removes

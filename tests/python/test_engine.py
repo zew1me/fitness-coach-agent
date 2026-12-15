@@ -369,6 +369,8 @@ def test_parse_gpx_timed_track_is_still_a_recorded_run(tmp_path: Path) -> None:
     assert isinstance(activity, ParsedActivity)
 
     assert activity.sport == "running"
+    assert activity.sport_source == "pace"
+    assert activity.sport_confidence == "medium"
 
 
 def test_parse_gpx_timed_track_at_cycling_pace_is_still_a_recorded_ride(tmp_path: Path) -> None:
@@ -406,6 +408,8 @@ def test_parse_gpx_declared_type_beats_the_pace_heuristic(tmp_path: Path) -> Non
     assert isinstance(activity, ParsedActivity)
 
     assert activity.sport == "cycling"
+    assert activity.sport_source == "declared_type"
+    assert activity.sport_confidence == "high"
 
 
 def test_parse_tcx_course_file_is_a_course(tmp_path: Path) -> None:

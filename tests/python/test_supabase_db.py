@@ -1087,9 +1087,117 @@ async def test_resolve_refuses_activity_already_linked_to_another_workout(
 
     # The original pair is still consistent, so the intended unlink path works.
     unlinked = await repo.unlink_plan_workout_from_activity(
-        user_id=unique_user, workout_id=w1, activity_id=activity_id
+        user_id=unique_user,
+        workout_id=w1,
+        activity_id=activity_id,
+        expected_activity_updated_at=activity.updated_at,
     )
     assert unlinked.planned_workout_id is None
+
+
+@pytest.mark.asyncio
+async def test_guarded_unlink_rejects_stale_correction(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    w1, _w2, activity_id = await _seed_two_workouts_and_activity(repo, unique_user)
+    await repo.match_plan_workout_to_activity(
+        user_id=unique_user,
+        workout_id=w1,
+        activity_id=activity_id,
+        completion_source="coach_confirmed",
+    )
+    old = await repo.get_activity(unique_user, activity_id)
+    current = await repo.update_activity(old.model_copy(update={"athlete_notes": "newer"}))
+    assert old.updated_at is not None and current.updated_at != old.updated_at
+    with pytest.raises(PostgRESTAPIError) as exc:
+        await repo.unlink_plan_workout_from_activity(
+            user_id=unique_user,
+            workout_id=w1,
+            activity_id=activity_id,
+            expected_activity_updated_at=old.updated_at,
+        )
+    assert exc.value.code == "40001"
+    workout = await repo.get_plan_workout(unique_user, w1)
+    assert (workout.actual_activity_id, workout.completion_source) == (
+        activity_id,
+        "coach_confirmed",
+    )
+    assert (await repo.get_activity(unique_user, activity_id)).planned_workout_id == w1
+    unlinked = await repo.unlink_plan_workout_from_activity(
+        user_id=unique_user,
+        workout_id=w1,
+        activity_id=activity_id,
+        expected_activity_updated_at=current.updated_at,
+    )
+    assert unlinked.planned_workout_id is None
+
+
+@pytest.mark.asyncio
+async def test_guarded_rematch_checks_activity_revision_in_database(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    w1, _w2, activity_id = await _seed_two_workouts_and_activity(repo, unique_user)
+    old = await repo.get_activity(unique_user, activity_id)
+    current = await repo.update_activity(old.model_copy(update={"athlete_notes": "New revision"}))
+    assert old.updated_at is not None and current.updated_at != old.updated_at
+
+    with pytest.raises(PostgRESTAPIError) as exc:
+        await repo.match_plan_workout_to_activity(
+            user_id=unique_user,
+            workout_id=w1,
+            activity_id=activity_id,
+            completion_source="auto_matched",
+            expected_activity_updated_at=old.updated_at,
+        )
+    assert exc.value.code == "40001"
+    assert (await repo.get_activity(unique_user, activity_id)).planned_workout_id is None
+
+    workout = await repo.match_plan_workout_to_activity(
+        user_id=unique_user,
+        workout_id=w1,
+        activity_id=activity_id,
+        completion_source="auto_matched",
+        expected_activity_updated_at=current.updated_at,
+    )
+    assert workout.actual_activity_id == activity_id
+    assert (await repo.get_activity(unique_user, activity_id)).planned_workout_id == w1
+
+
+@pytest.mark.asyncio
+async def test_guarded_rematch_preserves_workout_claimed_after_scoring(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    w1, w2, first_id = await _seed_two_workouts_and_activity(repo, unique_user)
+    second = await repo.create_activity(
+        Activity(user_id=unique_user, sport="cycling", activity_date=date(2026, 10, 10))
+    )
+    await repo.match_plan_workout_to_activity(
+        user_id=unique_user,
+        workout_id=w1,
+        activity_id=first_id,
+        completion_source="coach_confirmed",
+    )
+    with pytest.raises(PostgRESTAPIError) as exc:
+        await repo.match_plan_workout_to_activity(
+            user_id=unique_user,
+            workout_id=w1,
+            activity_id=second.id or "",
+            completion_source="auto_matched",
+            expected_activity_updated_at=second.updated_at,
+        )
+    assert exc.value.code == "40001"
+    workout = await repo.get_plan_workout(unique_user, w1)
+    assert (workout.actual_activity_id, workout.completion_source) == (first_id, "coach_confirmed")
+    assert (await repo.get_activity(unique_user, first_id)).planned_workout_id == w1
+    assert (await repo.get_activity(unique_user, second.id or "")).planned_workout_id is None
+    result = await repo.match_plan_workout_to_activity(
+        user_id=unique_user,
+        workout_id=w2,
+        activity_id=second.id or "",
+        completion_source="auto_matched",
+        expected_activity_updated_at=second.updated_at,
+    )
+    assert result.actual_activity_id == second.id
 
 
 @pytest.mark.asyncio
