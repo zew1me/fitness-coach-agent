@@ -240,6 +240,80 @@ test.describe("coach reply notifications (#222)", () => {
     await expect(toast).toHaveCount(0);
   });
 
+  test("notifies on calendar for a competing lease observed before a delayed 409", async ({
+    page,
+  }) => {
+    await installNotificationSpy(page, "granted");
+    await mockAuthenticatedSession(page);
+    await mockCalendar(page);
+
+    const turnId = "other-tab-turn";
+    let activeLease = false;
+    let activePolls = 0;
+    let replyPersisted = false;
+    let rejectPost!: () => void;
+    const postGate = new Promise<void>((resolve) => {
+      rejectPost = resolve;
+    });
+    await page.route("**/api/chat", async (route) => {
+      activeLease = true;
+      await postGate;
+      await route.fulfill({ status: 409, body: "The turn lease is held." });
+    });
+    await page.route("**/api/chat/model-state/lease", (route) => {
+      if (activeLease) activePolls += 1;
+      return route.fulfill({
+        json: activeLease
+          ? {
+              expires_at: "2026-07-10T00:01:00Z",
+              in_flight: true,
+              turn_id: turnId,
+            }
+          : { expires_at: null, in_flight: false },
+      });
+    });
+    await page.route("**/api/chat/messages?*", (route) =>
+      route.fulfill({
+        json: {
+          messages: replyPersisted
+            ? [
+                {
+                  attachments: [],
+                  created_at: "2026-07-10T00:00:05Z",
+                  id: "other-tab-reply",
+                  metadata: { finish_reason: "stop", turn_id: turnId },
+                  parts: [{ text: ASSISTANT_REPLY, type: "text" }],
+                  role: "assistant",
+                  thread_id: "thread-test-1",
+                  user_id: TEST_USER_ID,
+                },
+              ]
+            : [],
+          next_cursor: null,
+        },
+      }),
+    );
+
+    await page.goto("/");
+    await sendMessage(page);
+    // Let chat process an active-lease response while the POST is still held.
+    await expect.poll(() => activePolls).toBeGreaterThanOrEqual(2);
+    await page.getByTestId("chat-open-calendar").click();
+    await expect(page.getByTestId("calendar-grid")).toBeVisible();
+    const conflict = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/chat") && response.status() === 409,
+    );
+    rejectPost();
+    await conflict;
+
+    const toast = page.getByTestId("coach-reply-toast");
+    await expect(toast).toHaveCount(0);
+    activeLease = false;
+    replyPersisted = true;
+    await expect(toast).toContainText(ASSISTANT_REPLY);
+  });
+
   test("notifies once after returning to chat even when a refresh shows the reply before lease release", async ({
     page,
   }) => {

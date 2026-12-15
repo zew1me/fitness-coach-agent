@@ -10,6 +10,7 @@ import {
   removePreviewUrls,
   uploadedFileParts,
 } from "./chat-attachments";
+import { ChatRequestError } from "./chat-request-error";
 import { errorMessage } from "./errors";
 import type { ChatMessage } from "./types";
 import type { ChatDraft } from "./use-chat-draft";
@@ -23,7 +24,7 @@ type ChatSendOptions = {
   setMessages: UseChatHelpers<UIMessage>["setMessages"];
   startTurn: () => void;
   finishTurn: (_reply: ChatMessage | null) => void;
-  cancelTurn: () => void;
+  cancelTurn: (_leaseConflict?: boolean) => void;
   setSending: (_sending: boolean) => void;
   setSyncingThread: (_syncing: boolean) => void;
   setThreadError: (_error: string | null) => void;
@@ -175,7 +176,7 @@ export function useChatSend({
       Sentry.logger.error("message send failed");
       console.error("Sending coach message failed", error);
       setSyncingThread(false);
-      cancelTurn();
+      cancelTurn(error instanceof ChatRequestError && error.status === 409);
       // Drop the optimistic user bubble the SDK added, then restore the draft.
       setMessages((current) =>
         current.filter((message) => message.id !== messageId),

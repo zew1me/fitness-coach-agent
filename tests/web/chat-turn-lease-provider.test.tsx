@@ -250,6 +250,40 @@ describe("ChatTurnLeaseProvider background completion", () => {
     });
   });
 
+  it("does not fall back to a lease receipt for a local stream without a successful finish", async () => {
+    vi.useFakeTimers();
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
+
+    let startTurn: (() => void) | undefined;
+    let finishTurn: ((_reply: ChatMessage | null) => void) | undefined;
+    function ChatConsumer(): ReactNode {
+      const lease = useChatTurnLease("athlete-1");
+      startTurn = lease.startTurn;
+      finishTurn = lease.finishTurn;
+      return null;
+    }
+
+    const { rerender } = render(wrapper({ children: <ChatConsumer /> }));
+    await act(async () => Promise.resolve());
+    loadLeaseStatusMock.mockResolvedValue(activeStatus("local-turn"));
+    act(() => startTurn?.());
+    await act(async () => Promise.resolve());
+    rerender(wrapper({ children: null }));
+
+    // A persisted reply for this lease does not prove that the local stream
+    // finished successfully. Unlike a 409, an incomplete stream doesn't prove
+    // the observed lease belonged to somebody else.
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [replyMessage("local-reply", "Easy tomorrow.", "local-turn")],
+      next_cursor: null,
+    });
+    act(() => finishTurn?.(null));
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(loadRecentChatMessagesMock).not.toHaveBeenCalled();
+    expect(notificationMocks.notifyCoachReply).not.toHaveBeenCalled();
+  });
+
   it("waits for a new persisted reply after an observed lease releases away from chat", async () => {
     vi.useFakeTimers();
     loadLeaseStatusMock.mockResolvedValue(activeStatus("observed-turn"));

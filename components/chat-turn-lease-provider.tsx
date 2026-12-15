@@ -36,7 +36,7 @@ type ObservedTurn = {
   releasedAt: number | null;
 };
 
-type PendingTurn = ObservedTurn | { kind: "submitted" };
+type PendingTurn = ObservedTurn | { kind: "submitted"; turnId?: string };
 
 type UserTurns = {
   active: PendingTurn | undefined;
@@ -81,7 +81,11 @@ async function findReplyForTurn(
 }
 
 type ChatTurnLeaseContextValue = {
-  finishSubmission: (_userId: string, _reply: ChatMessage | null) => void;
+  finishSubmission: (
+    _userId: string,
+    _reply: ChatMessage | null,
+    _leaseConflict?: boolean,
+  ) => void;
   observeLease: (_userId: string, _turnId: string | null | undefined) => void;
   pendingTurns: ReadonlyMap<string, UserTurns>;
   recordRelease: (_userId: string, _turn: ObservedTurn) => void;
@@ -94,7 +98,7 @@ type ChatTurnLeaseProviderProps = Readonly<{
 }>;
 
 type ChatTurnLease = {
-  cancelTurn: () => void;
+  cancelTurn: (_leaseConflict?: boolean) => void;
   finishTurn: (_reply: ChatMessage | null) => void;
   releaseVersion: number;
   startTurn: () => void;
@@ -156,12 +160,23 @@ export function ChatTurnLeaseProvider({
     [updatePendingTurns],
   );
   const finishSubmission = useCallback(
-    (userId: string, reply: ChatMessage | null): void => {
-      const finished = updatePendingTurns(userId, (turns) =>
-        turns.active?.kind === "submitted"
-          ? { ...turns, active: undefined }
-          : turns,
-      );
+    (
+      userId: string,
+      reply: ChatMessage | null,
+      leaseConflict = false,
+    ): void => {
+      const finished = updatePendingTurns(userId, (turns) => {
+        if (turns.active?.kind !== "submitted") return turns;
+        // A lease conflict proves the POST never acquired the observed lease.
+        // Otherwise it may be our own, which only the stream can complete.
+        const turnId = leaseConflict ? turns.active.turnId : undefined;
+        return {
+          ...turns,
+          active: turnId
+            ? { kind: "observed", turnId, releasedAt: null }
+            : undefined,
+        };
+      });
       if (!finished || reply === null) return;
       // The send path refreshes the thread itself; also mark cached data stale
       // if the originating view unmounted during the turn.
@@ -186,11 +201,14 @@ export function ChatTurnLeaseProvider({
           // A background poll can settle after a consumer observes a newer
           // lease but before React aborts the poll in the effect cleanup.
           (expectedActive !== undefined && active !== expectedActive) ||
-          active?.kind === "submitted" ||
           active?.turnId === turnId ||
           released.some((turn) => turn.turnId === turnId)
         ) {
           return turns;
+        }
+        if (active?.kind === "submitted") {
+          // Keep the observation tentative until we know who acquired the lease.
+          return { ...turns, active: { kind: "submitted", turnId } };
         }
         // A successor lease implies release of the previous one, but not
         // that its matching assistant reply has been persisted yet.
@@ -430,9 +448,9 @@ export function useChatTurnLease(userId: string): ChatTurnLease {
   }, [context, leaseActive, statusKnown, submitting, unreleasedTurn, userId]);
 
   return {
-    cancelTurn: (): void => {
+    cancelTurn: (leaseConflict): void => {
       turnCancelledRef.current = true;
-      context?.finishSubmission(userId, null);
+      context?.finishSubmission(userId, null, leaseConflict);
     },
     finishTurn: (reply): void => context?.finishSubmission(userId, reply),
     releaseVersion,
