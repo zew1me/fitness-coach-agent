@@ -409,10 +409,14 @@ export function useChatTurnLease(userId: string): ChatTurnLease {
 
     const controller = new AbortController();
     let cancelled = false;
+    let issued = 0;
+    let applied = 0;
     const refresh = async (): Promise<void> => {
+      const request = ++issued;
       try {
         const status = await loadChatTurnLeaseStatus(fetch, controller.signal);
-        if (cancelled) return;
+        if (cancelled || request < applied) return;
+        applied = request;
 
         setLeaseActive(status.in_flight);
         setStatusKnown(true);

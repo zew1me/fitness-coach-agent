@@ -122,6 +122,36 @@ describe("useChatTurnLease", () => {
     expect(result.current.turnInFlight).toBe(false);
   });
 
+  it("ignores an older status response after a newer request applied", async () => {
+    vi.useFakeTimers();
+    const pending: Array<(_status: ReturnType<typeof activeStatus>) => void> =
+      [];
+    loadLeaseStatusMock.mockImplementation(
+      () => new Promise((resolve) => pending.push(resolve)),
+    );
+    const { result } = renderHook(() => useChatTurnLease("athlete-1"), {
+      wrapper,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(pending).toHaveLength(2);
+    await act(async () => {
+      pending[1](activeStatus("turn-c"));
+      await Promise.resolve();
+      pending[0](activeStatus("turn-b"));
+      await Promise.resolve();
+    });
+    expect(result.current.turnInFlight).toBe(true);
+    loadLeaseStatusMock.mockResolvedValue(idleStatus);
+    loadRecentChatMessagesMock.mockResolvedValue({
+      messages: [replyMessage("reply-c", "Reply C", "turn-c")],
+      next_cursor: null,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
+    expect(notificationMocks.notifyCoachReply).toHaveBeenCalledExactlyOnceWith({
+      preview: "Reply C",
+    });
+  });
+
   it("uses a legacy lease status for send gating but not completion evidence", async () => {
     vi.useFakeTimers();
     loadLeaseStatusMock.mockResolvedValue({
