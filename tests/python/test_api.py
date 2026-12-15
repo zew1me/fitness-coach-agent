@@ -216,6 +216,7 @@ class EngineRepository:
         user_id: str,
         workout_id: str,
         activity_id: str,
+        expected_activity_updated_at: datetime | None = None,
     ) -> Activity:
         activity = await self.get_activity(user_id, activity_id)
         return activity.model_copy(update={"planned_workout_id": None})
@@ -4280,6 +4281,7 @@ async def test_activity_date_update_unlinks_old_workout_and_matches_new_date(mon
             user_id: str,
             workout_id: str,
             activity_id: str,
+            expected_activity_updated_at: datetime | None = None,
         ) -> Activity:
             self.unlink_calls.append((user_id, workout_id, activity_id))
             assert self.workout_actual_activity_id == activity_id

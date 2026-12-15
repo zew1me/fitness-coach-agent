@@ -3480,6 +3480,7 @@ async def _best_effort_rematch_corrected_activity(
                 user_id=user_id,
                 workout_id=workout_id,
                 activity_id=updated.id or "",
+                expected_activity_updated_at=updated.updated_at,
             )
         except Exception:
             logger.exception(

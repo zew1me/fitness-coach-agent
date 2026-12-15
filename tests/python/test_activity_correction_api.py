@@ -77,7 +77,12 @@ class CorrectionRepo:
         return self.workouts[workout_id]
 
     async def unlink_plan_workout_from_activity(
-        self, *, user_id: str, workout_id: str, activity_id: str
+        self,
+        *,
+        user_id: str,
+        workout_id: str,
+        activity_id: str,
+        expected_activity_updated_at: datetime | None = None,
     ) -> Activity:
         self.events.append(f"unlink:{workout_id}")
         self.workouts[workout_id] = self.workout(workout_id, self.workouts[workout_id].workout_type)

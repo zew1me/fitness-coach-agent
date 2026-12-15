@@ -535,17 +535,19 @@ async def test_unlink_plan_workout_from_activity_uses_atomic_rpc() -> None:
         user_id="athlete-1",
         workout_id="00000000-0000-0000-0000-000000000011",
         activity_id="00000000-0000-0000-0000-000000000012",
+        expected_activity_updated_at=None,
     )
 
     assert isinstance(updated, Activity)
     assert updated.planned_workout_id is None
     assert client.calls == [
         (
-            "unlink_plan_workout_from_activity",
+            "unlink_plan_workout_at_activity_revision",
             {
                 "p_user_id": "athlete-1",
                 "p_plan_workout_id": "00000000-0000-0000-0000-000000000011",
                 "p_activity_id": "00000000-0000-0000-0000-000000000012",
+                "p_expected_activity_updated_at": None,
             },
         )
     ]

@@ -1387,15 +1387,21 @@ class SupabaseRepository:
         user_id: str,
         workout_id: str,
         activity_id: str,
+        expected_activity_updated_at: datetime | None,
     ) -> Activity:
         client = self._require_client()
         response = await (
             client.rpc(
-                "unlink_plan_workout_from_activity",
+                "unlink_plan_workout_at_activity_revision",
                 {
                     "p_user_id": user_id,
                     "p_plan_workout_id": workout_id,
                     "p_activity_id": activity_id,
+                    "p_expected_activity_updated_at": (
+                        expected_activity_updated_at.isoformat()
+                        if expected_activity_updated_at is not None
+                        else None
+                    ),
                 },
             )
         ).execute()
