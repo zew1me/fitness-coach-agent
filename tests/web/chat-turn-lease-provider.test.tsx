@@ -135,9 +135,9 @@ describe("useChatTurnLease", () => {
     await act(() => vi.advanceTimersByTimeAsync(LEASE_STATUS_POLL_INTERVAL_MS));
     expect(pending).toHaveLength(2);
     await act(async () => {
-      pending[1](activeStatus("turn-c"));
+      pending[1]?.(activeStatus("turn-c"));
       await Promise.resolve();
-      pending[0](activeStatus("turn-b"));
+      pending[0]?.(activeStatus("turn-b"));
       await Promise.resolve();
     });
     expect(result.current.turnInFlight).toBe(true);

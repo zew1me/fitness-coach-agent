@@ -81,6 +81,24 @@ async function findReplyForTurn(
   return undefined;
 }
 
+async function findReplyWithDeadline(
+  userId: string,
+  turnId: string,
+  signal: AbortSignal,
+): Promise<ChatMessage | undefined> {
+  const lookup = new AbortController();
+  const abortLookup = (): void => lookup.abort();
+  signal.addEventListener("abort", abortLookup, { once: true });
+  const timeoutId = window.setTimeout(abortLookup, REPLY_LOOKUP_TIMEOUT_MS);
+  try {
+    const reply = await findReplyForTurn(userId, turnId, lookup.signal);
+    return lookup.signal.aborted ? undefined : reply;
+  } finally {
+    window.clearTimeout(timeoutId);
+    signal.removeEventListener("abort", abortLookup);
+  }
+}
+
 type ChatTurnLeaseContextValue = {
   finishSubmission: (
     _userId: string,
@@ -326,18 +344,12 @@ export function ChatTurnLeaseProvider({
         await checkActiveTurn(userId, turn);
         return;
       }
-      const lookup = new AbortController();
-      const abortLookup = (): void => lookup.abort();
-      signal.addEventListener("abort", abortLookup, { once: true });
-      const timeoutId = window.setTimeout(abortLookup, REPLY_LOOKUP_TIMEOUT_MS);
-      const reply = await findReplyForTurn(
+      const reply = await findReplyWithDeadline(
         userId,
         turn.turnId,
-        lookup.signal,
+        signal,
       ).catch(() => undefined);
-      window.clearTimeout(timeoutId);
-      signal.removeEventListener("abort", abortLookup);
-      if (signal.aborted || lookup.signal.aborted) return;
+      if (signal.aborted) return;
       if (reply !== undefined) {
         finishObservedTurn(userId, turn, reply);
       } else if (Date.now() - turn.releasedAt >= RELEASED_REPLY_WAIT_MS) {
