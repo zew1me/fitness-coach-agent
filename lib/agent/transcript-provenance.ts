@@ -1,8 +1,12 @@
 import type { AgentInputItem } from "@openai/agents";
 import type { UIMessage } from "ai";
+import type { z } from "zod";
 
 import { toUiMessage } from "../chat-ui-messages";
-import { chatMessagePageSchema } from "../schemas";
+import {
+  chatMessagePageSchema,
+  chatUserMessageSnapshotSchema,
+} from "../schemas";
 
 import { toAgentInputItems } from "./agent-input";
 import { transcriptText } from "./compaction-history";
@@ -10,7 +14,6 @@ import { fetchSignalWithTimeout } from "./fetch-signal";
 
 const PAGE_TIMEOUT_MS = 10_000;
 const LEGACY_LOOKUP_TIMEOUT_MS = 8_000;
-const MAX_LEGACY_PAGES = 10;
 
 type TranscriptRequest = {
   accessToken: string;
@@ -21,41 +24,74 @@ type TranscriptRequest = {
 
 type TranscriptPage = { messages: UIMessage[]; next_cursor: string | null };
 
+async function readTranscriptJson<T>(
+  request: TranscriptRequest,
+  url: string,
+  options: { label: string; schema: z.ZodType<T>; timeoutMs: number },
+): Promise<T> {
+  const response = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${request.accessToken}`,
+      ...request.extraHeaders,
+    },
+    signal: fetchSignalWithTimeout(request.signal, options.timeoutMs),
+  });
+  if (!response.ok)
+    throw new Error(`Unable to read ${options.label} (${response.status})`);
+  try {
+    return options.schema.parse(await response.json());
+  } catch {
+    throw new Error(`Invalid ${options.label} response`);
+  }
+}
+
 export async function readTranscriptPage(
   request: TranscriptRequest,
   before: string | null,
 ): Promise<TranscriptPage> {
   const query = new URLSearchParams({ limit: "100" });
   if (before) query.set("before", before);
-  const response = await fetch(
+  const page = await readTranscriptJson(
+    request,
     `${request.baseUrl}/api/chat/messages?${query}`,
     {
-      headers: {
-        Authorization: `Bearer ${request.accessToken}`,
-        ...request.extraHeaders,
-      },
-      signal: fetchSignalWithTimeout(request.signal, PAGE_TIMEOUT_MS),
+      label: "transcript",
+      schema: chatMessagePageSchema,
+      timeoutMs: PAGE_TIMEOUT_MS,
     },
   );
-  if (!response.ok)
-    throw new Error(`Unable to read transcript (${response.status})`);
-  try {
-    const page = chatMessagePageSchema.parse(await response.json());
-    return {
-      messages: page.messages.map(toUiMessage),
-      next_cursor: page.next_cursor,
-    };
-  } catch {
-    throw new Error("Invalid transcript response");
-  }
+  return {
+    messages: page.messages.map(toUiMessage),
+    next_cursor: page.next_cursor,
+  };
+}
+
+// Uniqueness is only meaningful against one point in time. Cursor pages are
+// separate reads, and the transcript POST needs no turn lease, so a message
+// committed between page reads could escape the check (#687). The backend
+// instead reads every athlete message, and their exact count, in a single
+// statement. Null means it could not return all of them within its bounds.
+async function readUserMessageSnapshot(
+  request: TranscriptRequest,
+): Promise<UIMessage[] | null> {
+  const snapshot = await readTranscriptJson(
+    request,
+    `${request.baseUrl}/api/chat/messages/user-snapshot`,
+    {
+      label: "transcript snapshot",
+      schema: chatUserMessageSnapshotSchema,
+      timeoutMs: LEGACY_LOOKUP_TIMEOUT_MS,
+    },
+  );
+  return snapshot.complete ? snapshot.messages.map(toUiMessage) : null;
 }
 
 function updateMatches(
-  page: TranscriptPage,
+  messages: UIMessage[],
   candidates: Map<string, string | null>,
   ambiguous: Set<string>,
 ): void {
-  for (const message of page.messages) {
+  for (const message of messages) {
     if (message.role !== "user") continue;
     const [item] = toAgentInputItems([message]);
     if (!item) continue;
@@ -82,9 +118,13 @@ function duplicateText(
   return ambiguous;
 }
 
-// Recover legacy provenance only for exact, unique text in the authenticated
-// athlete's transcript. An incomplete scan cannot establish uniqueness, so
-// leave those items unsourced (the summary can still use the text).
+// Recover legacy provenance only for exact text unique in both the replay
+// window and one snapshot of the authenticated athlete's transcript. Without a
+// complete snapshot uniqueness is unknown, so leave those items unsourced (the
+// summary can still use the text). Compaction read the replay window before
+// this lookup and legacy items predate provenance markers, so a message
+// committed after the snapshot is a later send, not the one a legacy item came
+// from.
 export async function lookupLegacyTranscriptSources(
   request: TranscriptRequest,
   items: AgentInputItem[],
@@ -98,24 +138,13 @@ export async function lookupLegacyTranscriptSources(
   });
   if (!wanted.length) return matches;
 
+  const messages = await readUserMessageSnapshot(request);
+  if (messages === null) return matches;
   const candidates = new Map(
     wanted.map(({ text }) => [text, null as string | null]),
   );
   const ambiguous = duplicateText(items, candidates);
-  const lookup = {
-    ...request,
-    signal: fetchSignalWithTimeout(request.signal, LEGACY_LOOKUP_TIMEOUT_MS),
-  };
-  let before: string | null = null;
-  for (let n = 0; n < MAX_LEGACY_PAGES; n += 1) {
-    // Pagination is ordered by the cursor returned by the preceding page.
-    // react-doctor-disable-next-line react-doctor/async-await-in-loop
-    const page = await readTranscriptPage(lookup, before);
-    updateMatches(page, candidates, ambiguous);
-    before = page.next_cursor;
-    if (before === null) break;
-  }
-  if (before !== null) return matches;
+  updateMatches(messages, candidates, ambiguous);
   for (const { item, text } of wanted) {
     const id = candidates.get(text);
     if (id && !ambiguous.has(text)) matches.set(item, id);

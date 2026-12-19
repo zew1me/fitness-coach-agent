@@ -43,6 +43,17 @@ class ChatMessagePage(BaseModel):
     next_cursor: str | None = None
 
 
+class ChatUserMessageSnapshot(BaseModel):
+    """Every athlete-authored transcript message, read from one database snapshot (#687).
+
+    When the bounded read cannot return all of them, ``complete`` is false and ``messages``
+    is empty: a partial read cannot show that a message text is unique.
+    """
+
+    complete: bool
+    messages: list[ChatMessage] = Field(default_factory=list)
+
+
 class ChatModelState(BaseModel):
     """Private replay state for the Agents SDK; never returned in thread bootstrap."""
 

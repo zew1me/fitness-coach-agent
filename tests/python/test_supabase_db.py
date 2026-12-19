@@ -340,6 +340,37 @@ async def test_update_goal_course_profile_notes_merges_without_losing_sibling_ke
 
 
 @pytest.mark.asyncio
+async def test_user_chat_message_snapshot_counts_live_rows_with_the_same_request(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    """Live PostgREST returns the exact user-message count with the rows (#687).
+
+    The count must cover rows past the limit, so a truncated read is detectable, and must
+    exclude the athlete's assistant rows, which the provenance lookup never matches.
+    """
+    thread = await repo.get_or_create_chat_thread(unique_user, include_messages=False)
+    for role, text in (
+        ("user", "first"),
+        ("assistant", "reply"),
+        ("user", "second"),
+        ("user", "third"),
+    ):
+        await repo.create_chat_message(
+            thread_id=thread.id,
+            user_id=unique_user,
+            role=role,
+            parts=[{"type": "text", "text": text}],
+        )
+
+    truncated, truncated_total = await repo.list_user_chat_message_snapshot(thread.id, limit=2)
+    full, full_total = await repo.list_user_chat_message_snapshot(thread.id, limit=10)
+
+    assert (len(truncated), truncated_total) == (2, 3)
+    assert full_total == 3
+    assert [message.parts[0]["text"] for message in full] == ["first", "second", "third"]
+
+
+@pytest.mark.asyncio
 async def test_create_training_plan_atomic_rpc_returns_persisted_plan(
     repo: SupabaseRepository, unique_user: str
 ) -> None:

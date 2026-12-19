@@ -31,8 +31,9 @@ from backend.services.load_rebuild import LoadRebuildResult
 
 
 class FakeResponse:
-    def __init__(self, data: list[dict[str, object]]) -> None:
+    def __init__(self, data: list[dict[str, object]], count: int | None = None) -> None:
         self.data = data
+        self.count = count
 
 
 class FakeTableQuery:
@@ -55,8 +56,11 @@ class FakeTableQuery:
         self._lte_filters: dict[str, object] = {}
         self._cursor_before: tuple[str, str] | None = None
         self._orders: list[tuple[str, bool]] = []
+        self._count: object = None
 
-    def select(self, *_columns: str) -> "FakeTableQuery":
+    def select(self, *_columns: str, count: object = None) -> "FakeTableQuery":
+        # Like PostgREST, an exact count covers every matching row, before any limit.
+        self._count = count
         return self
 
     def eq(self, column: str, value: object) -> "FakeTableQuery":
@@ -184,9 +188,10 @@ class FakeTableQuery:
                 key=lambda row: (row.get(column) is None, row.get(column)),
                 reverse=desc,
             )
+        count = len(rows) if self._count is not None else None
         if self._limit is not None:
             rows = rows[: self._limit]
-        return FakeResponse(rows)
+        return FakeResponse(rows, count)
 
     @staticmethod
     def _conflict_value(row: dict[str, object], column: str) -> object:
@@ -2073,6 +2078,55 @@ async def test_chat_message_pagination_rejects_non_uuid_cursor_id() -> None:
             "thread-1",
             before=(datetime(2026, 6, 20, 12, tzinfo=UTC), "not,a,uuid"),
         )
+
+
+@pytest.mark.asyncio
+async def test_user_chat_message_snapshot_reads_rows_and_exact_count_in_one_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # #687: legacy provenance judges uniqueness against this read, so the rows and the count
+    # that proves the rows are complete must come from one PostgREST request (one statement).
+    def message(message_id: int, *, thread_id: str = "thread-1", role: str = "user"):
+        return {
+            "id": f"00000000-0000-0000-0000-00000000000{message_id}",
+            "thread_id": thread_id,
+            "user_id": "athlete-1",
+            "role": role,
+            "parts": [{"type": "text", "text": f"Message {message_id}"}],
+            "attachments": [],
+            "metadata": {},
+            "created_at": f"2026-06-20T12:00:0{message_id}+00:00",
+        }
+
+    rows = [
+        message(3),
+        message(1),
+        message(2, role="assistant"),
+        message(4),
+        message(5, thread_id="thread-2"),
+        message(6),
+    ]
+    client = FakeSupabaseClient(chat_message_rows=rows)
+    tables: list[str] = []
+    table = client.table
+
+    def counted_table(name: str) -> FakeTableQuery:
+        tables.append(name)
+        return table(name)
+
+    monkeypatch.setattr(client, "table", counted_table)
+    repo = SupabaseRepository(client=client)
+
+    messages, total = await repo.list_user_chat_message_snapshot("thread-1", limit=3)
+
+    assert tables == ["chat_messages"]
+    assert total == 4
+    assert [message.parts[0]["text"] for message in messages] == [
+        "Message 1",
+        "Message 3",
+        "Message 4",
+    ]
+    assert {message.role for message in messages} == {"user"}
 
 
 @pytest.mark.asyncio

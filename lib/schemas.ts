@@ -120,6 +120,13 @@ export const chatMessagePageSchema = z.object({
 
 export type ParsedChatMessagePage = z.infer<typeof chatMessagePageSchema>;
 
+// Every athlete-authored message from one database snapshot (#687); an
+// incomplete snapshot carries no messages.
+export const chatUserMessageSnapshotSchema = z.object({
+  complete: z.boolean(),
+  messages: z.array(chatMessageSchema),
+});
+
 export const chatThreadResponseSchema = z.object({
   attachments_enabled: z.boolean(),
   next_cursor: z.string().nullable().default(null),
