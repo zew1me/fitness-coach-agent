@@ -132,9 +132,6 @@ class _RaisingClient:
     def table(self, _name: str) -> _RaisingQuery:
         return self._query
 
-    def rpc(self, _name: str, _params: dict[str, object]) -> _RaisingQuery:
-        return self._query
-
 
 @pytest.fixture
 def as_user():
@@ -189,7 +186,17 @@ async def test_record_cycling_ftp_reports_missing_rpc_as_unavailable_without_lea
 
     The athlete gets a generic 503, never the SQL detail, and the log says why.
     """
-    monkeypatch.setattr(api_index.repo, "_require_client", lambda: _RaisingClient(_MISSING_RPC))
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    class _MissingRpcClient:
+        def table(self, name: str) -> Any:
+            raise AssertionError(f"unexpected table read: {name}")
+
+        def rpc(self, name: str, params: dict[str, object]) -> _RaisingQuery:
+            calls.append((name, params))
+            return _RaisingQuery(_MISSING_RPC)
+
+    monkeypatch.setattr(api_index.repo, "_require_client", _MissingRpcClient)
     transport = ASGITransport(app=api_index.app, raise_app_exceptions=False)
 
     with caplog.at_level(logging.ERROR, logger=api_index.logger.name):
@@ -201,5 +208,11 @@ async def test_record_cycling_ftp_reports_missing_rpc_as_unavailable_without_lea
 
     assert response.status_code == 503
     assert response.json() == {"detail": "Service temporarily unavailable."}
+    assert calls == [
+        (
+            "record_cycling_ftp",
+            {"p_user_id": "athlete-1", "p_ftp_watts": 235, "p_effective_from": "2026-12-13"},
+        )
+    ]
     assert "path=/api/engine/record-cycling-ftp code=PGRST202" in caplog.text
     assert "schema drift" in caplog.text
