@@ -62,9 +62,11 @@ marked explicitly unsourced so a subsequent identical message cannot be
 mistaken for its source. For legacy items without a provenance marker, the
 lookup recovers IDs only for exact text unique in both the replay window and
 one snapshot of the authenticated athlete's own messages (#687).
-`GET /api/chat/messages/user-snapshot` returns those rows with their exact
-count from a single PostgREST statement, so a concurrent transcript write is
-either wholly in the snapshot or wholly out of it. Cursor pages are separate
+For `GET /api/chat/messages/user-snapshot`, the backend reads those rows and
+their exact count in a single PostgREST statement, so a concurrent transcript
+write is either wholly in the snapshot or wholly out of it. It uses the count
+only to decide completeness and returns the rows with a `complete` flag, never
+the count itself. Cursor pages are separate
 reads, and the transcript POST takes no turn lease, so they cannot give that
 guarantee. A message committed after the snapshot is a later send, not the
 source of a legacy item compaction has already read. The read is bounded to
