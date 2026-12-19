@@ -318,9 +318,8 @@ async def _handle_postgrest_error(request: Request, exc: PostgRESTAPIError) -> J
             code,
             status,
             (
-                " (schema drift: the database lacks an object this deployment uses; apply "
-                "pending supabase/migrations to this environment's project, see "
-                "docs/supabase-migration-history.md)"
+                " (likely schema drift: check that this environment's project has applied "
+                "every file in supabase/migrations; see docs/supabase-migration-history.md)"
                 if code in _SCHEMA_DRIFT_CODES
                 else ""
             ),
