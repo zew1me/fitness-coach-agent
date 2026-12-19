@@ -234,6 +234,23 @@ def _postgrest_http_status(exc: PostgRESTAPIError) -> int:
     return 503  # PGRSTxxx schema-cache, connectivity, permissions, internal faults
 
 
+# Codes meaning the request named a function, column or table that the connected database
+# (or PostgREST's schema cache) does not have. They stay 503, since nothing the client sent
+# is wrong, but get their own log line: the usual cause is a deployment running ahead of
+# its migrations, not an outage. In #703 a PR preview called `record_cycling_ftp` on the
+# shared preview project before that PR's migrations had been applied there.
+_SCHEMA_DRIFT_CODES = frozenset(
+    {
+        "PGRST202",  # function not in the schema cache (unknown name or argument names)
+        "PGRST204",  # column not in the schema cache
+        "PGRST205",  # table not in the schema cache
+        "42703",  # undefined_column
+        "42883",  # undefined_function
+        "42P01",  # undefined_table
+    }
+)
+
+
 async def log_startup() -> None:
     """Emit startup diagnostics so it is clear which optional features are active."""
     features = {
@@ -296,10 +313,17 @@ async def _handle_postgrest_error(request: Request, exc: PostgRESTAPIError) -> J
         # returning a Response marks the exception "handled", so it won't be
         # auto-reported otherwise.
         logger.error(
-            "PostgREST error path=%s code=%s -> %s",
+            "PostgREST error path=%s code=%s -> %s%s",
             safe_path,
             code,
             status,
+            (
+                " (schema drift: the database lacks an object this deployment uses; apply "
+                "pending supabase/migrations to this environment's project, see "
+                "docs/supabase-migration-history.md)"
+                if code in _SCHEMA_DRIFT_CODES
+                else ""
+            ),
             exc_info=exc,
         )
     else:
