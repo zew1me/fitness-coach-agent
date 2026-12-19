@@ -59,10 +59,18 @@ newly evicted athlete messages. Live user items carry an app-only
 their reference from the saved message. This is not the OpenAI item ID and is
 not sent in the Responses message payload. A failed transcript write is
 marked explicitly unsourced so a subsequent identical message cannot be
-mistaken for its source. For legacy items without a provenance marker, a
-bounded scan recovers IDs only for exact text unique in both the authenticated
-transcript and the replay window. If the scan cannot finish or a match is ambiguous,
-compaction can still summarize the text but cannot extract a memory from it.
+mistaken for its source. For legacy items without a provenance marker, the
+lookup recovers IDs only for exact text unique in both the replay window and
+one snapshot of the authenticated athlete's own messages (#687).
+`GET /api/chat/messages/user-snapshot` returns those rows with their exact
+count from a single PostgREST statement, so a concurrent transcript write is
+either wholly in the snapshot or wholly out of it. Cursor pages are separate
+reads, and the transcript POST takes no turn lease, so they cannot give that
+guarantee. A message committed after the snapshot is a later send, not the
+source of a legacy item compaction has already read. The read is bounded to
+1,000 messages and 3 MB; a larger history is reported incomplete. If the
+snapshot is incomplete or unavailable, or a match is ambiguous, compaction can
+still summarize the text but cannot extract a memory from it.
 The server discards model-proposed references outside the serialized span.
 
 This compaction slice writes the extracted records into the existing
@@ -273,7 +281,11 @@ The planner and specialists receive raw records, so the orchestrator adds
   split turns, and bounded planner context.
 - `tests/web/durable-compaction-session.test.ts` and
   `tests/web/transcript-provenance.test.ts`: the old user-only floor, iterative
-  summaries, cited extraction, and no write on invalid output or abort.
+  summaries, cited extraction, no write on invalid output or abort, and legacy
+  provenance judged against one transcript snapshot.
+- `tests/python/test_chat_service.py`, `test_supabase_repo.py` and the
+  `db`-marked `test_supabase_db.py`: the user-message snapshot is one request
+  whose exact count exposes a truncated or oversized read as incomplete.
 - `tests/web/supabase-agent-session.test.ts` and
   `tests/web/{orchestrator,chat-route}.test.ts`: CAS, tool replay, stateless
   degradation, and lease ownership after the stream ends.

@@ -982,6 +982,24 @@ async def list_chat_messages(
     return page.model_dump(mode="json")
 
 
+# Legacy compaction provenance (#687) needs the athlete's messages from ONE snapshot to
+# judge whether a text is unique, which cursor pages read at different moments cannot give.
+@app.get("/api/chat/messages/user-snapshot")
+async def get_chat_user_message_snapshot(
+    user_context: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    try:
+        snapshot = await chat_service.user_message_snapshot(user_context.user_id)
+    except RepositoryNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:  # PostgREST → centralized _handle_postgrest_error
+        logger.exception("chat user message snapshot failed error_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Chat session service unavailable") from exc
+    if not snapshot.complete:
+        logger.info("chat user message snapshot incomplete user_id=%s", user_context.user_id)
+    return snapshot.model_dump(mode="json")
+
+
 @app.get("/api/chat/model-state")
 async def get_chat_model_state(
     user_context: UserContext = Depends(require_user_context),
