@@ -244,8 +244,14 @@ def test_contract_parser_tracks_replacement_defaults_and_drops() -> None:
             "create function public.f(p_user_id text, p_since date default null)\n"
             "returns void language sql as $$ select 1 $$;\n"
             "-- create function public.commented_out(p_x text)\n",
-            "create or replace function public.f(p_user_id text, p_when date)\n"
-            "returns void language sql as $$ select 1 $$;\n"
+            # Postgres only lets `create or replace` keep the argument names and defaults...
+            "create or replace function public.f(p_user_id text, p_since date default null)\n"
+            "returns void language sql as $$ select 2 $$;\n",
+            # ...so renaming an argument or dropping a default takes a drop and a create.
+            "drop function public.f(text, date);\n"
+            "create function public.f(p_user_id text, p_when date)\n"
+            "returns void language sql as $$ select 3 $$;\n"
+            "create function public.f(p_user_id text) returns void language sql as $$ $$;\n"
             "create function public.g(in p_rows jsonb, out total integer) returns integer\n"
             "language sql as $$ select 1 $$;\n",
             "create function public.h(p_a numeric(5, 2)) returns void as $$ $$;\n"
@@ -253,10 +259,14 @@ def test_contract_parser_tracks_replacement_defaults_and_drops() -> None:
         ]
     )
 
-    (f,) = functions["f"].values()
-    assert f.accepts(frozenset({"p_user_id", "p_when"}))
-    assert not f.accepts(frozenset({"p_user_id", "p_since"}))  # replaced: renamed argument
-    assert not f.accepts(frozenset({"p_user_id"}))  # replaced: no longer defaulted
+    assert sorted(functions["f"]) == [("text",), ("text", "date")]  # one overload per types
+    assert functions["f"][("text", "date")] == Signature(
+        frozenset({"p_user_id", "p_when"}), frozenset()
+    )
+    assert not any(
+        overload.accepts(frozenset({"p_user_id", "p_since"}))
+        for overload in functions["f"].values()
+    )
     (g,) = functions["g"].values()
     assert g == Signature(frozenset({"p_rows"}), frozenset())
     assert "commented_out" not in functions
