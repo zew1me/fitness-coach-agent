@@ -155,6 +155,44 @@ accidental history row.
 Do not add empty dummy migrations. Empty files hide drift instead of preserving
 the schema change that actually reached the database.
 
+## Deployments ahead of their migrations
+
+Every pull-request preview on Vercel uses the shared preview project
+(`psbteexygkspyotkyflc`), and the Supabase GitHub integration applies migrations from
+`main`. Until a PR's own migrations reach the preview project, that PR's preview runs code
+against a schema that lacks them. PostgREST then rejects the request: `PGRST202` for an
+unknown function or argument names, `PGRST204`/`PGRST205` for a column or table missing
+from its schema cache, or Postgres `42703`/`42883`/`42P01` for an undefined column,
+function or table. The API returns a generic 503 and logs
+`PostgREST error path=... code=... -> 503 (schema drift: ...)`.
+
+**Incident (#703, 2026-12-14).** From 03:54 to 03:58 UTC the #690 preview called
+`record_cycling_ftp` and read `load_rebuild_pending.generation` before
+`20261212201630`/`20261212201631` were on the preview project. Saving FTP returned 503
+(Sentry `PYTHON-FASTAPI-1N`), and the athlete summary dropped its current load
+(`PYTHON-FASTAPI-1M`). Both issues occurred only in the preview environment. The same reads
+succeeded on preview from 04:44 UTC, and #690 merged at 04:47 UTC. A read-only check on
+2026-12-18 found that both hosted projects record both versions, have the column and the four
+RPCs with `service_role` EXECUTE, and have PostgREST's `pgrst_ddl_watch`/`pgrst_drop_watch`
+event triggers, which reload its schema cache after DDL. Production has served these reads
+without errors since. No production step was needed.
+
+**To test a migration-dependent PR in its preview,** expect these 503s until the migration
+reaches the preview project, or test against local Supabase (`bun run dev:local`). Apply a
+PR's migration to the preview project early only once its file is final, with explicit
+approval and a `--dry-run` first: a version that is already recorded is not applied again,
+so a later edit to that file would never reach the database.
+
+**If a hosted environment logs schema drift after a merge,** run
+`supabase migration list --linked` against that project to find unapplied versions and
+push them after review. If the objects exist but PostgREST still reports `PGRST202`,
+`PGRST204` or `PGRST205`, reload its schema cache with `NOTIFY pgrst, 'reload schema';` in
+the SQL editor.
+
+`tests/python/test_rpc_migration_contract.py` checks in CI that every backend RPC call
+matches a migrated function's name and named arguments. It cannot see which migrations a
+hosted project has applied.
+
 ## 20260624055541 — specialization_pct nullable (2026-06-24)
 
 **File:** `supabase/migrations/20260624055541_specialization_pct_nullable.sql`
