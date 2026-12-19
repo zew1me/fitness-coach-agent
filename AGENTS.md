@@ -249,7 +249,8 @@ notes stay current.
 
 Use separate Supabase projects per environment (development (local) / preview / production).
 Every PR preview shares the preview project, which receives migrations from `main`, so a PR
-preview runs ahead of that PR's own migrations and its dependent endpoints return 503 (#703).
+preview runs ahead of that PR's own migrations: endpoints that need them return 503 or
+degrade until the migrations reach that project (#703).
 See [docs/supabase-migration-history.md](docs/supabase-migration-history.md#deployments-ahead-of-their-migrations).
 
 Browser roles (`anon`, `authenticated`) never write application tables directly. Every write goes

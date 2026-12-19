@@ -163,8 +163,11 @@ Every pull-request preview on Vercel uses the shared preview project
 against a schema that lacks them. PostgREST then rejects the request: `PGRST202` for an
 unknown function or argument names, `PGRST204`/`PGRST205` for a column or table missing
 from its schema cache, or Postgres `42703`/`42883`/`42P01` for an undefined column,
-function or table. The API returns a generic 503 and logs
-`PostgREST error path=... code=... -> 503 (schema drift: ...)`.
+function or table. An endpoint that lets the error reach the centralized handler returns a
+generic 503 and logs `PostgREST error path=... code=... -> 503 (likely schema drift: ...)`.
+A read that degrades instead logs the PostgREST error and carries on. For example, the
+athlete summary leaves `current_load` unset and logs
+`unable to refresh current training load`.
 
 **Incident (#703, 2026-12-14).** From 03:54 to 03:58 UTC the #690 preview called
 `record_cycling_ftp` and read `load_rebuild_pending.generation` before
@@ -172,12 +175,13 @@ function or table. The API returns a generic 503 and logs
 (Sentry `PYTHON-FASTAPI-1N`), and the athlete summary dropped its current load
 (`PYTHON-FASTAPI-1M`). Both issues occurred only in the preview environment. The same reads
 succeeded on preview from 04:44 UTC, and #690 merged at 04:47 UTC. A read-only check on
-2026-12-18 found that both hosted projects record both versions, have the column and the four
-RPCs with `service_role` EXECUTE, and have PostgREST's `pgrst_ddl_watch`/`pgrst_drop_watch`
+2026-12-19 UTC found that both hosted projects record both versions. Both have the column,
+`record_cycling_ftp`, `request_load_rebuild`, `finish_load_rebuild` and the
+`queue_activity_load_rebuild` trigger function, each with `service_role` EXECUTE, and both have PostgREST's `pgrst_ddl_watch`/`pgrst_drop_watch`
 event triggers, which reload its schema cache after DDL. Production has served these reads
 without errors since. No production step was needed.
 
-**To test a migration-dependent PR in its preview,** expect these 503s until the migration
+**To test a migration-dependent PR in its preview,** expect these failures until the migration
 reaches the preview project, or test against local Supabase (`bun run dev:local`). Apply a
 PR's migration to the preview project early only once its file is final, with explicit
 approval and a `--dry-run` first: a version that is already recorded is not applied again,
