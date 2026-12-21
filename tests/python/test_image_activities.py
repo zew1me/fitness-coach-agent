@@ -367,9 +367,12 @@ def test_unrecognised_sport_is_general_with_low_confidence() -> None:
     ("key", "expected"),
     [
         ("users/athlete-1/chat-attachment/log.png", "users/athlete-1/chat-attachment/log.png"),
+        ("users/athlete-1/körper/2026/12/13/log.png", "users/athlete-1/körper/2026/12/13/log.png"),
         ("users/athlete-2/chat-attachment/log.png", None),
         ("users/athlete-1/../athlete-2/chat-attachment/log.png", None),
         ("users/athlete-1//log.png", None),
+        ("users/athlete-1/chat-attachment/log.png?sig=1", None),
+        ("users/athlete-1/chat-attachment/log.png\ninjected", None),
         ("https://example.com/log.png", None),
         (None, None),
     ],

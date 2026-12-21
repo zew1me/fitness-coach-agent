@@ -107,7 +107,7 @@ def verified_image_object_key(user_id: str, resolved_key: str | None) -> str | N
     """
     if not resolved_key or not resolved_key.startswith(f"users/{user_id}/"):
         return None
-    if not fullmatch(r"[a-zA-Z0-9_./-]+", resolved_key) or any(
+    if not fullmatch(r"[\w./-]+", resolved_key) or any(
         segment in {"", ".", ".."} for segment in resolved_key.split("/")
     ):
         return None
