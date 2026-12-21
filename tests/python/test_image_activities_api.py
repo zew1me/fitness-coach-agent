@@ -244,6 +244,29 @@ async def test_repeating_the_same_call_saves_nothing_new(image_repo) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("confirmed_distinct", "retry_confirmation"), [(None, None), (True, True), (True, None)]
+)
+@pytest.mark.parametrize("retry_sport", ["run", "running"])
+async def test_a_replay_matches_the_saved_sport_under_another_spelling(
+    image_repo, confirmed_distinct: bool | None, retry_confirmation: bool | None, retry_sport: str
+) -> None:
+    original = image_row(sport="Run", duration_seconds=1800, confirmed_distinct=confirmed_distinct)
+    payload = {"image_url": f"{PUBLIC_BASE}/{IMAGE_KEY}", "activities": [original]}
+
+    first = await save(payload)
+    image_repo.activities.extend(image_repo.created)
+    retry = {**original, "sport": retry_sport, "confirmed_distinct": retry_confirmation}
+    replay = await save({**payload, "activities": [retry]})
+
+    assert first.json()["results"][0]["status"] == "saved"
+    assert replay.json()["results"][0]["status"] == "duplicate"
+    assert replay.json()["results"][0]["existing_activity"]["id"] == "new-1"
+    [created] = image_repo.created
+    assert created.raw_extraction["image_row"]["sport"] == "Run"
+
+
+@pytest.mark.asyncio
 async def test_a_replay_finds_a_saved_row_whose_date_was_corrected(image_repo) -> None:
     payload = {
         "image_url": f"{PUBLIC_BASE}/{IMAGE_KEY}",

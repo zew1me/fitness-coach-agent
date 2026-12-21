@@ -128,6 +128,20 @@ def _image_row_record(row: ImageActivityRow) -> dict[str, Any]:
     return row.model_dump(mode="json", exclude={"confirmed_distinct"}, exclude_none=True)
 
 
+def _replay_sport_key(declared: str) -> str:
+    bucket = resolve_image_sport(declared).sport
+    # `general` is not a sport identity: e.g. tennis and soccer both land there.
+    return declared.strip().casefold() if bucket == UNKNOWN_SPORT else bucket
+
+
+def _same_image_row(row: ImageActivityRow, stored: Any) -> bool:
+    if not isinstance(stored, dict) or not isinstance(sport := stored.get("sport"), str):
+        return False
+    return {**stored, "sport": row.sport} == _image_row_record(row) and (
+        _replay_sport_key(sport) == _replay_sport_key(row.sport)
+    )
+
+
 def _similarity(row: ImageActivityRow, sport: str, existing: Activity) -> float | None:
     """Score a same-day candidate, or ``None`` when it cannot be the same workout."""
     if existing.activity_date != row.activity_date:
@@ -167,7 +181,7 @@ def _is_exact_replay(
         existing.source == IMAGE_ACTIVITY_SOURCE
         and existing.source_file_key == image_object_key
         and (raw.get("athlete_confirmed_distinct") is True) == bool(row.confirmed_distinct)
-        and raw.get("image_row") == _image_row_record(row)
+        and _same_image_row(row, raw.get("image_row"))
     )
 
 
@@ -265,7 +279,7 @@ def plan_image_rows(
                     and a.source == IMAGE_ACTIVITY_SOURCE
                     and a.source_file_key == image_object_key
                     and isinstance((a.raw_extraction or {}).get("image_row"), dict)
-                    and (a.raw_extraction or {}).get("image_row") != _image_row_record(row)
+                    and not _same_image_row(row, (a.raw_extraction or {}).get("image_row"))
                 )
             ],
         )

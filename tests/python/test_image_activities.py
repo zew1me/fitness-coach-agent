@@ -402,6 +402,51 @@ def test_request_rejects_unknown_row_fields() -> None:
         )
 
 
+def test_canonical_replays_still_match_one_to_one() -> None:
+    key = "users/athlete-1/image.png"
+    saved = build_image_activity(
+        row(sport="Run", duration_seconds=1800), user_id=USER, source_app=None, image_object_key=key
+    ).model_copy(update={"id": "saved"})
+
+    decisions = plan_image_rows(
+        [row(sport="run", duration_seconds=1800), row(sport="running", duration_seconds=1800)],
+        [saved],
+        today=TODAY,
+        image_object_key=key,
+    )
+
+    assert [d.status for d in decisions] == ["duplicate", "save"]
+
+
+@pytest.mark.parametrize(
+    ("saved_sport", "retry_sport", "saved_title", "retry_title"),
+    [
+        ("Run", "running", "Morning run", "Evening run"),
+        ("Soccer", "Tennis", None, None),
+        ("Mystery session", "Other session", None, None),
+    ],
+)
+def test_same_image_does_not_hide_rows_with_different_evidence(
+    saved_sport: str, retry_sport: str, saved_title: str | None, retry_title: str | None
+) -> None:
+    key = "users/athlete-1/image.png"
+    saved = build_image_activity(
+        row(sport=saved_sport, title=saved_title, duration_seconds=1800),
+        user_id=USER,
+        source_app=None,
+        image_object_key=key,
+    ).model_copy(update={"id": "saved"})
+
+    [decision] = plan_image_rows(
+        [row(sport=retry_sport, title=retry_title, duration_seconds=1800)],
+        [saved],
+        today=TODAY,
+        image_object_key=key,
+    )
+
+    assert decision.status == "save"
+
+
 def test_retry_of_only_failed_row_does_not_match_different_row_from_same_image() -> None:
     key = "users/athlete-1/image.png"
     failed = row(duration_seconds=1800)
