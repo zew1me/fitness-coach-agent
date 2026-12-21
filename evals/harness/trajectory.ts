@@ -7,6 +7,7 @@
  * HTTP call the turn makes, including engine calls from specialists that never reach the
  * lead stream, and the model named in each OpenAI request.
  */
+import { describeError, type ErrorDetails } from "../../lib/error-details";
 
 export type ToolCall = {
   args: unknown;
@@ -179,6 +180,24 @@ function requestMethod(
   ).toUpperCase();
 }
 
+/** Receives each request that failed in transport: `METHOD origin/path`, never a query. */
+export type TransportFailureReporter = (
+  request: string,
+  details: ErrorDetails,
+) => void;
+
+// stderr, next to the SDK lines this explains.
+const reportToStderr: TransportFailureReporter = (request, details) => {
+  console.error(`[eval] ${request} failed:`, JSON.stringify(details));
+};
+
+function requestSignal(
+  input: Parameters<typeof fetch>[0],
+  init: Parameters<typeof fetch>[1],
+): AbortSignal | null | undefined {
+  return init?.signal ?? (input instanceof Request ? input.signal : undefined);
+}
+
 function offeredToolNames(tools: unknown): string[] {
   if (!Array.isArray(tools)) return [];
   return tools
@@ -218,11 +237,36 @@ function noteThirdPartyCall(
 /**
  * Wraps global fetch for the duration of a run. Only request metadata and JSON bodies
  * are kept; authorization headers and Tavily URLs (which embed the API key) are not.
+ *
+ * A request that fails in transport is reported with its real error, redacted (#674).
+ * The Agents SDK logs a failed trace export or MCP connect only as `object`, and the
+ * recorder sees the request before the SDK swallows the error. A request the caller
+ * aborted is not a failure and is not reported.
  */
 export function installFetchRecorder(
   backendOrigin: () => string,
+  reportFailure: TransportFailureReporter = reportToStderr,
 ): FetchRecorder {
   const realFetch = globalThis.fetch;
+  const send: typeof fetch = async (input, init) => {
+    try {
+      return await realFetch(input, init);
+    } catch (error) {
+      if (!requestSignal(input, init)?.aborted) {
+        const url = requestUrl(input);
+        reportFailure(
+          `${requestMethod(input, init)} ${url.origin}${url.pathname}`,
+          describeError(error, {
+            secrets: [
+              process.env["OPENAI_API_KEY"],
+              process.env["TAVILY_API_KEY"],
+            ],
+          }),
+        );
+      }
+      throw error;
+    }
+  };
   let log: RecordedTurn = {
     engineCalls: [],
     models: [],
@@ -239,7 +283,7 @@ export function installFetchRecorder(
       !url.pathname.startsWith("/api/engine/")
     ) {
       noteThirdPartyCall(log, url, method, body);
-      return await realFetch(input, init);
+      return await send(input, init);
     }
     const call: HttpCall = {
       body: redactDataUrls(body),
@@ -248,7 +292,7 @@ export function installFetchRecorder(
       status: null,
     };
     log.engineCalls.push(call);
-    const response = await realFetch(input, init);
+    const response = await send(input, init);
     call.status = response.status;
     return response;
   };

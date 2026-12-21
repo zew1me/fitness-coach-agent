@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { OpenAITracingExporter } from "@openai/agents";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -481,6 +482,122 @@ describe("eval trajectory", () => {
       recorder.uninstall();
     }
     expect(globalThis.fetch).toBe(realFetch);
+  });
+
+  it("reports a transport failure with its real cause and no credentials", async () => {
+    const failure = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ETIMEDOUT"), {
+        code: "UND_ERR_CONNECT_TIMEOUT",
+      }),
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(failure)),
+    );
+    const reportFailure = vi.fn();
+    const recorder = installFetchRecorder(
+      () => "http://127.0.0.1:9999",
+      reportFailure,
+    );
+    try {
+      await expect(
+        fetch("https://mcp.tavily.com/mcp/?tavilyApiKey=tvly-recorder-secret", {
+          method: "POST",
+        }),
+      ).rejects.toBe(failure);
+      const aborted = AbortSignal.abort();
+      await expect(
+        fetch("https://api.openai.com/v1/responses", { signal: aborted }),
+      ).rejects.toBe(failure);
+      await expect(
+        fetch("http://127.0.0.1:9999/api/engine/update-goals"),
+      ).rejects.toBe(failure);
+    } finally {
+      recorder.uninstall();
+    }
+
+    // The aborted request was the caller's choice, so only two are reported.
+    expect(reportFailure.mock.calls).toEqual([
+      [
+        "POST https://mcp.tavily.com/mcp/",
+        {
+          cause: {
+            code: "UND_ERR_CONNECT_TIMEOUT",
+            message: "connect ETIMEDOUT",
+            name: "Error",
+          },
+          message: "fetch failed",
+          name: "TypeError",
+        },
+      ],
+      [
+        "GET http://127.0.0.1:9999/api/engine/update-goals",
+        expect.objectContaining({ name: "TypeError" }),
+      ],
+    ]);
+    expect(JSON.stringify(reportFailure.mock.calls)).not.toContain(
+      "tvly-recorder-secret",
+    );
+  });
+
+  it("explains the trace export failure the SDK logs as `object`", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.reject(
+          new TypeError("fetch failed", {
+            cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), {
+              code: "ENOTFOUND",
+            }),
+          }),
+        ),
+      ),
+    );
+    const sdkErrors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const reportFailure = vi.fn();
+    const recorder = installFetchRecorder(
+      () => "http://127.0.0.1:9999",
+      reportFailure,
+    );
+    let sdkLog: unknown[][] = [];
+    try {
+      const exporter = new OpenAITracingExporter({
+        apiKey: "sk-trace-export-secret",
+        maxRetries: 1,
+      });
+      await exporter.export([
+        {
+          toJSON: (): Record<string, string> => ({
+            id: "trace_1",
+            object: "trace",
+          }),
+        },
+      ] as unknown as Parameters<OpenAITracingExporter["export"]>[0]);
+      sdkLog = [...sdkErrors.mock.calls];
+    } finally {
+      recorder.uninstall();
+      sdkErrors.mockRestore();
+    }
+
+    expect(sdkLog).toContainEqual([
+      "[non-fatal] Tracing: request failed:",
+      "object",
+    ]);
+    expect(reportFailure).toHaveBeenCalledWith(
+      "POST https://api.openai.com/v1/traces/ingest",
+      {
+        cause: {
+          code: "ENOTFOUND",
+          message: "getaddrinfo ENOTFOUND",
+          name: "Error",
+        },
+        message: "fetch failed",
+        name: "TypeError",
+      },
+    );
+    expect(JSON.stringify(reportFailure.mock.calls)).not.toContain(
+      "sk-trace-export-secret",
+    );
   });
 
   it("redacts inline base64 data URLs in tool calls and engine bodies", () => {
