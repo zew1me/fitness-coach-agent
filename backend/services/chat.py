@@ -15,6 +15,7 @@ from backend.models.chat import (
     ChatModelStateReplaceRequest,
     ChatThreadBootstrap,
     ChatTurnLeaseStatus,
+    ChatUserMessageSnapshot,
     MessageAttachment,
     MessagePart,
 )
@@ -22,6 +23,12 @@ from backend.repos.supabase_repo import RecordNotFoundError, SupabaseRepository
 from backend.services.r2 import R2Service
 
 CHAT_MESSAGE_PAGE_SIZE = 50
+# The user-message snapshot (#687) answers in one response or not at all. 1,000 rows matches
+# PostgREST's max_rows default, and the byte cap leaves headroom under Vercel's 4.5 MB
+# response limit. A larger history is reported incomplete, so its legacy compaction items
+# stay unsourced rather than failing the request.
+USER_MESSAGE_SNAPSHOT_MAX_MESSAGES = 1000
+USER_MESSAGE_SNAPSHOT_MAX_BYTES = 3_000_000
 
 
 def _encode_message_cursor(message: ChatMessage) -> str:
@@ -138,6 +145,23 @@ class ChatService:
         # is the correct "before" anchor for the next older page.
         next_cursor = _encode_message_cursor(messages[0]) if len(messages) == limit else None
         return ChatMessagePage(messages=messages, next_cursor=next_cursor)
+
+    async def user_message_snapshot(self, user_id: str) -> ChatUserMessageSnapshot:
+        """Read the athlete's own messages from one snapshot, or report it incomplete."""
+        thread = await self._repo.get_chat_thread(user_id)
+        if thread is None:
+            return ChatUserMessageSnapshot(complete=True)
+        messages, total = await self._repo.list_user_chat_message_snapshot(
+            thread.id, limit=USER_MESSAGE_SNAPSHOT_MAX_MESSAGES
+        )
+        # The count comes from the same statement as the rows, so any difference means the
+        # read was cut short (by our limit or PostgREST's max_rows), not that it raced a write.
+        if total != len(messages):
+            return ChatUserMessageSnapshot(complete=False)
+        size = sum(len(message.model_dump_json().encode()) for message in messages)
+        if size > USER_MESSAGE_SNAPSHOT_MAX_BYTES:
+            return ChatUserMessageSnapshot(complete=False)
+        return ChatUserMessageSnapshot(complete=True, messages=messages)
 
     async def get_model_state(self, user_id: str) -> ChatModelState:
         thread = await self._repo.get_or_create_chat_thread(user_id, include_messages=False)

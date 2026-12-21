@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import UUID
 
 import pytest
@@ -14,6 +14,7 @@ from backend.models.chat import (
     ChatThread,
     ChatTurnLeaseStatus,
 )
+from backend.services import chat as chat_service
 from backend.services.chat import ChatService, _decode_message_cursor, _encode_message_cursor
 
 
@@ -368,6 +369,96 @@ async def test_model_state_service_uses_thread_lookup_without_messages() -> None
     await service.release_turn_lease("athlete-1", "lease-1")
 
     assert repo.thread_lookup_include_messages == [False, False, False, False]
+
+
+class SnapshotRepo(ModelStateRepo):
+    """Answers the single-statement user-message read with a configurable count."""
+
+    # "rows" means an exact count that matches the returned rows; None is a missing count.
+    def __init__(self, texts: list[str], *, total: int | None | Literal["rows"] = "rows") -> None:
+        super().__init__()
+        self.messages = [
+            ChatMessage(
+                created_at=datetime(2026, 6, 20, tzinfo=UTC),
+                id=f"user-{index}",
+                parts=[{"type": "text", "text": text}],
+                role="user",
+                thread_id="thread-1",
+                user_id="athlete-1",
+            )
+            for index, text in enumerate(texts)
+        ]
+        self.total = len(texts) if isinstance(total, str) else total
+        self.snapshot_calls: list[tuple[str, int]] = []
+
+    async def list_user_chat_message_snapshot(
+        self, thread_id: str, *, limit: int
+    ) -> tuple[list[ChatMessage], int | None]:
+        self.snapshot_calls.append((thread_id, limit))
+        return self.messages[:limit], self.total
+
+
+@pytest.mark.asyncio
+async def test_user_message_snapshot_returns_every_message_from_one_read() -> None:
+    repo = SnapshotRepo(["Limber 11 before lifting", "Same note"])
+    service = ChatService(repo=cast(Any, repo), r2_service=cast(Any, object()))
+
+    snapshot = await service.user_message_snapshot("athlete-1")
+
+    assert snapshot.complete is True
+    assert [message.id for message in snapshot.messages] == ["user-0", "user-1"]
+    assert repo.snapshot_calls == [("thread-1", chat_service.USER_MESSAGE_SNAPSHOT_MAX_MESSAGES)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "total",
+    [
+        pytest.param(3, id="more-rows-than-returned"),
+        pytest.param(None, id="count-missing"),
+    ],
+)
+async def test_user_message_snapshot_reports_a_truncated_read_incomplete(
+    total: int | None,
+) -> None:
+    # A count that disagrees with the rows means the read was cut short (by the limit or by
+    # PostgREST max_rows). Returning the partial rows would let the client call a text unique.
+    repo = SnapshotRepo(["One", "Two"], total=total)
+    service = ChatService(repo=cast(Any, repo), r2_service=cast(Any, object()))
+
+    snapshot = await service.user_message_snapshot("athlete-1")
+
+    assert snapshot.complete is False
+    assert snapshot.messages == []
+
+
+@pytest.mark.asyncio
+async def test_user_message_snapshot_reports_an_oversized_history_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The response must stay under Vercel's response cap; past the byte budget the read is
+    # reported incomplete instead of failing the request.
+    repo = SnapshotRepo(["x" * 400, "y" * 400])
+    service = ChatService(repo=cast(Any, repo), r2_service=cast(Any, object()))
+    monkeypatch.setattr(chat_service, "USER_MESSAGE_SNAPSHOT_MAX_BYTES", 600)
+
+    snapshot = await service.user_message_snapshot("athlete-1")
+
+    assert snapshot.complete is False
+    assert snapshot.messages == []
+
+
+@pytest.mark.asyncio
+async def test_user_message_snapshot_without_a_thread_is_complete_and_creates_nothing() -> None:
+    repo = SnapshotRepo(["Never read"])
+    service = ChatService(repo=cast(Any, repo), r2_service=cast(Any, object()))
+
+    snapshot = await service.user_message_snapshot("new-athlete")
+
+    assert snapshot.complete is True
+    assert snapshot.messages == []
+    assert repo.snapshot_calls == []
+    assert repo.thread_lookup_include_messages == []
 
 
 def test_chat_persist_request_accepts_uuid_message_id() -> None:

@@ -7,6 +7,7 @@ from typing import Any, TypeVar
 from uuid import UUID, uuid4
 
 import httpx
+from postgrest import CountMethod
 from postgrest.exceptions import APIError as PostgRESTAPIError
 
 from backend.config import settings
@@ -1558,6 +1559,30 @@ class SupabaseRepository:
         )
         rows = response.data or []
         return list(reversed([self._parse_chat_message(row) for row in rows]))
+
+    async def list_user_chat_message_snapshot(
+        self, thread_id: str, *, limit: int
+    ) -> tuple[list[ChatMessage], int | None]:
+        """Return up to ``limit`` user messages, oldest first, with the exact user-message count.
+
+        Rows and count come from ONE PostgREST request, which PostgREST runs as a single SQL
+        statement. Under READ COMMITTED a statement reads one snapshot, so a concurrently
+        committed message is in both the rows and the count, or in neither. Legacy compaction
+        provenance (#687) judges text uniqueness against that snapshot; paging with a cursor
+        would let a message committed between page reads escape the check.
+        """
+        client = self._require_client()
+        response = await (
+            client.table("chat_messages")
+            .select("*", count=CountMethod.exact)
+            .eq("thread_id", thread_id)
+            .eq("role", "user")
+            .order("created_at")
+            .order("id")
+            .limit(limit)
+        ).execute()
+        rows = response.data or []
+        return [self._parse_chat_message(row) for row in rows], response.count
 
     # Keyword-only arguments mirror the chat_messages columns one-to-one, the same
     # persistence-contract reasoning as the OAuth repo payload builders.

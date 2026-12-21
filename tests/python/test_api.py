@@ -28,7 +28,13 @@ from backend.models.auth import (
     OAuthTokenRequest,
     UserContext,
 )
-from backend.models.chat import ChatModelState, ChatModelStateReplaceRequest, ChatTurnLeaseStatus
+from backend.models.chat import (
+    ChatMessage,
+    ChatModelState,
+    ChatModelStateReplaceRequest,
+    ChatTurnLeaseStatus,
+    ChatUserMessageSnapshot,
+)
 from backend.models.training import Activity, DailyLoadSnapshot, Goal, PlanWorkout, TrainingPlan
 from backend.repos.oauth_repo import OAuthRepositoryNotConfiguredError
 from backend.repos.supabase_repo import (
@@ -513,6 +519,22 @@ class ModelStateChatService:
         assert lease_id == self.state.lease_id
         self.state = self.state.model_copy(update={"lease_id": None})
         return self.state
+
+    async def user_message_snapshot(self, user_id: str) -> ChatUserMessageSnapshot:
+        assert user_id == "athlete-1"
+        return ChatUserMessageSnapshot(
+            complete=True,
+            messages=[
+                ChatMessage(
+                    created_at=datetime(2026, 6, 20, tzinfo=UTC),
+                    id="user-1",
+                    parts=[{"type": "text", "text": "Limber 11 before lifting"}],
+                    role="user",
+                    thread_id="thread-1",
+                    user_id="athlete-1",
+                )
+            ],
+        )
 
 
 class FakeAuthService(AuthService):
@@ -5647,6 +5669,22 @@ async def test_chat_model_state_get_and_replace_are_authenticated_private_endpoi
 
 
 @pytest.mark.asyncio
+async def test_chat_user_message_snapshot_returns_the_athletes_messages_in_one_response(
+    model_state_chat_service_fixture,
+) -> None:
+    transport = ASGITransport(app=api_index.app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.get("/api/chat/messages/user-snapshot")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["complete"] is True
+    assert [(message["id"], message["role"]) for message in body["messages"]] == [
+        ("user-1", "user")
+    ]
+
+
+@pytest.mark.asyncio
 async def test_chat_turn_lease_status_hides_private_model_state(
     model_state_chat_service_fixture,
 ) -> None:
@@ -5693,6 +5731,7 @@ async def test_chat_model_state_replace_rejects_stale_version(
 @pytest.mark.parametrize(
     ("method", "path", "json"),
     [
+        ("GET", "/api/chat/messages/user-snapshot", None),
         ("GET", "/api/chat/model-state", None),
         ("GET", "/api/chat/model-state/lease", None),
         (
@@ -5721,6 +5760,7 @@ async def test_chat_model_state_endpoints_require_authentication(
     ("method", "path", "json"),
     [
         ("GET", "/api/chat/messages", None),
+        ("GET", "/api/chat/messages/user-snapshot", None),
         ("GET", "/api/chat/model-state", None),
         ("GET", "/api/chat/model-state/lease", None),
         (
@@ -5750,6 +5790,7 @@ async def test_private_chat_state_endpoints_map_repository_configuration_errors_
         raise RepositoryNotConfiguredError("Supabase unavailable")
 
     service.list_messages = unavailable
+    service.user_message_snapshot = unavailable
     service.get_model_state = unavailable
     service.get_turn_lease_status = unavailable
     service.replace_model_state = unavailable
@@ -5774,6 +5815,14 @@ async def test_private_chat_state_endpoints_map_repository_configuration_errors_
             "/api/chat/messages",
             None,
             "list_messages",
+            HTTPError("connection reset"),
+            "Chat session service unavailable",
+        ),
+        (
+            "GET",
+            "/api/chat/messages/user-snapshot",
+            None,
+            "user_message_snapshot",
             HTTPError("connection reset"),
             "Chat session service unavailable",
         ),
