@@ -42,7 +42,6 @@ CHAT_HISTORY_SEARCH_MAX_EXCERPT_CHARS = 500
 CHAT_HISTORY_SEARCH_MAX_TOTAL_CHARS = 4_000
 CHAT_HISTORY_SEARCH_PAGE_SIZE = 200
 CHAT_HISTORY_SEARCH_MAX_SCANNED_MESSAGES = 1_000
-CHAT_HISTORY_SEARCH_MAX_TOKENS = 12
 _EXCERPT_ELLIPSIS = "..."
 _EXCERPT_EDGE_SNAP_CHARS = 24
 
@@ -60,14 +59,9 @@ def _extract_message_text(parts: list[MessagePart]) -> str:
 
 
 def _query_tokens(query: str) -> tuple[str, ...]:
-    seen: list[str] = []
-    for raw in query.split():
-        folded = raw.casefold()
-        if folded and folded not in seen:
-            seen.append(folded)
-            if len(seen) >= CHAT_HISTORY_SEARCH_MAX_TOKENS:
-                break
-    return tuple(seen)
+    # Every distinct token must match. The 200-character query cap already bounds the token
+    # count, so none is dropped: a silently ignored token would widen the search.
+    return tuple(dict.fromkeys(raw.casefold() for raw in query.split()))
 
 
 def _find_match_offset(text: str, query: str, tokens: tuple[str, ...]) -> int | None:

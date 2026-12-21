@@ -760,6 +760,38 @@ async def test_search_messages_enforces_row_excerpt_char_budget_and_scan_caps(
     assert scan_capped.scan_truncated is True
 
 
+@pytest.mark.asyncio
+async def test_search_messages_requires_every_query_token_even_past_twelve() -> None:
+    thread_id = "00000000-0000-0000-0000-000000000030"
+    words = [f"w{i}" for i in range(13)]
+    repo = SearchRepo(
+        threads=[_make_thread(thread_id, "athlete-1")],
+        messages=[
+            _make_msg(
+                "00000000-0000-0000-0000-000000000401",
+                thread_id,
+                "athlete-1",
+                " ".join(words[:12]),
+            ),
+            _make_msg(
+                "00000000-0000-0000-0000-000000000402",
+                thread_id,
+                "athlete-1",
+                " ".join(words),
+                created_at=datetime(2026, 6, 1, 13, tzinfo=UTC),
+            ),
+        ],
+    )
+    service = ChatService(repo=cast(Any, repo), r2_service=cast(Any, object()))
+
+    result = await service.search_messages(
+        "athlete-1", ChatHistorySearchRequest(query=" ".join(reversed(words)))
+    )
+
+    # The thirteenth token is matched too, so the message missing it is excluded.
+    assert [m.message_id for m in result.matches] == ["00000000-0000-0000-0000-000000000402"]
+
+
 def test_chat_history_search_request_validation() -> None:
     req = ChatHistorySearchRequest(query="  threshold pace  ")
     assert req.query == "threshold pace"
