@@ -96,7 +96,7 @@ def image_repo(monkeypatch):
         api_index.app.dependency_overrides,
         api_index.require_user_context,
         lambda: UserContext(
-            user_id=USER, scopes=["activities:write"], client_id="test", grant_id="test"
+            user_id=USER, scopes=["metrics:write"], client_id="test", grant_id="test"
         ),
     )
     return repo
@@ -335,6 +335,34 @@ async def test_schema_violations_are_rejected_before_anything_is_written(image_r
     assert response.status_code == 422
     assert image_repo.created == []
     assert image_repo.range_requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_read_only_grant_cannot_save_workouts(image_repo, monkeypatch) -> None:
+    monkeypatch.setitem(
+        api_index.app.dependency_overrides,
+        api_index.require_user_context,
+        lambda: UserContext(
+            user_id=USER,
+            scopes=["profile:read", "plans:read"],
+            client_id="read-only-client",
+            grant_id="test",
+        ),
+    )
+
+    response = await save(
+        {
+            "image_url": None,
+            "source_app": None,
+            "activities": [image_row(sport="Run", duration_seconds=1800)],
+        }
+    )
+
+    assert response.status_code == 403
+    assert "metrics:write" in response.json()["detail"]
+    assert 'error="insufficient_scope"' in response.headers["www-authenticate"]
+    assert image_repo.range_requests == []
+    assert image_repo.created == []
 
 
 @pytest.mark.asyncio

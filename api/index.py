@@ -394,6 +394,27 @@ async def require_user_context(authorization: str | None = Header(default=None))
         raise HTTPException(status_code=401, detail="Invalid bearer token") from exc
 
 
+def require_scope(scope: str) -> Callable[..., Awaitable[UserContext]]:
+    """Like ``require_user_context``, but the token's grant must also carry ``scope``.
+
+    An athlete can approve a narrower grant than the web coach's browser token (which
+    holds every supported scope), so identity alone does not authorize a write.
+    """
+
+    async def dependency(
+        user_context: UserContext = Depends(require_user_context),
+    ) -> UserContext:
+        if scope not in user_context.scopes:
+            raise HTTPException(
+                status_code=403,
+                detail=f"This action requires the {scope} scope.",
+                headers={"WWW-Authenticate": f'Bearer error="insufficient_scope", scope="{scope}"'},
+            )
+        return user_context
+
+    return dependency
+
+
 async def _run_chat_model_state_operation(
     operation: Callable[[], Awaitable[ChatModelState]],
     *,
@@ -3796,7 +3817,7 @@ def _prepare_image_rows(
 @app.post("/api/engine/save-activities-from-image")
 async def save_activities_from_image(
     payload: SaveActivitiesFromImageRequest,
-    user_context: UserContext = Depends(require_user_context),
+    user_context: UserContext = Depends(require_scope("metrics:write")),
 ) -> Mapping[str, object]:
     """Save workouts the coach read from an athlete's image, one result per row (#700)."""
     user_id = user_context.user_id

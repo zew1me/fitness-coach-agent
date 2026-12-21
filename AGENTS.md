@@ -421,7 +421,8 @@ The lead coach sees an attached image as `input_image` and as the `analyze-scree
 extraction text, whose header may include an engine-validated `image_object_key` (never
 the client-supplied URL). To log the workouts an image shows, it calls `save_activities_from_image`
 with the rows it read. `POST /api/engine/save-activities-from-image`
-(`backend/services/image_activities.py`) never re-reads the image: it validates each row,
+(`backend/services/image_activities.py`) requires a token with the `metrics:write` scope (the
+web coach's browser token has every scope) and never re-reads the image: it validates each row,
 skips one that matches an active activity on the same date (same sport bucket, or either
 side `general`, unless duration or distance shows a clearly different session), and saves
 the rest through `create_activity_with_source` as `screenshot_extract`. Provenance is

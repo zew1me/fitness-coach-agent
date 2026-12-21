@@ -1039,7 +1039,7 @@ async def test_image_workouts_save_once_with_screenshot_provenance(
     }
     monkeypatch.setattr(api_index, "repo", repo)
     api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
-        user_id=unique_user, scopes=["activities:write"], client_id="test", grant_id="test"
+        user_id=unique_user, scopes=["metrics:write"], client_id="test", grant_id="test"
     )
 
     try:
