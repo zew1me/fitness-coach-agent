@@ -272,6 +272,71 @@ class TestGetComplianceSummary:
         assert body["totals"]["unconfirmed"] == 1
         assert body["totals"]["completed"] == 0
 
+    async def test_reconciliation_rechecks_the_read_activity_revision(self, monkeypatch) -> None:
+        revision = datetime(2026, 12, 20, 9, 30, 15, 123456, tzinfo=UTC)
+        calls: list[dict[str, Any]] = []
+
+        class GuardedRepository(ComplianceRepository):
+            async def match_plan_workout_to_activity(self, **kwargs: Any) -> PlanWorkout:
+                calls.append(dict(kwargs))
+                kwargs.pop("expected_activity_updated_at")
+                return await super().match_plan_workout_to_activity(**kwargs)
+
+        repo = GuardedRepository(
+            plan=_plan(), workouts=[_workout()], activities=[_activity(updated_at=revision)]
+        )
+        monkeypatch.setattr(api_index, "repo", repo)
+
+        response = await _post("/api/engine/get-compliance-summary", {})
+
+        assert response.status_code == 200
+        assert response.json()["totals"]["completed"] == 1
+        assert [call["expected_activity_updated_at"] for call in calls] == [revision]
+
+    async def test_a_workout_resolved_after_the_read_keeps_the_athletes_decision(
+        self, monkeypatch
+    ) -> None:
+        class ResolvedSinceReadRepository(ComplianceRepository):
+            async def match_plan_workout_to_activity(self, **kwargs: Any) -> PlanWorkout:
+                # The guarded RPC found the workout no longer scheduled under lock.
+                raise PostgRESTAPIError(
+                    {
+                        "code": "40001",
+                        "message": "Plan workout is no longer eligible for automatic matching",
+                    }
+                )
+
+        repo = ResolvedSinceReadRepository(
+            plan=_plan(),
+            workouts=[_workout()],
+            activities=[_activity(updated_at=datetime.now(UTC))],
+        )
+        monkeypatch.setattr(api_index, "repo", repo)
+
+        response = await _post("/api/engine/get-compliance-summary", {})
+
+        assert response.status_code == 200
+        body = response.json()
+        assert repo.workout_updates == []
+        assert repo.activity_updates == []
+        assert body["totals"]["completed"] == 0
+
+    async def test_other_match_errors_still_reach_the_shared_handler(self, monkeypatch) -> None:
+        class RejectedMatchRepository(ComplianceRepository):
+            async def match_plan_workout_to_activity(self, **kwargs: Any) -> PlanWorkout:
+                raise PostgRESTAPIError({"code": "22023", "message": "already linked"})
+
+        repo = RejectedMatchRepository(
+            plan=_plan(),
+            workouts=[_workout()],
+            activities=[_activity(updated_at=datetime.now(UTC))],
+        )
+        monkeypatch.setattr(api_index, "repo", repo)
+
+        response = await _post("/api/engine/get-compliance-summary", {})
+
+        assert response.status_code == 422
+
 
 @pytest.mark.usefixtures("as_athlete")
 class TestUnplannedActivities:

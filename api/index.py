@@ -3848,7 +3848,8 @@ async def save_activities_from_image(
             continue
         result.update(status="saved", activity=activity_brief(created))
         # Best-effort, as on the other write paths: get-compliance-summary matches again at
-        # read time, so a retry that finds this row as a duplicate leaves no match behind.
+        # read time under the same revision guard, so a retry that finds this row as a
+        # duplicate leaves no match behind.
         if (
             matched := await _try_match_activity_to_plan(user_id, created, guard_revision=True)
         ) is not None:
@@ -4778,9 +4779,22 @@ async def get_compliance_summary(
         persisted_matches = []
         for match in matches:
             try:
-                await _persist_workout_match(user_id, match.workout, match.activity)
-            except (RecordNotFoundError, RuntimeError):
-                # A stale match (e.g. the workout or activity was deleted/reassigned
+                await _persist_workout_match(
+                    user_id,
+                    match.workout,
+                    match.activity,
+                    # Recheck under lock that the workout is still open and the activity
+                    # unchanged, so a skip or correction made after this read is never
+                    # replaced by an automatic completion.
+                    expected_revision=match.activity.updated_at,
+                )
+            except (RecordNotFoundError, RuntimeError, PostgRESTAPIError) as exc:
+                # Caught locally rather than by the shared PostgREST handler only for the
+                # guarded RPC's 40001 (the workout or activity changed since this read);
+                # any other SQLSTATE still propagates to it.
+                if isinstance(exc, PostgRESTAPIError) and exc.code != "40001":
+                    raise
+                # A stale match (e.g. the workout or activity was deleted/reassigned/resolved
                 # since the match was computed) must not abort the whole summary —
                 # skip it and reconcile it again on the next read.
                 logger.exception(
