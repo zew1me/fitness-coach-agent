@@ -3822,10 +3822,11 @@ async def save_activities_from_image(
     """Save workouts the coach read from an athlete's image, one result per row (#700)."""
     user_id = user_context.user_id
     dates = [row.activity_date for row in payload.activities]
+    # A missing candidate would read as proof that a row is new, so read every one.
     existing = await _activity_repo_call(
-        repo.list_activities_between(user_id, start=min(dates), end=max(dates)),
+        repo.list_every_activity_between(user_id, start=min(dates), end=max(dates)),
         detail="Failed to load activities.",
-        log_message=f"list_activities_between failed for user_id={user_id}",
+        log_message=f"list_every_activity_between failed for user_id={user_id}",
     )
     image_object_key = _image_object_key(user_id, payload.image_url)
     results, to_save = _prepare_image_rows(

@@ -805,6 +805,48 @@ class SupabaseRepository:
         ).execute()
         return [Activity.model_validate(r) for r in (response.data or [])]
 
+    async def list_every_activity_between(
+        self, user_id: str, *, start: date, end: date
+    ) -> list[Activity]:
+        """Every activity dated in ``[start, end]``; never a partial list.
+
+        For callers that treat absence as evidence, such as a duplicate check. Unlike
+        ``list_activities_between`` it pages by id until an empty page, so a server row cap
+        cannot hide a row. Rows come back in id order, not date order.
+        """
+        return await self._read_every_activity(
+            user_id, date_column="activity_date", start=start, end=end
+        )
+
+    async def _read_every_activity(
+        self, user_id: str, *, date_column: str, start: date, end: date
+    ) -> list[Activity]:
+        client = self._require_client()
+        activities: list[Activity] = []
+        cursor: UUID | None = None
+        while True:
+            query = (
+                client.table("activities")
+                .select("*")
+                .eq("user_id", user_id)
+                .gte(date_column, start.isoformat())
+                .lte(date_column, end.isoformat())
+                .order("id")
+                .limit(500)
+            )
+            if cursor is not None:
+                query = query.gt("id", str(cursor))
+            rows = (await query.execute()).data or []
+            if not rows:
+                return activities
+            for row in rows:
+                activity = Activity.model_validate(row)
+                activity_id = UUID(str(activity.id))
+                if cursor is not None and activity_id <= cursor:
+                    raise ValueError("Activity cursor did not advance.")
+                cursor = activity_id
+                activities.append(activity)
+
     async def get_daily_activity_tss(
         self,
         user_id: str,

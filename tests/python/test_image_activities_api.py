@@ -41,7 +41,7 @@ class ImageRepo:
         self.load_refreshes: list[date] = []
         self.refresh_error: Exception | None = None
 
-    async def list_activities_between(self, user_id: str, *, start: date, end: date):
+    async def list_every_activity_between(self, user_id: str, *, start: date, end: date):
         assert user_id == USER
         self.range_requests.append((start, end))
         return [a for a in self.activities if start <= a.activity_date <= end]
