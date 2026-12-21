@@ -11,6 +11,7 @@ from api import index as api_index
 from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.auth import UserContext
 from backend.models.training import Activity, PlanWorkout
+from backend.repos.supabase_repo import ImageActivitySnapshot
 
 USER = "athlete-1"
 TODAY = datetime.now(UTC).date()
@@ -41,23 +42,37 @@ class ImageRepo:
         self.load_refreshes: list[date] = []
         self.refresh_error: Exception | None = None
 
-    async def list_every_activity_between(self, user_id: str, *, start: date, end: date):
+    async def save_image_activity_batch(
+        self,
+        user_id: str,
+        *,
+        window: tuple[date, date],
+        image_key: str | None,
+        expected_snapshot: str | None = None,
+        activities: list[Activity] | None = None,
+    ) -> ImageActivitySnapshot | list[Activity | None]:
         assert user_id == USER
-        self.range_requests.append((start, end))
-        return [a for a in self.activities if start <= a.activity_date <= end]
-
-    async def list_activities_by_image_row_date(
-        self, user_id: str, *, source: str, start: date, end: date
-    ) -> list[Activity]:
-        assert user_id == USER
-        return [
-            a
-            for a in self.activities
-            if a.source == source
-            and start.isoformat()
-            <= (a.raw_extraction or {}).get("image_row", {}).get("activity_date", "")
-            <= end.isoformat()
-        ]
+        start, end = window
+        if expected_snapshot is None:
+            self.range_requests.append((start, end))
+        if expected_snapshot != str(len(self.created)):
+            return ImageActivitySnapshot(
+                str(len(self.created)),
+                [
+                    a
+                    for a in self.activities
+                    if start <= a.activity_date <= end
+                    or (
+                        a.source == "screenshot_extract"
+                        and a.source_file_key == image_key
+                        and start.isoformat()
+                        <= (a.raw_extraction or {}).get("image_row", {}).get("activity_date", "")
+                        <= end.isoformat()
+                    )
+                ],
+            )
+        assert activities is not None
+        return [self._create_activity(activity) for activity in activities]
 
     async def get_athlete_profile(self, user_id: str) -> AthleteProfile:
         return AthleteProfile(user_id=user_id, resting_hr_bpm=50, max_hr_bpm=190)
@@ -65,11 +80,10 @@ class ImageRepo:
     async def get_active_thresholds(self, _user_id: str) -> list[SportThreshold]:
         return []
 
-    async def create_activity(self, activity: Activity, *, content_hash: str | None = None):
-        assert content_hash is None
+    def _create_activity(self, activity: Activity) -> Activity | None:
         if len(self.created) in self.fail_on_create:
             self.fail_on_create.discard(len(self.created))
-            raise httpx.ConnectError("database unavailable")
+            return None
         saved = activity.model_copy(
             update={"id": f"new-{len(self.created) + 1}", "updated_at": self.revision}
         )

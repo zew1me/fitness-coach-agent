@@ -24,9 +24,13 @@ first replay can create a duplicate. Intervals and cross-format matching are unc
 
 Workouts the coach reads from an athlete's image (#700) are written as `screenshot_extract`
 activities through the same shadow writer, so their source is `ingest_format = 'screenshot'`.
-Before writing, the endpoint skips a row that matches an active activity on the same date. That
-check is application-level and conservative; it adds no identity constraint and does not group
-sources.
+Before writing, the endpoint plans the batch against an active candidate snapshot. Its
+same-day heuristic is conservative; it adds no identity constraint and does not group
+sources. The engine's decision is conditional on that snapshot: `save_image_activity_batch`
+rechecks it under a per-athlete transaction lock before inserting through
+`create_activity_with_source`. Overlapping image imports cannot both commit decisions
+based on the old snapshot, and equal rows in one batch are still separate workouts. The
+lock is specific to image imports; it does not serialize other ingestion paths.
 
 **Next slices, in dependency order:**
 

@@ -1063,10 +1063,74 @@ async def test_image_workouts_save_once_with_screenshot_provenance(
                 assert source.raw_extraction is not None
                 assert source.raw_extraction["entered_from"] == "image"
 
+            corrected = await repo.get_activity(unique_user, body["results"][0]["activity"]["id"])
+            corrected.activity_date = day - timedelta(days=1)
+            await repo.update_activity(corrected)
+
             replay = await client.post("/api/engine/save-activities-from-image", json=payload)
             assert replay.status_code == 200, replay.text
             assert (replay.json()["saved_count"], replay.json()["duplicate_count"]) == (0, 2)
             assert len(await repo.list_activities(unique_user)) == 2
+    finally:
+        await (
+            repo._require_client()
+            .table("athlete_profiles")
+            .delete()
+            .eq("user_id", unique_user)
+            .execute()
+        )
+
+
+@pytest.mark.parametrize("with_image_key", [False, True])
+async def test_concurrent_equal_image_rows_save_each_distinct_workout_once(
+    repo: SupabaseRepository, unique_user: str, monkeypatch, with_image_key: bool
+) -> None:
+    day = date.today() - timedelta(days=2)
+    image_key = f"users/{unique_user}/chat-attachment/log.png" if with_image_key else None
+    await repo.upsert_athlete_profile(AthleteProfile(user_id=unique_user))
+    monkeypatch.setattr(api_index, "repo", repo)
+    api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
+        user_id=unique_user, scopes=["metrics:write"], client_id="test", grant_id="test"
+    )
+    row = {"activity_date": day.isoformat(), "sport": "Run", "duration_seconds": 1800}
+    payload = {"image_url": image_key, "activities": [row, row]}
+    save_batch = repo.save_image_activity_batch
+    both_planned = asyncio.Barrier(2)
+    snapshots: list[str] = []
+
+    async def synchronize_writes(*args, **kwargs):
+        if (snapshot := kwargs.get("expected_snapshot")) is not None:
+            snapshots.append(snapshot)
+            if len(snapshots) <= 2:
+                # Both requests must plan to insert before either reaches the live RPC.
+                await asyncio.wait_for(both_planned.wait(), timeout=10)
+        return await save_batch(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "save_image_activity_batch", synchronize_writes)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=api_index.app), base_url="http://testserver"
+        ) as client:
+            responses = await asyncio.gather(
+                *(
+                    client.post("/api/engine/save-activities-from-image", json=payload)
+                    for _ in range(2)
+                )
+            )
+        assert len(snapshots) == 2 and snapshots[0] == snapshots[1]
+        assert all(response.status_code == 200 for response in responses), [
+            response.text for response in responses
+        ]
+        first, second = sorted((r.json() for r in responses), key=lambda r: r["saved_count"])
+        assert (first["saved_count"], first["duplicate_count"]) == (0, 2)
+        assert (second["saved_count"], second["duplicate_count"]) == (2, 0)
+        ids = {r["activity"]["id"] for r in second["results"]}
+        assert ids == {r["existing_activity"]["id"] for r in first["results"]}
+        assert len(ids) == 2
+        assert {activity.id for activity in await repo.list_activities(unique_user)} == ids
+        for activity_id in ids:
+            [source] = await repo.list_live_activity_sources(unique_user, activity_id)
+            assert (source.ingest_format, source.object_key) == ("screenshot", image_key)
     finally:
         await (
             repo._require_client()

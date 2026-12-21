@@ -43,6 +43,7 @@
 - `20261214101325_guard_plan_match_activity_revision.sql` — service-only rematch RPC that checks the corrected activity revision while holding the existing link locks (#604). Apply this additive migration before deploying the correction endpoint.
 - `20261215012941_guard_unlink_activity_revision.sql` — service-only unlink wrapper rejects stale activity revisions under the link locks; apply before deploying the guarded correction endpoint.
 - `20261215013114_guard_rematch_workout_eligibility.sql` — guarded rematching rechecks workout eligibility while locked; apply before deploying activity corrections.
+- `20261221181134_serialize_image_workout_saves.sql` — service-only image activity batch RPC verifies the duplicate candidate snapshot and inserts under one per-athlete transaction lock (#700); apply before deploying the image save endpoint. A preview ahead of the migration returns 503 rather than using an unserialized fallback.
 
 `20261011183239` requires PostgreSQL 15+ (the local configuration uses 17). It retains the
 aggregate snapshot with the newest `created_at`, breaking ties by descending `id`, and removes

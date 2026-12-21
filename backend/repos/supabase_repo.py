@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from typing import Any, TypeVar
@@ -43,6 +44,12 @@ from backend.models.training import (
 )
 from backend.services.load_rebuild import rebuild_load
 from supabase import AsyncClient as SupabaseAsyncClient
+
+
+@dataclass(frozen=True)
+class ImageActivitySnapshot:
+    token: str
+    candidates: list[Activity]
 
 
 class RepositoryNotConfiguredError(RuntimeError):
@@ -805,66 +812,44 @@ class SupabaseRepository:
         ).execute()
         return [Activity.model_validate(r) for r in (response.data or [])]
 
-    async def list_every_activity_between(
-        self, user_id: str, *, start: date, end: date
-    ) -> list[Activity]:
-        """Every activity dated in ``[start, end]``; never a partial list.
+    async def save_image_activity_batch(
+        self,
+        user_id: str,
+        *,
+        window: tuple[date, date],
+        image_key: str | None,
+        expected_snapshot: str | None = None,
+        activities: list[Activity] | None = None,
+    ) -> ImageActivitySnapshot | list[Activity | None]:
+        """Read candidates, or commit only if those candidates still hold under the lock.
 
-        For callers that treat absence as evidence, such as a duplicate check. Unlike
-        ``list_activities_between`` it pages by id until an empty page, so a server row cap
-        cannot hide a row. Rows come back in id order, not date order.
+        A stale commit returns fresh candidates without writing. In a committed batch,
+        each null result is a rejected row whose activity and source were rolled back.
         """
-        return await self._read_every_activity(
-            user_id, date_column="activity_date", start=start, end=end
-        )
-
-    async def list_activities_by_image_row_date(
-        self, user_id: str, *, source: str, start: date, end: date
-    ) -> list[Activity]:
-        """Every ``source`` activity whose stored image row is dated in ``[start, end]``.
-
-        A date correction moves ``activity_date`` but keeps ``raw_extraction.image_row`` as
-        read from the image, so this finds an imported row by the date the image showed.
-        Paged like ``list_every_activity_between``.
-        """
-        return await self._read_every_activity(
-            user_id,
-            date_column="raw_extraction->image_row->>activity_date",
-            start=start,
-            end=end,
-            source=source,
-        )
-
-    async def _read_every_activity(
-        self, user_id: str, *, date_column: str, start: date, end: date, source: str | None = None
-    ) -> list[Activity]:
-        client = self._require_client()
-        activities: list[Activity] = []
-        cursor: UUID | None = None
-        while True:
-            query = (
-                client.table("activities")
-                .select("*")
-                .eq("user_id", user_id)
-                .gte(date_column, start.isoformat())
-                .lte(date_column, end.isoformat())
-                .order("id")
-                .limit(500)
+        start, end = window
+        response = await (
+            self._require_client()
+            .rpc(
+                "save_image_activity_batch",
+                {
+                    "p_user_id": user_id,
+                    "p_start": start.isoformat(),
+                    "p_end": end.isoformat(),
+                    "p_image_key": image_key,
+                    "p_expected_snapshot": expected_snapshot,
+                    "p_activities": (
+                        None if activities is None else [_activity_payload(a) for a in activities]
+                    ),
+                },
             )
-            if source is not None:
-                query = query.eq("source", source)
-            if cursor is not None:
-                query = query.gt("id", str(cursor))
-            rows = (await query.execute()).data or []
-            if not rows:
-                return activities
-            for row in rows:
-                activity = Activity.model_validate(row)
-                activity_id = UUID(str(activity.id))
-                if cursor is not None and activity_id <= cursor:
-                    raise ValueError("Activity cursor did not advance.")
-                cursor = activity_id
-                activities.append(activity)
+            .execute()
+        )
+        data = response.data
+        if "snapshot" in data:
+            return ImageActivitySnapshot(
+                data["snapshot"], [Activity.model_validate(row) for row in data["candidates"]]
+            )
+        return [None if row is None else Activity.model_validate(row) for row in data["saved"]]
 
     async def get_daily_activity_tss(
         self,

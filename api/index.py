@@ -127,6 +127,7 @@ from backend.repos.oauth_repo_base import OAuthRepositoryNotConfiguredError
 from backend.repos.supabase_repo import (
     ActivityUpdateConflictError,
     DuplicateActivityUploadError,
+    ImageActivitySnapshot,
     RecordNotFoundError,
     RepositoryNotConfiguredError,
     SupabaseRepository,
@@ -158,7 +159,6 @@ from backend.services.goal_service import (
     UnknownGoalActionError,
 )
 from backend.services.image_activities import (
-    IMAGE_ACTIVITY_SOURCE,
     SaveActivitiesFromImageRequest,
     activity_brief,
     build_image_activity,
@@ -3765,21 +3765,6 @@ async def save_activity_from_text(
     )
 
 
-async def _image_duplicate_candidates(user_id: str, *, start: date, end: date) -> list[Activity]:
-    """Activities dated in the batch's range, plus earlier imports whose image row is.
-
-    A date correction moves a saved row but keeps the image row it was read from, so a
-    lookup by current date alone would miss an exact replay of it and save it again.
-    """
-    dated, imported = await asyncio.gather(
-        repo.list_every_activity_between(user_id, start=start, end=end),
-        repo.list_activities_by_image_row_date(
-            user_id, source=IMAGE_ACTIVITY_SOURCE, start=start, end=end
-        ),
-    )
-    return list({activity.id: activity for activity in [*dated, *imported]}.values())
-
-
 def _image_object_key(user_id: str, image_url: str | None) -> str | None:
     if not image_url:
         return None
@@ -3830,6 +3815,54 @@ def _prepare_image_rows(
     return results, to_save
 
 
+async def _commit_image_rows(
+    payload: SaveActivitiesFromImageRequest, user_id: str, image_object_key: str | None
+) -> tuple[list[dict[str, object]], list[tuple[dict[str, object], Activity]]]:
+    dates = [row.activity_date for row in payload.activities]
+    window = (min(dates), max(dates))
+    snapshot = await _activity_repo_call(
+        repo.save_image_activity_batch(user_id, window=window, image_key=image_object_key),
+        detail="Failed to load activities.",
+        log_message=f"image duplicate candidates failed for user_id={user_id}",
+    )
+    load_inputs = await _load_activity_profile_and_thresholds(user_id)
+    # Replan when a concurrent save changes the candidates. The database checks our
+    # decision's snapshot under the same lock and transaction as the inserts.
+    for _ in range(3):
+        results, to_save = _prepare_image_rows(
+            payload,
+            snapshot.candidates,
+            user_id=user_id,
+            image_object_key=image_object_key,
+            load_inputs=load_inputs,
+        )
+        if not to_save:
+            return results, []
+        outcome = await _activity_repo_call(
+            repo.save_image_activity_batch(
+                user_id,
+                window=window,
+                image_key=image_object_key,
+                expected_snapshot=snapshot.token,
+                activities=[activity for _, activity in to_save],
+            ),
+            detail="Could not confirm the image save.",
+            log_message=f"image batch save failed for user_id={user_id}",
+        )
+        if isinstance(outcome, ImageActivitySnapshot):
+            snapshot = outcome
+            continue
+        saved = []
+        for (result, _), created in zip(to_save, outcome, strict=True):
+            if created is None:
+                result["status"] = "failed"
+            else:
+                result.update(status="saved", activity=activity_brief(created))
+                saved.append((result, created))
+        return results, saved
+    raise HTTPException(status_code=503, detail="The activity log changed; retry the image save.")
+
+
 @app.post("/api/engine/save-activities-from-image")
 async def save_activities_from_image(
     payload: SaveActivitiesFromImageRequest,
@@ -3837,33 +3870,9 @@ async def save_activities_from_image(
 ) -> Mapping[str, object]:
     """Save workouts the coach read from an athlete's image, one result per row (#700)."""
     user_id = user_context.user_id
-    dates = [row.activity_date for row in payload.activities]
-    # A missing candidate would read as proof that a row is new, so read every one.
-    existing = await _activity_repo_call(
-        _image_duplicate_candidates(user_id, start=min(dates), end=max(dates)),
-        detail="Failed to load activities.",
-        log_message=f"image duplicate candidates failed for user_id={user_id}",
-    )
     image_object_key = _image_object_key(user_id, payload.image_url)
-    results, to_save = _prepare_image_rows(
-        payload,
-        existing,
-        user_id=user_id,
-        image_object_key=image_object_key,
-        load_inputs=await _load_activity_profile_and_thresholds(user_id),
-    )
-    for result, activity in to_save:
-        try:
-            created = await repo.create_activity(activity)
-        except (PostgRESTAPIError, httpx.HTTPError, RuntimeError):
-            # Deliberately local rather than the shared PostgREST handler: earlier rows are
-            # already committed, and one response must tell the coach which rows were saved
-            # so it never claims a failed row or hides a saved one. A retry is safe because
-            # saved rows then come back as duplicates.
-            logger.exception("save_activities_from_image row failed user_id=%s", user_id)
-            result["status"] = "failed"
-            continue
-        result.update(status="saved", activity=activity_brief(created))
+    results, saved_rows = await _commit_image_rows(payload, user_id, image_object_key)
+    for result, created in saved_rows:
         # Best-effort, as on the other write paths: get-compliance-summary matches again at
         # read time under the same revision guard, so a retry that finds this row as a
         # duplicate leaves no match behind.
