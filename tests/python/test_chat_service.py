@@ -785,7 +785,7 @@ async def test_search_messages_requires_every_query_token_even_past_twelve() -> 
     service = ChatService(repo=cast(Any, repo), r2_service=cast(Any, object()))
 
     result = await service.search_messages(
-        "athlete-1", ChatHistorySearchRequest(query=" ".join(reversed(words)))
+        "athlete-1", ChatHistorySearchRequest(query=" ".join(words))
     )
 
     # The thirteenth token is matched too, so the message missing it is excluded.
