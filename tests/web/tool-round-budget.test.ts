@@ -136,6 +136,23 @@ describe("lead agent tool exposure", () => {
     expect(names).toContain("save_activities_from_image");
   });
 
+  it.each([false, true])(
+    "blocks image saves for activity attachments after lookup: %s",
+    async (afterLookup) => {
+      const budget = new ToolRoundBudget();
+      if (afterLookup) {
+        budget.noteModelCall();
+        budget.noteToolStart("get_recent_activities");
+      }
+      const ctx = runContext(budget);
+      ctx.context.hasActivityFileAttachment = true;
+      const names = (await (await leadAgent()).getAllTools(ctx)).map(
+        (candidate) => ("name" in candidate ? candidate.name : ""),
+      );
+      expect(names).not.toContain("save_activities_from_image");
+    },
+  );
+
   it.each([
     {
       priorCalls: ["record_cycling_ftp"],
