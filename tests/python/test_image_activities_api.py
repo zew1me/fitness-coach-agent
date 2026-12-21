@@ -35,6 +35,7 @@ class ImageRepo:
         self.created: list[Activity] = []
         self.workouts: list[PlanWorkout] = []
         self.matches: list[tuple[str, str]] = []
+        self.revision = datetime.now(UTC)
         self.fail_on_create: set[int] = set()
         self.range_requests: list[tuple[date, date]] = []
         self.load_refreshes: list[date] = []
@@ -56,7 +57,9 @@ class ImageRepo:
         if len(self.created) in self.fail_on_create:
             self.fail_on_create.discard(len(self.created))
             raise httpx.ConnectError("database unavailable")
-        saved = activity.model_copy(update={"id": f"new-{len(self.created) + 1}"})
+        saved = activity.model_copy(
+            update={"id": f"new-{len(self.created) + 1}", "updated_at": self.revision}
+        )
         self.created.append(saved)
         return saved
 
@@ -71,9 +74,16 @@ class ImageRepo:
         return [w for w in self.workouts if start <= w.workout_date <= end]
 
     async def match_plan_workout_to_activity(
-        self, *, user_id: str, workout_id: str, activity_id: str, completion_source: str
+        self,
+        *,
+        user_id: str,
+        workout_id: str,
+        activity_id: str,
+        completion_source: str,
+        expected_activity_updated_at: datetime | None = None,
     ) -> None:
         assert completion_source == "auto_matched"
+        assert expected_activity_updated_at == self.revision
         self.matches.append((workout_id, activity_id))
 
 

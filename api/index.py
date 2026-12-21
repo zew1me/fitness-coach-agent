@@ -3828,7 +3828,9 @@ async def save_activities_from_image(
         result.update(status="saved", activity=activity_brief(created))
         # Best-effort, as on the other write paths: get-compliance-summary matches again at
         # read time, so a retry that finds this row as a duplicate leaves no match behind.
-        if (matched := await _try_match_activity_to_plan(user_id, created)) is not None:
+        if (
+            matched := await _try_match_activity_to_plan(user_id, created, guard_revision=True)
+        ) is not None:
             result["matched_plan_workout"] = matched
     counts = Counter(str(result["status"]) for result in results)
     logger.info("save_activities_from_image user_id=%s counts=%s", user_id, dict(counts))
