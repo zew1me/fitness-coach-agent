@@ -147,19 +147,23 @@ def _similarity(row: ImageActivityRow, sport: str, existing: Activity) -> float 
     return score
 
 
-def _is_confirmed_replay(
+def _is_exact_replay(
     row: ImageActivityRow, existing: Activity, image_object_key: str | None
 ) -> bool:
-    """Whether ``existing`` is this confirmed-distinct row, saved by an earlier call.
+    """Whether ``existing`` is this exact image row, saved by an earlier call.
 
-    A confirmed row bypasses the similarity check, so without this a retry after a lost
-    response would save the athlete's separate workout a second time.
+    Exact replays are reserved before heuristic matching so retrying a partially saved
+    batch cannot let an earlier row take the stored activity that proves a later row
+    already saved. Confirmed rows match only confirmed saves so confirming a second
+    identical session still saves when an earlier unconfirmed copy exists; unconfirmed
+    rows leave confirmed saves for confirmed rows in the exact pass before falling back
+    to heuristic matching.
     """
     raw = existing.raw_extraction or {}
     return (
         existing.source == IMAGE_ACTIVITY_SOURCE
         and existing.source_file_key == image_object_key
-        and raw.get("athlete_confirmed_distinct") is True
+        and (raw.get("athlete_confirmed_distinct") is True) == bool(row.confirmed_distinct)
         and raw.get("image_row") == _image_row_record(row)
     )
 
@@ -199,6 +203,16 @@ def _assign_one_to_one(options: dict[int, list[Activity]]) -> dict[int, Activity
     return {index: by_id[key] for key, index in owners.items()}
 
 
+def _heuristic_candidates(row: ImageActivityRow, candidates: Sequence[Activity]) -> list[Activity]:
+    sport = resolve_image_sport(row.sport).sport
+    scored = [
+        (score, activity)
+        for activity in candidates
+        if (score := _similarity(row, sport, activity)) is not None
+    ]
+    return [activity for _, activity in sorted(scored, key=lambda p: -p[0])]
+
+
 def plan_image_rows(
     rows: Sequence[ImageActivityRow],
     existing: Iterable[Activity],
@@ -209,42 +223,47 @@ def plan_image_rows(
     """Decide each row against the activities that existed before this call.
 
     Rows in one call are never compared with each other: the image lists them as separate
-    workouts, and two identical commutes on one day are real. Each existing activity can
-    absorb at most one row, so one synced ride cannot hide two rides read from the image.
+    workouts, and two identical commutes on one day are real. Exact stored-row replays are
+    reserved one-to-one before heuristic matching runs on the remaining rows and
+    activities, so retrying a partially saved batch cannot let an earlier row take the
+    activity that proves a later row was already saved. Each existing activity can absorb
+    at most one row, so one synced ride cannot hide two rides read from the image.
     """
     candidates = [
         activity
         for activity in existing
         if activity.id is not None and activity.presentation_state == "active"
     ]
-    invalid: dict[int, str] = {}
-    options: dict[int, list[Activity]] = {}
-    for index, row in enumerate(rows):
-        if (reason := _invalid_reason(row, today)) is not None:
-            invalid[index] = reason
-            continue
-        if row.confirmed_distinct:
-            options[index] = [
-                a for a in candidates if _is_confirmed_replay(row, a, image_object_key)
-            ]
-            continue
-        sport = resolve_image_sport(row.sport).sport
-        scored = [
-            (score, activity)
-            for activity in candidates
-            if (score := _similarity(row, sport, activity)) is not None
-        ]
-        options[index] = [activity for _, activity in sorted(scored, key=lambda p: -p[0])]
-    matches = _assign_one_to_one(options)
-    decisions: list[ImageRowDecision] = []
-    for index in range(len(rows)):
-        if index in invalid:
-            decisions.append(ImageRowDecision("invalid", reason=invalid[index]))
-        elif (match := matches.get(index)) is not None:
-            decisions.append(ImageRowDecision("duplicate", existing=match))
-        else:
-            decisions.append(ImageRowDecision("save"))
-    return decisions
+    invalid = {
+        index: reason
+        for index, row in enumerate(rows)
+        if (reason := _invalid_reason(row, today)) is not None
+    }
+    exact_options = {
+        index: exact
+        for index, row in enumerate(rows)
+        if index not in invalid
+        and (exact := [a for a in candidates if _is_exact_replay(row, a, image_object_key)])
+    }
+    matches = _assign_one_to_one(exact_options)
+
+    used_ids = {str(activity.id) for activity in matches.values()}
+    remaining_candidates = [a for a in candidates if str(a.id) not in used_ids]
+    heuristic_options = {
+        index: _heuristic_candidates(row, remaining_candidates)
+        for index, row in enumerate(rows)
+        if index not in invalid and index not in matches and not row.confirmed_distinct
+    }
+    matches.update(_assign_one_to_one(heuristic_options))
+
+    return [
+        ImageRowDecision("invalid", reason=invalid[index])
+        if index in invalid
+        else ImageRowDecision("duplicate", existing=matches[index])
+        if index in matches
+        else ImageRowDecision("save")
+        for index in range(len(rows))
+    ]
 
 
 def build_image_activity(

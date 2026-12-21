@@ -164,6 +164,104 @@ def test_retrying_a_confirmed_row_finds_its_earlier_save() -> None:
     assert [d.status for d in distinct_image] == ["save"]
 
 
+def test_exact_replay_is_reserved_before_heuristic_match_on_partial_save_retry() -> None:
+    image_key = "users/athlete-1/chat-attachment/2026/12/13/log.png"
+    device = synced("existing-long", duration_seconds=3000)
+    first_row = row(duration_seconds=1800)
+    confirmed_second = row(duration_seconds=2400, confirmed_distinct=True)
+    saved_confirmed = build_image_activity(
+        confirmed_second, user_id=USER, source_app=None, image_object_key=image_key
+    ).model_copy(update={"id": "saved-confirmed"})
+
+    decisions = plan_image_rows(
+        [first_row, confirmed_second],
+        [device, saved_confirmed],
+        today=TODAY,
+        image_object_key=image_key,
+    )
+
+    assert [(d.status, d.existing) for d in decisions] == [
+        ("save", None),
+        ("duplicate", saved_confirmed),
+    ]
+
+    # The same priority protects unconfirmed rows when an earlier row failed and a later
+    # row in the same batch already saved.
+    unconfirmed_second = row(duration_seconds=2400)
+    saved_unconfirmed = build_image_activity(
+        unconfirmed_second, user_id=USER, source_app=None, image_object_key=image_key
+    ).model_copy(update={"id": "saved-unconfirmed"})
+
+    unconfirmed_retry = plan_image_rows(
+        [first_row, unconfirmed_second],
+        [device, saved_unconfirmed],
+        today=TODAY,
+        image_object_key=image_key,
+    )
+
+    assert [(d.status, d.existing) for d in unconfirmed_retry] == [
+        ("save", None),
+        ("duplicate", saved_unconfirmed),
+    ]
+
+
+def test_exact_replay_keeps_one_to_one_matching_for_separate_identical_workouts() -> None:
+    image_key = "users/athlete-1/chat-attachment/2026/12/13/log.png"
+    confirmed = row(duration_seconds=2400, confirmed_distinct=True)
+    saved_one = build_image_activity(
+        confirmed, user_id=USER, source_app=None, image_object_key=image_key
+    ).model_copy(update={"id": "saved-1"})
+    saved_two = build_image_activity(
+        confirmed, user_id=USER, source_app=None, image_object_key=image_key
+    ).model_copy(update={"id": "saved-2"})
+    device = synced("device-ride", duration_seconds=2400)
+
+    one_saved = plan_image_rows(
+        [confirmed, confirmed], [device, saved_one], today=TODAY, image_object_key=image_key
+    )
+    both_saved = plan_image_rows(
+        [confirmed, confirmed],
+        [device, saved_one, saved_two],
+        today=TODAY,
+        image_object_key=image_key,
+    )
+
+    assert [(d.status, d.existing) for d in one_saved] == [
+        ("duplicate", saved_one),
+        ("save", None),
+    ]
+    assert [d.status for d in both_saved] == ["duplicate", "duplicate"]
+    assert {d.existing.id for d in both_saved if d.existing is not None} == {
+        "saved-1",
+        "saved-2",
+    }
+
+    unconfirmed = row(duration_seconds=1500)
+    saved_commute = build_image_activity(
+        unconfirmed, user_id=USER, source_app=None, image_object_key=image_key
+    ).model_copy(update={"id": "saved-commute"})
+    synced_commute = synced("synced-commute", duration_seconds=1500)
+
+    one_unconfirmed_saved = plan_image_rows(
+        [unconfirmed, unconfirmed], [saved_commute], today=TODAY, image_object_key=image_key
+    )
+    exact_plus_synced = plan_image_rows(
+        [unconfirmed, unconfirmed],
+        [synced_commute, saved_commute],
+        today=TODAY,
+        image_object_key=image_key,
+    )
+
+    assert [(d.status, d.existing) for d in one_unconfirmed_saved] == [
+        ("duplicate", saved_commute),
+        ("save", None),
+    ]
+    assert [(d.status, d.existing) for d in exact_plus_synced] == [
+        ("duplicate", saved_commute),
+        ("duplicate", synced_commute),
+    ]
+
+
 def test_rows_in_one_call_are_never_compared_with_each_other() -> None:
     decisions = plan_image_rows(
         [row(duration_seconds=1500), row(duration_seconds=1500)], [], today=TODAY

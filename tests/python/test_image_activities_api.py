@@ -235,6 +235,43 @@ async def test_a_confirmed_separate_workout_is_saved_once_across_retries(image_r
 
 
 @pytest.mark.asyncio
+async def test_partial_save_retry_saves_failed_row_without_duplicating_confirmed_row(
+    image_repo,
+) -> None:
+    image_repo.activities = [
+        Activity(
+            id="synced-long",
+            user_id=USER,
+            sport="cycling",
+            activity_date=DAY,
+            duration_seconds=3000,
+            source="intervals_sync",
+            source_file_key="intervals:i1",
+        )
+    ]
+    image_repo.fail_on_create = {0}
+    payload = {
+        "image_url": f"{PUBLIC_BASE}/{IMAGE_KEY}",
+        "source_app": None,
+        "activities": [
+            image_row(duration_seconds=1800),
+            image_row(duration_seconds=2400, confirmed_distinct=True),
+        ],
+    }
+
+    first = await save(payload)
+    image_repo.activities.extend(image_repo.created)
+    retry = await save(payload)
+
+    assert [r["status"] for r in first.json()["results"]] == ["failed", "saved"]
+    assert len(image_repo.created) == 2
+    retry_body = retry.json()
+    assert [r["status"] for r in retry_body["results"]] == ["saved", "duplicate"]
+    assert retry_body["results"][0]["activity"]["duration_seconds"] == 1800
+    assert retry_body["results"][1]["existing_activity"]["id"] == "new-1"
+
+
+@pytest.mark.asyncio
 async def test_image_tss_is_kept_instead_of_an_estimate(image_repo) -> None:
     response = await save(
         {
