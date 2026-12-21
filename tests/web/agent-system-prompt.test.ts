@@ -233,6 +233,8 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain(
       "confirmed_distinct true only after the athlete says it is a separate workout",
     );
+    expect(prompt).toContain("Do not reuse an earlier confirmation");
+    expect(prompt).toContain("confirmation_token as key_change_confirmation");
   });
 
   it("welcomes training computation but declines clearly unrelated work (#666)", () => {

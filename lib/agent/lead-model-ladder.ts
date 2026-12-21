@@ -144,6 +144,13 @@ function workouts(count: number): string {
   return `${count} workout${count === 1 ? "" : "s"}`;
 }
 
+function imageSaveConfirmationQuestion(result: ToolResult): string {
+  const count = countOf(result, "needs_confirmation_count") ?? 0;
+  return count > 0
+    ? ` I held back ${workouts(count)} that might already be logged. Can you confirm whether there are any additional workouts to save?`
+    : "";
+}
+
 // Reports only the counts the engine returned, so rows it did not save are never
 // acknowledged as saved.
 function imageSaveAcknowledgement(result: ToolResult): string {
@@ -166,7 +173,7 @@ function imageSaveAcknowledgement(result: ToolResult): string {
     );
   if (invalid > 0) parts.push(`${workouts(invalid)} could not be saved`);
   if (failed > 0) parts.push(`I couldn't confirm ${workouts(failed)}`);
-  return `${parts.join("; ")}. This does not summarize any earlier batches.`;
+  return `${parts.join("; ")}. This does not summarize any earlier batches.${imageSaveConfirmationQuestion(result)}`;
 }
 
 // Only acknowledge success for tools whose result contract we can check.

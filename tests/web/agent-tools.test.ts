@@ -762,8 +762,13 @@ describe("coachToolDefinitions engine routing", () => {
   it("warns that image retries can be ambiguous", () => {
     const description =
       coachToolDefinitions.save_activities_from_image.description;
-    expect(description).toContain("Retries are not always safe");
-    expect(description).toContain("changing or losing the image key");
+    expect(description).toContain("retries are not always safe");
+    expect(description).toContain(
+      "Only if the athlete confirms another workout",
+    );
+    expect(description).toContain(
+      "confirmation_token as key_change_confirmation",
+    );
   });
 
   it("validates image workout rows against the engine bounds (#700)", () => {
@@ -780,6 +785,7 @@ describe("coachToolDefinitions engine routing", () => {
       avg_power_watts: null,
       tss: null,
       confirmed_distinct: null,
+      key_change_confirmation: null,
     };
     const input = {
       image_url: "https://pub.example.r2.dev/users/a/chat-attachment/log.png",
@@ -803,6 +809,7 @@ describe("coachToolDefinitions engine routing", () => {
       { sport: " " },
       { duration_seconds: 0 },
       { avg_hr_bpm: 400 },
+      { key_change_confirmation: "not a token" },
       { rpe: 5 },
     ]) {
       expect(

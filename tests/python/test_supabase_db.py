@@ -42,7 +42,11 @@ from backend.models.auth import UserContext
 from backend.models.intervals import IntervalsConnectionCreate
 from backend.models.training import Activity, Goal, PlanWorkout, TrainingPlan
 from backend.repos.intervals_repo import IntervalsRepository
-from backend.repos.supabase_repo import RecordNotFoundError, SupabaseRepository
+from backend.repos.supabase_repo import (
+    ImageActivitySnapshot,
+    RecordNotFoundError,
+    SupabaseRepository,
+)
 from backend.services.intervals import IntervalsOAuthService, TokenCipher
 from backend.services.load_rebuild import rebuild_load
 from tests.python.test_fit_laps_sets import _build_interval_ride_fit, _build_zip_bytes
@@ -1071,6 +1075,42 @@ async def test_image_workouts_save_once_with_screenshot_provenance(
             assert replay.status_code == 200, replay.text
             assert (replay.json()["saved_count"], replay.json()["duplicate_count"]) == (0, 2)
             assert len(await repo.list_activities(unique_user)) == 2
+    finally:
+        await (
+            repo._require_client()
+            .table("athlete_profiles")
+            .delete()
+            .eq("user_id", unique_user)
+            .execute()
+        )
+
+
+async def test_image_candidate_snapshot_includes_confirmed_keyless_row_after_date_correction(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    day = date.today() - timedelta(days=2)
+    try:
+        await repo.upsert_athlete_profile(AthleteProfile(user_id=unique_user))
+        saved = await repo.create_activity(
+            Activity(
+                user_id=unique_user,
+                activity_date=day - timedelta(days=1),
+                sport="running",
+                duration_seconds=1800,
+                source="screenshot_extract",
+                raw_extraction={
+                    "image_row": {"activity_date": day.isoformat(), "sport": "Run"},
+                    "athlete_confirmed_distinct": True,
+                },
+            )
+        )
+        snapshot = await repo.save_image_activity_batch(
+            unique_user,
+            window=(day, day),
+            image_key=f"users/{unique_user}/chat-attachment/log.png",
+        )
+        assert isinstance(snapshot, ImageActivitySnapshot)
+        assert [activity.id for activity in snapshot.candidates] == [saved.id]
     finally:
         await (
             repo._require_client()

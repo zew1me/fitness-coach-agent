@@ -3800,6 +3800,16 @@ def _prepare_image_rows(
         if decision.status == "invalid":
             result.update(status="invalid", reason=decision.reason)
             continue
+        if decision.status == "needs_confirmation":
+            result.update(
+                status=decision.status,
+                reason=decision.reason,
+                confirmation_token=decision.confirmation_token,
+                possible_existing_activity=(
+                    activity_brief(decision.existing) if decision.existing is not None else None
+                ),
+            )
+            continue
         if decision.existing is not None:
             result.update(status="duplicate", existing_activity=activity_brief(decision.existing))
             continue
@@ -3889,6 +3899,7 @@ async def save_activities_from_image(
         "status": "processed",
         "saved_count": counts["saved"],
         "duplicate_count": counts["duplicate"],
+        "needs_confirmation_count": counts["needs_confirmation"],
         "invalid_count": counts["invalid"],
         "failed_count": counts["failed"],
         "image_reference_saved": image_object_key is not None and counts["saved"] > 0,

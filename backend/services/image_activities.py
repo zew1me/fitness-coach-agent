@@ -12,8 +12,9 @@ Duplicate protection is deliberately conservative. A device or provider recordin
 better evidence than a row read off a picture, so a row is skipped when the training log
 already holds a compatible workout on the same date. The row is saved only when every
 metric both sides carry shows it is clearly a different session, or when the athlete has
-confirmed it is a separate workout. A confirmed row is still checked against an earlier
-save of that same confirmed row, so a retry after a lost response cannot save it twice.
+confirmed it is a separate workout. An exact replay of a confirmed row is still skipped.
+When one save lacks an image key, an equal confirmed row is ambiguous, not an exact
+replay. Defer the write until the athlete clarifies whether it is another workout.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
+from hashlib import sha256
+from json import dumps
 from re import fullmatch
 from typing import Any, Literal
 
@@ -64,6 +67,8 @@ class ImageActivityRow(BaseModel):
     # resolve-plan-workout's ``source``) this is the coach's assertion on the athlete's
     # token; ``athlete_confirmed_distinct`` records that assertion, not a verified action.
     confirmed_distinct: bool | None = None
+    # Echo the current ambiguity token only after the athlete confirms a new workout.
+    key_change_confirmation: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class SaveActivitiesFromImageRequest(BaseModel):
@@ -88,9 +93,10 @@ class SaveActivitiesFromImageRequest(BaseModel):
 class ImageRowDecision:
     """What to do with one row before anything is written."""
 
-    status: Literal["save", "duplicate", "invalid"]
+    status: Literal["save", "duplicate", "invalid", "needs_confirmation"]
     reason: str | None = None
     existing: Activity | None = None
+    confirmation_token: str | None = None
 
 
 def resolve_image_sport(declared: str) -> SportResolution:
@@ -125,7 +131,9 @@ def _metric_ratio(ours: float | None, theirs: float | None) -> float | None:
 
 def _image_row_record(row: ImageActivityRow) -> dict[str, Any]:
     """The values read from the image, as stored in ``raw_extraction.image_row``."""
-    return row.model_dump(mode="json", exclude={"confirmed_distinct"}, exclude_none=True)
+    return row.model_dump(
+        mode="json", exclude={"confirmed_distinct", "key_change_confirmation"}, exclude_none=True
+    )
 
 
 def _replay_sport_key(declared: str) -> str:
@@ -182,6 +190,37 @@ def _is_exact_replay(
         and existing.source_file_key == image_object_key
         and (raw.get("athlete_confirmed_distinct") is True) == bool(row.confirmed_distinct)
         and _same_image_row(row, raw.get("image_row"))
+    )
+
+
+def _key_change_ambiguity(
+    row: ImageActivityRow, candidates: Sequence[Activity], image_object_key: str | None
+) -> ImageRowDecision | None:
+    # An equal row with one missing key can be a replay or an additional workout.
+    # Its values are evidence to ask, never evidence to report a duplicate.
+    possible = [
+        activity
+        for activity in candidates
+        if activity.source == IMAGE_ACTIVITY_SOURCE
+        and (activity.source_file_key is None) != (image_object_key is None)
+        and (raw := activity.raw_extraction or {}).get("athlete_confirmed_distinct") is True
+        and _same_image_row(row, raw.get("image_row"))
+    ]
+    if not possible:
+        return None
+    # Scope the coach's confirmation to this row, incoming key and set of possible
+    # replays. This is a state token, not authorization or persistent row identity.
+    values = {**_image_row_record(row), "sport": _replay_sport_key(row.sport)}
+    candidates_by_id = sorted((str(a.id), a.source_file_key) for a in possible)
+    state = dumps([image_object_key, values, candidates_by_id], sort_keys=True)
+    confirmation_token = sha256(state.encode()).hexdigest()
+    if row.key_change_confirmation == confirmation_token:
+        return None
+    return ImageRowDecision(
+        "needs_confirmation",
+        reason="The image reference changed and this may be an already logged workout.",
+        existing=possible[0],
+        confirmation_token=confirmation_token,
     )
 
 
@@ -288,14 +327,20 @@ def plan_image_rows(
     }
     matches.update(_assign_one_to_one(heuristic_options))
 
-    return [
-        ImageRowDecision("invalid", reason=invalid[index])
-        if index in invalid
-        else ImageRowDecision("duplicate", existing=matches[index])
-        if index in matches
-        else ImageRowDecision("save")
-        for index in range(len(rows))
-    ]
+    decisions = []
+    for index, row in enumerate(rows):
+        if index in invalid:
+            decisions.append(ImageRowDecision("invalid", reason=invalid[index]))
+        elif index in matches:
+            decisions.append(ImageRowDecision("duplicate", existing=matches[index]))
+        else:
+            ambiguity = (
+                _key_change_ambiguity(row, candidates, image_object_key)
+                if row.confirmed_distinct
+                else None
+            )
+            decisions.append(ambiguity or ImageRowDecision("save"))
+    return decisions
 
 
 def build_image_activity(

@@ -158,10 +158,10 @@ def test_retrying_a_confirmed_row_finds_its_earlier_save() -> None:
     assert [(d.status, d.existing) for d in retry] == [("duplicate", earlier)]
     assert [d.status for d in another] == ["save"]
     assert [d.status for d in not_a_replay] == ["save"]
-    distinct_image = plan_image_rows(
+    changed_key = plan_image_rows(
         [confirmed], [earlier], today=TODAY, image_object_key="users/athlete-1/other.png"
     )
-    assert [d.status for d in distinct_image] == ["save"]
+    assert [d.status for d in changed_key] == ["needs_confirmation"]
 
 
 def test_exact_replay_is_reserved_before_heuristic_match_on_partial_save_retry() -> None:

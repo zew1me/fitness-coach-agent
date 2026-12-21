@@ -56,7 +56,12 @@ begin
     from public.activities a
     where a.user_id = p_user_id and a.presentation_state = 'active'
       and (a.activity_date between p_start and p_end or (
-        a.source = 'screenshot_extract' and a.source_file_key is not distinct from p_image_key
+        a.source = 'screenshot_extract'
+        and (a.source_file_key is not distinct from p_image_key or (
+          -- A confirmed save with one missing key remains ambiguous after a date correction.
+          (a.source_file_key is null) <> (p_image_key is null)
+          and a.raw_extraction -> 'athlete_confirmed_distinct' = 'true'::jsonb
+        ))
         and a.raw_extraction -> 'image_row' ->> 'activity_date'
           between to_char(p_start, 'YYYY-MM-DD') and to_char(p_end, 'YYYY-MM-DD')
       ))

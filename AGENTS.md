@@ -428,14 +428,14 @@ side `general`, unless duration or distance shows a clearly different session), 
 the rest through `create_activity_with_source` as `screenshot_extract`. Provenance is
 `ingest_format = 'screenshot'`, `raw_extraction.entered_from = "image"`, and the image's
 object key when it is the athlete's own upload. Every row gets its own `saved`,
-`duplicate`, `invalid` or `failed` result, so the coach reports only confirmed saves, and a
-retries are not universally safe: changing or losing the image key, or retrying only part
-of a keyless batch, can create or hide a workout. In particular, a confirmed row saved
-without a key is not an exact replay if later sent with one. Review ambiguous outcomes
-with the athlete rather than assuming a retry identifies the original row.
-`confirmed_distinct` overrides
-only the duplicate check, after the athlete confirms; the engine cannot verify that
-confirmation, so it is the coach's assertion, like other athlete-confirmed writes. The
+`duplicate`, `invalid`, `failed` or `needs_confirmation` result. For an otherwise
+equal confirmed row with an image key on only one side, the engine holds the write and
+returns `needs_confirmation`, not `duplicate`. If the athlete says it is another workout,
+the coach can resend the row with its returned token as `key_change_confirmation`.
+The token scopes the confirmation to the row, incoming key and current candidates; it
+is not row identity. Retries are not universally safe (for example, a partial keyless
+batch has no stable row IDs). Neither confirmation field proves what the athlete said:
+it is the coach's assertion, like other athlete-confirmed writes. The
 same-day check is evidence, not an identity constraint: equal rows in the same batch can
 be distinct workouts. `save_image_activity_batch` returns one complete candidate snapshot
 (including prior image rows whose dates were corrected), then rechecks it and commits the

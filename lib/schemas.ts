@@ -260,6 +260,10 @@ const imageActivityRowSchema = z.strictObject({
   avg_power_watts: z.number().int().positive().max(2000).nullable(),
   tss: z.number().nonnegative().max(2000).nullable(),
   confirmed_distinct: z.boolean().nullable(),
+  key_change_confirmation: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable(),
 });
 
 export const IMAGE_ACTIVITY_MAX_ROWS = 60;

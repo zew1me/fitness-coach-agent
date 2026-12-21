@@ -64,7 +64,14 @@ class ImageRepo:
                     if start <= a.activity_date <= end
                     or (
                         a.source == "screenshot_extract"
-                        and a.source_file_key == image_key
+                        and (
+                            a.source_file_key == image_key
+                            or (
+                                (a.source_file_key is None) != (image_key is None)
+                                and (a.raw_extraction or {}).get("athlete_confirmed_distinct")
+                                is True
+                            )
+                        )
                         and start.isoformat()
                         <= (a.raw_extraction or {}).get("image_row", {}).get("activity_date", "")
                         <= end.isoformat()
@@ -305,6 +312,72 @@ async def test_a_confirmed_separate_workout_is_saved_once_across_retries(image_r
     assert image_repo.created[0].raw_extraction["athlete_confirmed_distinct"] is True
     assert retry.json()["results"][0]["existing_activity"]["id"] == "new-1"
     assert len(image_repo.created) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("save_with_key", [False, True])
+@pytest.mark.parametrize("date_corrected", [False, True])
+async def test_confirmed_row_key_change_requires_fresh_confirmation(
+    image_repo, save_with_key: bool, date_corrected: bool
+) -> None:
+    row = image_row(sport="Run", duration_seconds=1800, confirmed_distinct=True)
+    original_key = IMAGE_KEY if save_with_key else None
+    changed_key = None if save_with_key else IMAGE_KEY
+    initial = await save({"image_url": original_key, "activities": [row]})
+    assert initial.json()["saved_count"] == 1
+    [first] = image_repo.created
+    if date_corrected:
+        first = first.model_copy(update={"activity_date": DAY - timedelta(days=5)})
+    image_repo.activities.append(first)
+
+    retry = {"image_url": changed_key, "activities": [{**row, "sport": "running"}]}
+    response = await save(retry)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    [ambiguous] = body["results"]
+    assert ambiguous["status"] == "needs_confirmation"
+    assert ambiguous["possible_existing_activity"]["id"] == "new-1"
+    assert body["needs_confirmation_count"] == 1
+    assert body["saved_count"] == body["duplicate_count"] == 0
+    assert len(image_repo.created) == 1
+    # Neither the old confirmation nor a token from a different ambiguity is enough.
+    stale = await save({**retry, "activities": [{**row, "key_change_confirmation": "0" * 64}]})
+    assert stale.json()["results"][0]["confirmation_token"] == ambiguous["confirmation_token"]
+    assert len(image_repo.created) == 1
+
+    # Same input values can mean a real second workout. A fresh confirmation writes it.
+    distinct = {
+        **retry,
+        "activities": [{**row, "key_change_confirmation": ambiguous["confirmation_token"]}],
+    }
+    second = (await save(distinct)).json()
+    assert second["saved_count"] == 1
+    assert second["results"][0]["activity"]["id"] == "new-2"
+    assert image_repo.created[-1].source_file_key == changed_key
+    assert "key_change_confirmation" not in image_repo.created[-1].raw_extraction["image_row"]
+    image_repo.activities.append(image_repo.created[-1])
+
+    repeated = (await save(distinct)).json()
+    assert repeated["duplicate_count"] == 1
+    assert repeated["results"][0]["existing_activity"]["id"] == "new-2"
+    assert len(image_repo.created) == 2
+
+
+@pytest.mark.asyncio
+async def test_confirmed_identical_rows_with_different_known_keys_save_separately(
+    image_repo,
+) -> None:
+    row = image_row(sport="Run", duration_seconds=1800, confirmed_distinct=True)
+    first = await save({"image_url": IMAGE_KEY, "activities": [row]})
+    image_repo.activities.extend(image_repo.created)
+
+    second = await save(
+        {"image_url": IMAGE_KEY.replace("log.png", "other.png"), "activities": [row]}
+    )
+
+    assert first.json()["saved_count"] == second.json()["saved_count"] == 1
+    assert second.json()["needs_confirmation_count"] == 0
+    assert len(image_repo.created) == 2
 
 
 @pytest.mark.asyncio

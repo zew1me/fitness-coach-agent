@@ -29,8 +29,10 @@ same-day heuristic is conservative; it adds no identity constraint and does not 
 sources. The engine's decision is conditional on that snapshot: `save_image_activity_batch`
 rechecks it under a per-athlete transaction lock before inserting through
 `create_activity_with_source`. Overlapping image imports cannot both commit decisions
-based on the old snapshot, and equal rows in one batch are still separate workouts. The
-lock is specific to image imports; it does not serialize other ingestion paths.
+based on the old snapshot, and equal rows in one batch are still separate workouts. A
+confirmed row equal to an earlier confirmed save with an image key on only one side
+pauses for explicit clarification, rather than assuming either replay or new workout.
+The lock is specific to image imports; it does not serialize other ingestion paths.
 
 **Next slices, in dependency order:**
 
