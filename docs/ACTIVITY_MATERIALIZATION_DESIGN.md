@@ -22,6 +22,12 @@ members. A replay returns the existing activity ID without changing the projecti
 matching a workout. Uploads saved before this phase still have no byte identity; their
 first replay can create a duplicate. Intervals and cross-format matching are unchanged.
 
+Workouts the coach reads from an athlete's image (#700) are written as `screenshot_extract`
+activities through the same shadow writer, so their source is `ingest_format = 'screenshot'`.
+Before writing, the endpoint skips a row that matches an active activity on the same date. That
+check is application-level and conservative; it adds no identity constraint and does not group
+sources.
+
 **Next slices, in dependency order:**
 
 1. Finish #533's backfill tooling and verification; gate contract on independent

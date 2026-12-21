@@ -415,6 +415,23 @@ role may insert into `activities` directly. Create activities only through
 `activities` is not yet recomposed from its sources. The design's status section separates
 shipped groundwork from planned behaviour.
 
+### Workouts read from an image (#700)
+
+The lead coach sees an attached image as `input_image` and as the `analyze-screenshot`
+extraction text, whose header also names the stored upload's `image_url` (never an inline
+`data:` URL). To log the workouts an image shows, it calls `save_activities_from_image`
+with the rows it read. `POST /api/engine/save-activities-from-image`
+(`backend/services/image_activities.py`) never re-reads the image: it validates each row,
+skips one that matches an active activity on the same date (same sport bucket, or either
+side `general`, unless duration or distance shows a clearly different session), and saves
+the rest through `create_activity_with_source` as `screenshot_extract`. Provenance is
+`ingest_format = 'screenshot'`, `raw_extraction.entered_from = "image"`, and the image's
+object key when it is the athlete's own upload. Every row gets its own `saved`,
+`duplicate`, `invalid` or `failed` result, so the coach reports only confirmed saves, and a
+retry is safe because saved rows come back as duplicates. `confirmed_distinct` overrides
+only the duplicate check, after the athlete confirms. Calls on one tool context run one at
+a time. The same-day check is application-level evidence, not an identity constraint.
+
 ### Unsupported file attachments → text (do not send to the model as `input_file`)
 
 OpenAI's Responses API ingests images natively and can also accept PDFs via `input_file`. Athletes primarily attach activity files — `.fit` (`application/vnd.garmin.fit`) and `.gpx` (`application/gpx+xml`) — which it **cannot** ingest, and it rejects a `filename` sent alongside a `file_url`/`file_id` reference (`400 Mutually exclusive parameters … 'file_id' or 'filename'`). A single rejected content part aborts the stream, surfacing as an **empty assistant bubble**.
