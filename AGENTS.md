@@ -432,7 +432,8 @@ object key when it is the athlete's own upload. Every row gets its own `saved`,
 equal confirmed row with an image key on only one side, or an unclaimed row from the same
 image with equal core measurements but changed transcription, the engine holds the write
 and returns `needs_confirmation`, not `duplicate`. If the athlete says it is another workout,
-the coach can resend the row with its returned token as `key_change_confirmation`.
+the coach can resend the row with `confirmed_distinct: true` and the returned token as
+`key_change_confirmation`, keeping the same image reference.
 The token scopes the confirmation to the row, incoming key and current candidates; it
 is not row identity. Retries are not universally safe (for example, a partial keyless
 batch has no stable row IDs). Neither confirmation field proves what the athlete said:
