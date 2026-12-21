@@ -216,6 +216,25 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("analysis_unavailable_reason");
   });
 
+  it("saves workouts read from an image and reports only what the engine saved (#700)", () => {
+    // The coach once read a training-log screenshot, had no tool to save it, and
+    // told the athlete images could not be imported.
+    const prompt = buildCoachSystemPrompt(context);
+
+    expect(prompt).toContain("call save_activities_from_image");
+    expect(prompt).toContain("never say images cannot be imported");
+    expect(prompt).toContain("pass null for the rest");
+    expect(prompt).toContain(
+      "ask the athlete to confirm the unclear ones before saving those",
+    );
+    expect(prompt).toContain("only saved rows were written");
+    expect(prompt).toContain("duplicate rows were already logged");
+    expect(prompt).toContain("failed rows were not confirmed saved");
+    expect(prompt).toContain(
+      "confirmed_distinct true only after the athlete says it is a separate workout",
+    );
+  });
+
   it("welcomes training computation but declines clearly unrelated work (#666)", () => {
     // The guardrail is deliberately light: code that serves the athlete's own
     // training stays in scope, and only clearly unrelated work is declined.

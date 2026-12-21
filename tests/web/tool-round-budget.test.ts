@@ -125,6 +125,17 @@ describe("lead agent tool exposure", () => {
     expect(names).not.toContain("save_activity_from_text");
   });
 
+  it("still offers save_activities_from_image after a lookup round (#700)", async () => {
+    // The engine skips rows already logged, so a later round cannot duplicate a workout.
+    const budget = new ToolRoundBudget();
+    budget.noteModelCall();
+    budget.noteToolStart("get_recent_activities");
+    const names = (
+      await (await leadAgent()).getAllTools(runContext(budget))
+    ).map((candidate) => ("name" in candidate ? candidate.name : ""));
+    expect(names).toContain("save_activities_from_image");
+  });
+
   it.each([
     {
       priorCalls: ["record_cycling_ftp"],

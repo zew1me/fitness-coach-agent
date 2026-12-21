@@ -89,11 +89,18 @@ function hasExtractionForFilename(
   });
 }
 
+// The model sees an attached image but not its address, so the stored upload's URL is
+// named here for save_activities_from_image to record as provenance (#700). Inline data
+// URLs (eval attachments) are left out: they are the image itself, not a reference.
+function imageReference(imageUrl: string): string {
+  return /^https?:\/\//i.test(imageUrl) ? `; image_url=${imageUrl}` : "";
+}
+
 function extractedImageText(
-  filename: string,
+  image: ImageExtractionRequest,
   extraction: ImageExtraction,
 ): string {
-  return `${EXTRACTED_IMAGE_PREFIX}${filename} (${extraction.screenshot_type}):\n${JSON.stringify(
+  return `${EXTRACTED_IMAGE_PREFIX}${image.filename} (${extraction.screenshot_type}${imageReference(image.imageUrl)}):\n${JSON.stringify(
     extraction.data,
     null,
     2,
@@ -189,7 +196,7 @@ export async function appendImageExtractionsToMessages(
       return;
     }
     const texts = textsByMessage.get(entry.messageIndex) ?? [];
-    texts.push(extractedImageText(entry.image.filename, extraction));
+    texts.push(extractedImageText(entry.image, extraction));
     textsByMessage.set(entry.messageIndex, texts);
   });
 

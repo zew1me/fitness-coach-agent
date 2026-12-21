@@ -649,7 +649,7 @@ describe("app/api/chat route model context", () => {
     expect(enriched[0]?.parts).toContainEqual({
       type: "text",
       text:
-        "Extracted image content from fitness-chart.png (training_load_chart):\n" +
+        "Extracted image content from fitness-chart.png (training_load_chart; image_url=https://example.com/fitness-chart.png):\n" +
         JSON.stringify(
           {
             date_range: { end: "2026-04-26", start: "2026-04-20" },
@@ -662,6 +662,43 @@ describe("app/api/chat route model context", () => {
           2,
         ),
     });
+  });
+
+  it("names a stored image's URL but never inlines a data URL", async () => {
+    const image = (
+      filename: string,
+      url: string,
+    ): { filename: string; mediaType: string; type: "file"; url: string } => ({
+      filename,
+      mediaType: "image/png",
+      type: "file" as const,
+      url,
+    });
+    const messages = [
+      {
+        id: "message-with-images",
+        parts: [
+          { text: "Save these.", type: "text" as const },
+          image("log.png", "https://pub.example.r2.dev/users/a/log.png"),
+          image("inline.png", "data:image/png;base64,iVBORw0KGgo="),
+        ],
+        role: "user" as const,
+      },
+    ];
+
+    const enriched = await appendImageExtractionsToMessages(messages, () =>
+      Promise.resolve({ data: {}, screenshot_type: "unknown" }),
+    );
+    const texts = enriched[0]!.parts.flatMap((part) =>
+      part.type === "text" ? [part.text] : [],
+    );
+
+    expect(texts).toContain(
+      "Extracted image content from log.png (unknown; image_url=https://pub.example.r2.dev/users/a/log.png):\n{}",
+    );
+    expect(texts).toContain(
+      "Extracted image content from inline.png (unknown):\n{}",
+    );
   });
 
   it("queues images beyond the four-call concurrency limit", async () => {

@@ -316,6 +316,29 @@ function processUploadedFile(
   return null;
 }
 
+// The engine checks each image row against the training log before writing. Two calls
+// started in one round would each check before the other wrote, so image saves on one
+// tool context run one at a time and a repeated row comes back as a duplicate.
+const imageSaveQueues = new WeakMap<CoachToolContext, Promise<unknown>>();
+
+function saveActivitiesFromImage(
+  input: unknown,
+  context: CoachToolContext,
+): Promise<unknown> {
+  const previous = imageSaveQueues.get(context) ?? Promise.resolve();
+  const save = previous
+    .catch(() => undefined)
+    .then(() =>
+      postEngine(
+        context,
+        "/api/engine/save-activities-from-image",
+        engineInput(input),
+      ),
+    );
+  imageSaveQueues.set(context, save);
+  return save;
+}
+
 function updateAthleteProfile(
   input: unknown,
   context: CoachToolContext,
@@ -339,6 +362,10 @@ function executeDeterministicEngineTool(
   input: unknown,
   context: CoachToolContext,
 ): unknown {
+  if (name === "save_activities_from_image") {
+    return saveActivitiesFromImage(input, context);
+  }
+
   if (name === "record_cycling_ftp") {
     const payload = engineInput(input);
     return postEngine(context, "/api/engine/record-cycling-ftp", {

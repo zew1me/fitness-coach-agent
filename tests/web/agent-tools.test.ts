@@ -83,6 +83,7 @@ describe("coachToolDefinitions", () => {
       "find_plan_workout",
       "resolve_plan_workout",
       "save_activity_from_text",
+      "save_activities_from_image",
       "update_activity",
       "process_uploaded_file",
       "save_recovery_data",
@@ -756,6 +757,139 @@ describe("coachToolDefinitions engine routing", () => {
         url: "https://coach.test/api/engine/save-activity-from-text",
       },
     ]);
+  });
+
+  it("validates image workout rows against the engine bounds (#700)", () => {
+    const schema = coachToolDefinitions.save_activities_from_image.inputSchema;
+    const row = {
+      activity_date: "2026-12-08",
+      sport: "E-Bike Ride",
+      title: "Morning commute",
+      duration_seconds: 1500,
+      distance_meters: 9000,
+      elevation_gain_meters: null,
+      avg_hr_bpm: 120,
+      max_hr_bpm: null,
+      avg_power_watts: null,
+      tss: null,
+      confirmed_distinct: null,
+    };
+    const input = {
+      image_url: "https://pub.example.r2.dev/users/a/chat-attachment/log.png",
+      source_app: "Garmin Connect",
+      activities: [row],
+    };
+
+    expect(schema.parse(input)).toEqual(input);
+    expect(schema.safeParse({ ...input, activities: [] }).success).toBe(false);
+    expect(
+      schema.safeParse({ ...input, activities: Array(61).fill(row) }).success,
+    ).toBe(false);
+    const spanning = (activityDate: string): unknown => ({
+      ...input,
+      activities: [row, { ...row, activity_date: activityDate }],
+    });
+    expect(schema.safeParse(spanning("2026-09-07")).success).toBe(true);
+    expect(schema.safeParse(spanning("2026-09-06")).success).toBe(false);
+    for (const invalid of [
+      { activity_date: "Dec 8" },
+      { sport: " " },
+      { duration_seconds: 0 },
+      { avg_hr_bpm: 400 },
+      { rpe: 5 },
+    ]) {
+      expect(
+        schema.safeParse({ ...input, activities: [{ ...row, ...invalid }] })
+          .success,
+      ).toBe(false);
+    }
+    // Nullable, not optional: OpenAI strict schemas require every nested key.
+    const withoutTitle = Object.fromEntries(
+      Object.entries(row).filter(([key]) => key !== "title"),
+    );
+    expect(
+      schema.safeParse({ ...input, activities: [withoutTitle] }).success,
+    ).toBe(false);
+  });
+
+  it("dispatches image workout saves one at a time (#700)", async () => {
+    const order: string[] = [];
+    const release: Array<() => void> = [];
+    const fetchImpl = (
+      url: RequestInfo | URL,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const body = JSON.parse(String(init?.body)) as {
+        source_app: string;
+        user_id?: string;
+      };
+      expect(String(url)).toBe(
+        "https://coach.test/api/engine/save-activities-from-image",
+      );
+      expect(body.user_id).toBeUndefined();
+      order.push(`start ${body.source_app}`);
+      return new Promise((resolve) => {
+        release.push(() => {
+          order.push(`end ${body.source_app}`);
+          resolve(
+            new Response(JSON.stringify({ saved_count: 1 }), { status: 200 }),
+          );
+        });
+      });
+    };
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const save = tools["save_activities_from_image"] as {
+      execute: (input: unknown) => Promise<unknown>;
+    };
+    const call = (sourceApp: string): Promise<unknown> =>
+      save.execute({
+        image_url: null,
+        source_app: sourceApp,
+        user_id: "spoofed",
+        activities: [],
+      });
+
+    const first = call("first");
+    const second = call("second");
+    await vi.waitFor(() => expect(order).toEqual(["start first"]));
+    release.shift()!();
+    await expect(first).resolves.toEqual({ saved_count: 1 });
+    await vi.waitFor(() =>
+      expect(order).toEqual(["start first", "end first", "start second"]),
+    );
+    release.shift()!();
+    await expect(second).resolves.toEqual({ saved_count: 1 });
+  });
+
+  it("runs the next image save after an earlier one fails", async () => {
+    let calls = 0;
+    const fetchImpl = (): Promise<Response> => {
+      calls += 1;
+      return Promise.resolve(
+        calls === 1
+          ? new Response("unavailable", { status: 503 })
+          : new Response(JSON.stringify({ saved_count: 0 }), { status: 200 }),
+      );
+    };
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const save = tools["save_activities_from_image"] as {
+      execute: (input: unknown) => Promise<unknown>;
+    };
+    const input = { image_url: null, source_app: null, activities: [] };
+
+    const failed = save.execute(input);
+    const next = save.execute(input);
+
+    await expect(failed).rejects.toThrow(/HTTP 503/);
+    await expect(next).resolves.toEqual({ saved_count: 0 });
   });
 
   it("validates and dispatches explicit activity corrections", async () => {

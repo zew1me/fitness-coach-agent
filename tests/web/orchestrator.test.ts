@@ -1037,6 +1037,43 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       expected: "I couldn't confirm the result of that action.",
     },
     {
+      scenario: "partial image workout save",
+      tool: "save_activities_from_image",
+      output: {
+        status: "processed",
+        saved_count: 3,
+        duplicate_count: 1,
+        invalid_count: 2,
+        failed_count: 1,
+      },
+      outputCallId: "call-1",
+      expected:
+        "I saved 3 workouts from your image; 1 workout was already logged; 2 workouts could not be saved; I couldn't confirm 1 workout.",
+    },
+    {
+      scenario: "image workouts that were all logged already",
+      tool: "save_activities_from_image",
+      output: {
+        status: "processed",
+        saved_count: 0,
+        duplicate_count: 2,
+        invalid_count: 0,
+        failed_count: 0,
+      },
+      outputCallId: "call-1",
+      expected:
+        "I saved 0 workouts from your image; 2 workouts were already logged.",
+    },
+    {
+      scenario: "failed image workout save",
+      tool: "save_activities_from_image",
+      output:
+        "An error occurred while running the tool. Please try again. Error: HTTP 503",
+      outputCallId: "call-1",
+      expected:
+        "I couldn't confirm whether the workouts from your image were saved.",
+    },
+    {
       scenario: "pending activity correction",
       tool: "update_activity",
       output: undefined,
@@ -1148,6 +1185,10 @@ describe("streamCoachTurn model ladder and rate limits", () => {
         expect(text).not.toContain("I'll keep track of that information");
       } else if (tool === "analyze_aerobic_decoupling") {
         expect(text).not.toContain("I've analyzed the aerobic decoupling data");
+      } else if (tool === "save_activities_from_image") {
+        expect(text.includes("I saved")).toBe(
+          !expected.startsWith("I couldn't"),
+        );
       } else if (expected.startsWith("I couldn't")) {
         expect(text).not.toContain("I modeled your fitness");
       }
