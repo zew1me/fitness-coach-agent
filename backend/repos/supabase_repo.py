@@ -818,8 +818,25 @@ class SupabaseRepository:
             user_id, date_column="activity_date", start=start, end=end
         )
 
+    async def list_activities_by_image_row_date(
+        self, user_id: str, *, source: str, start: date, end: date
+    ) -> list[Activity]:
+        """Every ``source`` activity whose stored image row is dated in ``[start, end]``.
+
+        A date correction moves ``activity_date`` but keeps ``raw_extraction.image_row`` as
+        read from the image, so this finds an imported row by the date the image showed.
+        Paged like ``list_every_activity_between``.
+        """
+        return await self._read_every_activity(
+            user_id,
+            date_column="raw_extraction->image_row->>activity_date",
+            start=start,
+            end=end,
+            source=source,
+        )
+
     async def _read_every_activity(
-        self, user_id: str, *, date_column: str, start: date, end: date
+        self, user_id: str, *, date_column: str, start: date, end: date, source: str | None = None
     ) -> list[Activity]:
         client = self._require_client()
         activities: list[Activity] = []
@@ -834,6 +851,8 @@ class SupabaseRepository:
                 .order("id")
                 .limit(500)
             )
+            if source is not None:
+                query = query.eq("source", source)
             if cursor is not None:
                 query = query.gt("id", str(cursor))
             rows = (await query.execute()).data or []

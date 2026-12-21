@@ -55,6 +55,30 @@ async def test_reads_every_dated_activity_past_a_server_row_cap(server_cap) -> N
     assert len(requests) == (len(rows) + server_cap - 1) // server_cap + 1
 
 
+async def test_finds_imports_by_the_date_their_image_row_shows() -> None:
+    imported = {**_row(7), "activity_date": "2026-11-20", "source": "screenshot_extract"}
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        params = request.url.params
+        assert params["user_id"] == "eq.athlete-1"
+        assert params["source"] == "eq.screenshot_extract"
+        assert params.get_list("raw_extraction->image_row->>activity_date") == [
+            "gte.2026-12-01",
+            "lte.2026-12-14",
+        ]
+        assert "activity_date" not in params
+        return httpx.Response(200, json=[] if "id" in params else [imported])
+
+    activities = await _repo(respond).list_activities_by_image_row_date(
+        "athlete-1", source="screenshot_extract", start=START, end=END
+    )
+
+    assert [activity.id for activity in activities] == [imported["id"]]
+    assert requests[-1].url.params["id"] == "gt." + imported["id"]
+
+
 async def test_a_nonadvancing_cursor_fails_instead_of_looping() -> None:
     repo = _repo(lambda _: httpx.Response(200, json=[_row(1)]))
     with pytest.raises(ValueError, match="cursor did not advance"):

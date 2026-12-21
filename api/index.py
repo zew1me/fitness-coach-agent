@@ -158,6 +158,7 @@ from backend.services.goal_service import (
     UnknownGoalActionError,
 )
 from backend.services.image_activities import (
+    IMAGE_ACTIVITY_SOURCE,
     SaveActivitiesFromImageRequest,
     activity_brief,
     build_image_activity,
@@ -3764,6 +3765,21 @@ async def save_activity_from_text(
     )
 
 
+async def _image_duplicate_candidates(user_id: str, *, start: date, end: date) -> list[Activity]:
+    """Activities dated in the batch's range, plus earlier imports whose image row is.
+
+    A date correction moves a saved row but keeps the image row it was read from, so a
+    lookup by current date alone would miss an exact replay of it and save it again.
+    """
+    dated, imported = await asyncio.gather(
+        repo.list_every_activity_between(user_id, start=start, end=end),
+        repo.list_activities_by_image_row_date(
+            user_id, source=IMAGE_ACTIVITY_SOURCE, start=start, end=end
+        ),
+    )
+    return list({activity.id: activity for activity in [*dated, *imported]}.values())
+
+
 def _image_object_key(user_id: str, image_url: str | None) -> str | None:
     if not image_url:
         return None
@@ -3824,9 +3840,9 @@ async def save_activities_from_image(
     dates = [row.activity_date for row in payload.activities]
     # A missing candidate would read as proof that a row is new, so read every one.
     existing = await _activity_repo_call(
-        repo.list_every_activity_between(user_id, start=min(dates), end=max(dates)),
+        _image_duplicate_candidates(user_id, start=min(dates), end=max(dates)),
         detail="Failed to load activities.",
-        log_message=f"list_every_activity_between failed for user_id={user_id}",
+        log_message=f"image duplicate candidates failed for user_id={user_id}",
     )
     image_object_key = _image_object_key(user_id, payload.image_url)
     results, to_save = _prepare_image_rows(

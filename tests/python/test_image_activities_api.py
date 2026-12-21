@@ -46,6 +46,19 @@ class ImageRepo:
         self.range_requests.append((start, end))
         return [a for a in self.activities if start <= a.activity_date <= end]
 
+    async def list_activities_by_image_row_date(
+        self, user_id: str, *, source: str, start: date, end: date
+    ) -> list[Activity]:
+        assert user_id == USER
+        return [
+            a
+            for a in self.activities
+            if a.source == source
+            and start.isoformat()
+            <= (a.raw_extraction or {}).get("image_row", {}).get("activity_date", "")
+            <= end.isoformat()
+        ]
+
     async def get_athlete_profile(self, user_id: str) -> AthleteProfile:
         return AthleteProfile(user_id=user_id, resting_hr_bpm=50, max_hr_bpm=190)
 
@@ -214,6 +227,26 @@ async def test_repeating_the_same_call_saves_nothing_new(image_repo) -> None:
     # Only the call that saved a scored row refreshes training load.
     assert "load_rebuild" not in second.json()
     assert len(image_repo.load_refreshes) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_replay_finds_a_saved_row_whose_date_was_corrected(image_repo) -> None:
+    payload = {
+        "image_url": f"{PUBLIC_BASE}/{IMAGE_KEY}",
+        "source_app": None,
+        "activities": [image_row(sport="Run", duration_seconds=1800)],
+    }
+
+    first = await save(payload)
+    # The athlete then moves the saved run to a day outside the batch's date range.
+    corrected = image_repo.created[0].model_copy(update={"activity_date": DAY - timedelta(days=5)})
+    image_repo.activities.append(corrected)
+    replay = await save(payload)
+
+    assert first.json()["saved_count"] == 1
+    assert [r["status"] for r in replay.json()["results"]] == ["duplicate"]
+    assert replay.json()["results"][0]["existing_activity"]["id"] == "new-1"
+    assert len(image_repo.created) == 1
 
 
 @pytest.mark.asyncio
