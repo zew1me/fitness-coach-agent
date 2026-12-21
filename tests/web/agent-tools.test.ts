@@ -865,7 +865,7 @@ describe("coachToolDefinitions engine routing", () => {
     await expect(second).resolves.toEqual({ saved_count: 1 });
   });
 
-  it("runs the next image save after an earlier one fails", async () => {
+  it("blocks the next image save if an earlier outcome is unknown", async () => {
     let calls = 0;
     const fetchImpl = (): Promise<Response> => {
       calls += 1;
@@ -889,7 +889,8 @@ describe("coachToolDefinitions engine routing", () => {
     const next = save.execute(input);
 
     await expect(failed).rejects.toThrow(/HTTP 503/);
-    await expect(next).resolves.toEqual({ saved_count: 0 });
+    await expect(next).rejects.toThrow(/earlier save could not be confirmed/);
+    expect(calls).toBe(1);
   });
 
   it("validates and dispatches explicit activity corrections", async () => {

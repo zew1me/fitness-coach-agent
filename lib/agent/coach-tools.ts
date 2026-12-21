@@ -327,7 +327,13 @@ function saveActivitiesFromImage(
 ): Promise<unknown> {
   const previous = imageSaveQueues.get(context) ?? Promise.resolve();
   const save = previous
-    .catch(() => undefined)
+    .catch(() => {
+      // A timeout can leave writes running server-side. Do not start another batch
+      // against an unknown outcome in the same turn.
+      throw new Error(
+        "This image batch was not attempted because an earlier save could not be confirmed.",
+      );
+    })
     .then(() =>
       postEngine(
         context,
