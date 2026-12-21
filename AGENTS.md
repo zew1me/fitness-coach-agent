@@ -273,6 +273,10 @@ The legacy `chat_messages.content` text mirror and the separate `chat_attachment
 
 See [docs/COMPACTION_DESIGN.md](docs/COMPACTION_DESIGN.md).
 
+#### History search (#637)
+
+The lead coach exposes a read-only `search_chat_history` tool (`POST /api/engine/search-chat-history`) for parameterized search over the authenticated athlete's own `chat_messages` text parts. Athlete identity comes strictly from `require_user_context()`, `persona` is bound server-side from the tool context (`lead_coach`), and results are capped by rows (default 10, max 20), excerpt/total characters (500 / 4,000), and scan window (1,000 messages) with explicit quoted-history framing. See [docs/COMPACTION_DESIGN.md](docs/COMPACTION_DESIGN.md#transcript-recall-637).
+
 ### Storage
 
 Cloudflare R2 via S3-compatible API, kept behind the backend (#98). `POST /api/chat/attachments/presign` validates the content type and reserves a user-scoped object key; it mints no storage-signed URL (`upload_url` is always empty, kept only for wire compatibility). The client then sends the bytes to the `POST /api/chat/attachments/upload` proxy, which writes to R2 with server-side credentials, so R2 bucket CORS stays unconfigured. Do not reintroduce a browser-direct presigned upload without configuring exact R2 CORS origins (see `BOOTSTRAP.md`). The returned `public_url` should be the canonical reference used everywhere downstream.

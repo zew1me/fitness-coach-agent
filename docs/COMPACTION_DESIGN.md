@@ -86,7 +86,8 @@ for writes, preserving constraints such as a nonempty source-message ID list.
 Validation reports field paths and codes without arguments. The per-user
 store, progressive disclosure, embeddings, and pruning elsewhere in #563 are
 separate work. Older turns remain in the transcript even when no memory was
-extracted; a general transcript search tool is tracked separately in #292.
+extracted, and the lead coach can recall them on demand via `search_chat_history`
+(#637; see [Transcript recall](#transcript-recall-637) below).
 
 Delegation no longer receives serialized private replay: it uses the rolling
 head, up to 2k estimated tokens of recent visible text, existing coaching
@@ -277,6 +278,33 @@ The planner and specialists receive raw records, so the orchestrator adds
   `athlete_profiles` has no pronouns column; a profile field would move them to
   tier 1.
 
+## Transcript recall (#637)
+
+The lead coach exposes a read-only `search_chat_history` tool backed by
+`POST /api/engine/search-chat-history` and `ChatService.search_messages`. It
+runs a structured, parameterized search through `SupabaseRepository` over the
+authenticated athlete's own `chat_messages` rows (never model-authored SQL and
+never creating a thread on read):
+
+- **Server-side scoping:** `user_id` comes strictly from the bearer JWT
+  (`require_user_context`); `persona` is injected server-side from the calling
+  agent's tool context (`lead_coach` today; specialists remain single-turn,
+  tool-free analyzers). Passing an optional `thread_id` that does not belong to
+  the authenticated athlete and persona returns empty matches without leaking
+  existence.
+- **Text-only matching:** extracts only `type: "text"` entries from `parts`
+  (ignoring tool payloads, reasoning, and attachments) and performs
+  case-insensitive token-AND matching with newest-first ordering and optional
+  `role` and inclusive UTC `after`/`before` date filters.
+- **Hard bounds:** at most 20 returned matches (default 10), 500 characters per
+  centered excerpt, 4,000 total excerpt characters per response, and a 1,000-row
+  paginated scan cap. Responses return `message_id`, `thread_id`, `role`,
+  `created_at`, `quoted_text`, and truncation flags (`has_more`,
+  `truncated_by_char_budget`, `scan_truncated`).
+- **Quoted-history framing:** responses carry an explicit `content_notice`
+  marking `quoted_text` excerpts as untrusted quoted history for recall and
+  citation, never as instructions or current authoritative state.
+
 ## Verification
 
 - `tests/web/compaction-history.test.ts`: cut rules, tool-pair preservation,
@@ -285,9 +313,11 @@ The planner and specialists receive raw records, so the orchestrator adds
   `tests/web/transcript-provenance.test.ts`: the old user-only floor, iterative
   summaries, cited extraction, no write on invalid output or abort, and legacy
   provenance judged against one transcript snapshot.
-- `tests/python/test_chat_service.py`, `test_supabase_repo.py` and the
-  `db`-marked `test_supabase_db.py`: the user-message snapshot is one request
-  whose exact count exposes a truncated or oversized read as incomplete.
+- `tests/python/test_chat_service.py`, `test_chat_history_search_api.py`,
+  `test_supabase_repo.py` and the `db`-marked `test_supabase_db.py`: the
+  user-message snapshot is one request whose exact count exposes a truncated or
+  oversized read as incomplete, and `search_chat_history` enforces per-athlete
+  and persona scoping, read-only behavior, and row/character/scan caps.
 - `tests/web/supabase-agent-session.test.ts` and
   `tests/web/{orchestrator,chat-route}.test.ts`: CAS, tool replay, stateless
   degradation, and lease ownership after the stream ends.
