@@ -33,6 +33,8 @@ def _api_error(code: str | None) -> PostgRESTAPIError:
         ("23503", 422),  # foreign_key_violation → other class 23 → client fault
         ("23514", 422),  # check_violation → other class 23 → client fault
         ("PGRST205", 503),  # schema-cache miss → outage
+        ("PGRST202", 503),  # RPC missing from the schema cache (#703) → not client input
+        ("42703", 503),  # undefined_column (#703) → not client input
         ("42501", 503),  # insufficient_privilege → not a client-input fault
         (None, 503),  # missing code → treat as outage
     ],
@@ -63,6 +65,50 @@ async def test_postgrest_handler_escapes_control_characters_in_logged_path(
 
     assert "/chat\\r\\nforged" in caplog.text
     assert "/chat\r\nforged" not in caplog.text
+
+
+def _api_error_with_message(code: str, message: str) -> PostgRESTAPIError:
+    return PostgRESTAPIError({"message": message, "code": code, "hint": None, "details": None})
+
+
+# The two errors from #703, as PostgREST reported them while a preview deployment ran
+# ahead of its migrations.
+_MISSING_RPC = _api_error_with_message(
+    "PGRST202",
+    "Could not find the function public.record_cycling_ftp(p_effective_from, p_ftp_watts, "
+    "p_user_id) in the schema cache",
+)
+_MISSING_COLUMN = _api_error_with_message(
+    "42703", "column load_rebuild_pending.generation does not exist"
+)
+
+
+@pytest.mark.parametrize("exc", [_MISSING_RPC, _MISSING_COLUMN], ids=["rpc", "column"])
+async def test_postgrest_handler_names_schema_drift_as_the_likely_cause(
+    exc: PostgRESTAPIError, caplog: pytest.LogCaptureFixture
+) -> None:
+    request = cast(Request, cast(object, SimpleNamespace(url=SimpleNamespace(path="/api/x"))))
+
+    with caplog.at_level(logging.ERROR, logger=api_index.logger.name):
+        response = await api_index._handle_postgrest_error(request, exc)
+
+    assert response.status_code == 503
+    assert "schema drift" in caplog.text
+    assert "supabase/migrations" in caplog.text
+
+
+@pytest.mark.parametrize("code", ["PGRST000", "42501", None])
+async def test_postgrest_handler_does_not_call_other_outages_schema_drift(
+    code: str | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    request = cast(Request, cast(object, SimpleNamespace(url=SimpleNamespace(path="/api/x"))))
+
+    with caplog.at_level(logging.ERROR, logger=api_index.logger.name):
+        response = await api_index._handle_postgrest_error(request, _api_error(code))
+
+    assert response.status_code == 503
+    assert "PostgREST error path=/api/x" in caplog.text
+    assert "schema drift" not in caplog.text
 
 
 class _RaisingQuery:
@@ -130,3 +176,43 @@ class TestUnwrappedEndpointCoveredByHandler:
         )
         response = await _post_confirm_threshold()
         assert response.status_code == 503
+
+
+@pytest.mark.usefixtures("as_user")
+async def test_record_cycling_ftp_reports_missing_rpc_as_unavailable_without_leaking_it(
+    monkeypatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#703: the RPC is absent from the connected database, so nothing can be saved.
+
+    The athlete gets a generic 503, never the SQL detail, and the log says why.
+    """
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    class _MissingRpcClient:
+        def table(self, name: str) -> Any:
+            raise AssertionError(f"unexpected table read: {name}")
+
+        def rpc(self, name: str, params: dict[str, object]) -> _RaisingQuery:
+            calls.append((name, params))
+            return _RaisingQuery(_MISSING_RPC)
+
+    monkeypatch.setattr(api_index.repo, "_require_client", _MissingRpcClient)
+    transport = ASGITransport(app=api_index.app, raise_app_exceptions=False)
+
+    with caplog.at_level(logging.ERROR, logger=api_index.logger.name):
+        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/engine/record-cycling-ftp",
+                json={"ftp_watts": 235, "effective_from": "2026-12-13"},
+            )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Service temporarily unavailable."}
+    assert calls == [
+        (
+            "record_cycling_ftp",
+            {"p_user_id": "athlete-1", "p_ftp_watts": 235, "p_effective_from": "2026-12-13"},
+        )
+    ]
+    assert "path=/api/engine/record-cycling-ftp code=PGRST202" in caplog.text
+    assert "schema drift" in caplog.text

@@ -772,6 +772,44 @@ async def test_get_latest_load_rejects_stale_snapshot_when_refresh_is_incomplete
     rebuild.assert_awaited_once()
 
 
+class _MissingGenerationColumnQuery(FakeTableQuery):
+    """The pending-marker read on a database without `20261212201630` (#703)."""
+
+    async def execute(self) -> FakeResponse:
+        raise PostgRESTAPIError(
+            {
+                "message": "column load_rebuild_pending.generation does not exist",
+                "code": "42703",
+                "hint": None,
+                "details": None,
+            }
+        )
+
+
+@pytest.mark.asyncio
+async def test_get_latest_load_reports_unavailable_when_rebuild_schema_is_missing(
+    monkeypatch,
+) -> None:
+    # A raw PostgRESTAPIError would 503 the whole athlete summary; unavailable load lets
+    # the summary degrade to `current_load: null` instead.
+    client = FakeSupabaseClient(daily_load_snapshot_rows=[_daily_load_snapshot_row(ctl=60)])
+    table = client.table
+    monkeypatch.setattr(
+        client,
+        "table",
+        lambda name: (
+            _MissingGenerationColumnQuery([]) if name == "load_rebuild_pending" else table(name)
+        ),
+    )
+    repo = SupabaseRepository(client=client)
+
+    with pytest.raises(TrainingLoadUnavailableError) as error:
+        await repo.get_latest_load("athlete-1")
+
+    assert isinstance(error.value.__cause__, PostgRESTAPIError)
+    assert error.value.__cause__.code == "42703"
+
+
 @pytest.mark.asyncio
 async def test_get_latest_load_returns_none_when_no_history_or_pending_work() -> None:
     repo = SupabaseRepository(client=FakeSupabaseClient())
