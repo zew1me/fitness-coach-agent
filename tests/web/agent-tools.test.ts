@@ -893,6 +893,54 @@ describe("coachToolDefinitions engine routing", () => {
     expect(calls).toBe(1);
   });
 
+  it("allows a corrected image save in the same context after a pre-write 4xx rejection", async () => {
+    let calls = 0;
+    const fetchImpl = (): Promise<Response> => {
+      calls += 1;
+      return Promise.resolve(
+        calls === 1
+          ? new Response("span too wide", { status: 422 })
+          : new Response(JSON.stringify({ saved_count: 2 }), { status: 200 }),
+      );
+    };
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const save = tools["save_activities_from_image"] as {
+      execute: (input: unknown) => Promise<unknown>;
+    };
+    const input = { image_url: null, source_app: null, activities: [] };
+
+    await expect(save.execute(input)).rejects.toThrow(/HTTP 422/);
+    await expect(save.execute(input)).resolves.toEqual({ saved_count: 2 });
+    expect(calls).toBe(2);
+  });
+
+  it("still blocks follow-up image saves after a 408 request timeout", async () => {
+    let calls = 0;
+    const fetchImpl = (): Promise<Response> => {
+      calls += 1;
+      return Promise.resolve(new Response("timeout", { status: 408 }));
+    };
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const save = tools["save_activities_from_image"] as {
+      execute: (input: unknown) => Promise<unknown>;
+    };
+    const input = { image_url: null, source_app: null, activities: [] };
+
+    await expect(save.execute(input)).rejects.toThrow(/HTTP 408/);
+    await expect(save.execute(input)).rejects.toThrow(
+      /earlier save could not be confirmed/,
+    );
+    expect(calls).toBe(1);
+  });
+
   it("validates and dispatches explicit activity corrections", async () => {
     const input = {
       activity_id: "e0146029-c788-4d7f-9af5-c230500279ab",

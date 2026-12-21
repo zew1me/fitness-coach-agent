@@ -320,28 +320,45 @@ function processUploadedFile(
 // started in one round would each check before the other wrote, so image saves on one
 // tool context run one at a time and a repeated row comes back as a duplicate.
 const imageSaveQueues = new WeakMap<CoachToolContext, Promise<unknown>>();
+const unconfirmedImageSaves = new WeakSet<CoachToolContext>();
+
+function isConfirmedNoWriteError(error: unknown): boolean {
+  return (
+    error instanceof EngineResponseError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408
+  );
+}
 
 function saveActivitiesFromImage(
   input: unknown,
   context: CoachToolContext,
 ): Promise<unknown> {
   const previous = imageSaveQueues.get(context) ?? Promise.resolve();
-  const save = previous
-    .catch(() => {
-      // A timeout can leave writes running server-side. Do not start another batch
-      // against an unknown outcome in the same turn.
+  const save = previous.then(() => {
+    if (unconfirmedImageSaves.has(context)) {
+      // A timeout, network error or 5xx can leave writes running server-side. Do not
+      // start another batch against an unknown outcome in the same turn.
       throw new Error(
         "This image batch was not attempted because an earlier save could not be confirmed.",
       );
-    })
-    .then(() =>
-      postEngine(
-        context,
-        "/api/engine/save-activities-from-image",
-        engineInput(input),
-      ),
-    );
-  imageSaveQueues.set(context, save);
+    }
+    return postEngine(
+      context,
+      "/api/engine/save-activities-from-image",
+      engineInput(input),
+    ).catch((error: unknown) => {
+      if (!isConfirmedNoWriteError(error)) {
+        unconfirmedImageSaves.add(context);
+      }
+      throw error;
+    });
+  });
+  imageSaveQueues.set(
+    context,
+    save.catch(() => undefined),
+  );
   return save;
 }
 
