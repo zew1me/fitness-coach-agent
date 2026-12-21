@@ -450,7 +450,7 @@ def test_same_key_reread_holds_a_changed_transcription_until_clarified(change) -
     saved = build_image_activity(
         original, user_id=USER, source_app=None, image_object_key=key
     ).model_copy(update={"id": "saved"})
-    retry = row(sport="running", duration_seconds=1800, **change)
+    retry = original.model_copy(update={"sport": "running", **change})
 
     [held] = plan_image_rows([retry], [saved], today=TODAY, image_object_key=key)
     assert held.status == "needs_confirmation"
