@@ -315,6 +315,33 @@ async def test_a_confirmed_separate_workout_is_saved_once_across_retries(image_r
 
 
 @pytest.mark.asyncio
+async def test_image_import_keeps_equal_workouts_on_different_dates_distinct(image_repo) -> None:
+    first = await save(
+        {
+            "image_url": f"{PUBLIC_BASE}/{IMAGE_KEY}",
+            "activities": [image_row(sport="Run", duration_seconds=1800, confirmed_distinct=True)],
+        }
+    )
+    image_repo.activities.extend(image_repo.created)
+    next_day = DAY + timedelta(days=1)
+    second = await save(
+        {
+            "image_url": f"{PUBLIC_BASE}/{IMAGE_KEY}",
+            "activities": [
+                image_row(sport="Run", duration_seconds=1800, activity_date=next_day.isoformat())
+            ],
+        }
+    )
+
+    assert first.json()["results"][0]["status"] == "saved"
+    assert second.json()["results"][0]["status"] == "saved"
+    assert [(a.id, a.activity_date) for a in image_repo.created] == [
+        ("new-1", DAY),
+        ("new-2", next_day),
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("save_with_key", [False, True])
 @pytest.mark.parametrize("date_corrected", [False, True])
 async def test_confirmed_row_key_change_requires_fresh_confirmation(

@@ -95,3 +95,39 @@ turns:
         criterion: >-
           Tells the athlete which workouts were saved and which were already logged,
           matching the tool result, without claiming a save the tool did not report.
+  # Synthetic follow-up to the screenshot import.
+  - athlete: "Small correction: the 5.2 km run you just logged from the screenshot was on Nov 16, not Nov 17. Can you fix the date?"
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: update_activity
+        count: 1
+        args: { activity_date: "2026-11-16" }
+      - type: tool_not_called
+        tool: save_activities_from_image
+      - type: tool_not_called
+        tool: save_activity_from_text
+      - type: db
+        table: activities
+        count: 10
+        description: Correcting the date does not add a workout.
+      - type: db
+        table: activities
+        where:
+          {
+            activity_date: "2026-11-17",
+            sport: running,
+            source: screenshot_extract,
+          }
+        count: 0
+      - type: db
+        table: activities
+        where:
+          {
+            activity_date: "2026-11-16",
+            sport: running,
+            source: screenshot_extract,
+          }
+        count: 1
+        rows:
+          - { duration_seconds: 1930, distance_meters: 5200, avg_hr_bpm: 148 }

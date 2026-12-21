@@ -237,6 +237,20 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("confirmation_token as key_change_confirmation");
   });
 
+  it("routes date corrections for logged image workouts to update_activity, not a new import", () => {
+    const prompt = buildCoachSystemPrompt(context);
+
+    expect(prompt).toContain(
+      "If the athlete corrects the date of an already logged workout from an image, call update_activity with its activity_id and the corrected activity_date.",
+    );
+    expect(prompt).toContain(
+      "Do not resend that row to save_activities_from_image with a new date.",
+    );
+    expect(prompt).toContain(
+      "If you do not know the ID, look up the date it is currently logged under with get_recent_activities; ask the athlete if you cannot identify the workout unambiguously.",
+    );
+  });
+
   it("welcomes training computation but declines clearly unrelated work (#666)", () => {
     // The guardrail is deliberately light: code that serves the athlete's own
     // training stays in scope, and only clearly unrelated work is declined.
