@@ -438,7 +438,7 @@ export const coachToolDefinitions = {
     "Save workouts you read from an image the athlete sent (a screenshot of a training log, calendar or activity list), one row per workout, " +
       `all rows in one call unless they exceed ${IMAGE_ACTIVITY_MAX_ROWS} rows or a ${IMAGE_ACTIVITY_MAX_SPAN_DAYS}-day span, which need one call per batch. ` +
       "Copy only values the image shows: activity_date as the local YYYY-MM-DD, the sport label as shown, and null for anything not shown; never estimate a metric. " +
-      "Each row needs a duration or a distance. Pass image_url when the extracted image content gives one, and source_app when the image names the app. " +
+      "Each row needs a duration or a distance. Copy the extracted image_object_key into image_url when provided; otherwise pass null, and source_app when the image names the app. " +
       "No lookup is needed first: the engine skips rows already in the training log. " +
       "Each result says saved, duplicate (already logged; nothing written), invalid (not saved, with a reason) or failed (not confirmed saved; a retry is safe because a saved row comes back as a duplicate). " +
       "Set confirmed_distinct true only for a row the athlete confirmed is a separate workout after it came back as a duplicate.",

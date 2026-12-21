@@ -2224,7 +2224,7 @@ class ProcessUploadedFileRequest(BaseModel):
 @app.post("/api/engine/analyze-screenshot")
 async def analyze_screenshot_endpoint(
     payload: AnalyzeScreenshotRequest,
-    _: UserContext = Depends(require_user_context),
+    user_context: UserContext = Depends(require_user_context),
 ) -> Mapping[str, object]:
     from backend.services.screenshot import analyze_screenshot
 
@@ -2233,6 +2233,10 @@ async def analyze_screenshot_endpoint(
         "screenshot_type": result.screenshot_type,
         "data": result.data,
         "raw_response": result.raw_response,
+        "image_object_key": verified_image_object_key(
+            user_context.user_id,
+            r2_service.resolve_object_key(object_key="", public_url=payload.image_url),
+        ),
     }
 
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
+from re import fullmatch
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -106,7 +107,9 @@ def verified_image_object_key(user_id: str, resolved_key: str | None) -> str | N
     """
     if not resolved_key or not resolved_key.startswith(f"users/{user_id}/"):
         return None
-    if any(segment in {"", ".", ".."} for segment in resolved_key.split("/")):
+    if not fullmatch(r"[a-zA-Z0-9_./-]+", resolved_key) or any(
+        segment in {"", ".", ".."} for segment in resolved_key.split("/")
+    ):
         return None
     return resolved_key
 

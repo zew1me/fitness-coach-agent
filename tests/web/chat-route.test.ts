@@ -649,7 +649,7 @@ describe("app/api/chat route model context", () => {
     expect(enriched[0]?.parts).toContainEqual({
       type: "text",
       text:
-        "Extracted image content from fitness-chart.png (training_load_chart; image_url=https://example.com/fitness-chart.png):\n" +
+        "Extracted image content from fitness-chart.png (training_load_chart):\n" +
         JSON.stringify(
           {
             date_range: { end: "2026-04-26", start: "2026-04-20" },
@@ -664,7 +664,7 @@ describe("app/api/chat route model context", () => {
     });
   });
 
-  it("names a stored image's URL but never inlines a data URL", async () => {
+  it("includes an engine-validated key but never a client-supplied URL", async () => {
     const image = (
       filename: string,
       url: string,
@@ -679,22 +679,33 @@ describe("app/api/chat route model context", () => {
         id: "message-with-images",
         parts: [
           { text: "Save these.", type: "text" as const },
-          image("log.png", "https://pub.example.r2.dev/users/a/log.png"),
+          image(
+            "log.png",
+            "https://pub.example.r2.dev/users/a/log.png?token=hidden",
+          ),
           image("inline.png", "data:image/png;base64,iVBORw0KGgo="),
         ],
         role: "user" as const,
       },
     ];
 
-    const enriched = await appendImageExtractionsToMessages(messages, () =>
-      Promise.resolve({ data: {}, screenshot_type: "unknown" }),
+    const enriched = await appendImageExtractionsToMessages(
+      messages,
+      ({ filename }) =>
+        Promise.resolve({
+          data: {},
+          screenshot_type: "unknown",
+          ...(filename === "log.png"
+            ? { image_object_key: "users/a/log.png" }
+            : {}),
+        }),
     );
     const texts = enriched[0]!.parts.flatMap((part) =>
       part.type === "text" ? [part.text] : [],
     );
 
     expect(texts).toContain(
-      "Extracted image content from log.png (unknown; image_url=https://pub.example.r2.dev/users/a/log.png):\n{}",
+      "Extracted image content from log.png (unknown; image_object_key=users/a/log.png):\n{}",
     );
     expect(texts).toContain(
       "Extracted image content from inline.png (unknown):\n{}",

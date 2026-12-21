@@ -8,6 +8,7 @@ const EXTRACTED_IMAGE_PREFIX = "Extracted image content from ";
 type ImageExtraction = {
   data: unknown;
   screenshot_type: string;
+  image_object_key?: string;
 };
 
 type ImageExtractionRequest = {
@@ -89,18 +90,15 @@ function hasExtractionForFilename(
   });
 }
 
-// The model sees an attached image but not its address, so the stored upload's URL is
-// named here for save_activities_from_image to record as provenance (#700). Inline data
-// URLs (eval attachments) are left out: they are the image itself, not a reference.
-function imageReference(imageUrl: string): string {
-  return /^https?:\/\//i.test(imageUrl) ? `; image_url=${imageUrl}` : "";
-}
-
 function extractedImageText(
   image: ImageExtractionRequest,
   extraction: ImageExtraction,
 ): string {
-  return `${EXTRACTED_IMAGE_PREFIX}${image.filename} (${extraction.screenshot_type}${imageReference(image.imageUrl)}):\n${JSON.stringify(
+  // Include only the engine-validated object key, never the client attachment URL.
+  const reference = extraction.image_object_key
+    ? `; image_object_key=${extraction.image_object_key}`
+    : "";
+  return `${EXTRACTED_IMAGE_PREFIX}${image.filename} (${extraction.screenshot_type}${reference}):\n${JSON.stringify(
     extraction.data,
     null,
     2,

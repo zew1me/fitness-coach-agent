@@ -418,8 +418,8 @@ shipped groundwork from planned behaviour.
 ### Workouts read from an image (#700)
 
 The lead coach sees an attached image as `input_image` and as the `analyze-screenshot`
-extraction text, whose header also names the stored upload's `image_url` (never an inline
-`data:` URL). To log the workouts an image shows, it calls `save_activities_from_image`
+extraction text, whose header may include an engine-validated `image_object_key` (never
+the client-supplied URL). To log the workouts an image shows, it calls `save_activities_from_image`
 with the rows it read. `POST /api/engine/save-activities-from-image`
 (`backend/services/image_activities.py`) never re-reads the image: it validates each row,
 skips one that matches an active activity on the same date (same sport bucket, or either
