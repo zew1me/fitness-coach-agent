@@ -14,7 +14,8 @@ already holds a compatible workout on the same date. The row is saved only when 
 metric both sides carry shows it is clearly a different session, or when the athlete has
 confirmed it is a separate workout. An exact replay of a confirmed row is still skipped.
 When one save lacks an image key, an equal confirmed row is ambiguous, not an exact
-replay. Defer the write until the athlete clarifies whether it is another workout.
+replay. A changed transcription on the same image with the same core measurements
+is also ambiguous. Defer those writes until the athlete clarifies.
 """
 
 from __future__ import annotations
@@ -193,19 +194,45 @@ def _is_exact_replay(
     )
 
 
-def _key_change_ambiguity(
+def _same_key_reread(row: ImageActivityRow, activity: Activity, image_key: str | None) -> bool:
+    stored = (activity.raw_extraction or {}).get("image_row")
+    if (
+        image_key is None
+        or activity.source_file_key != image_key
+        or activity.source != IMAGE_ACTIVITY_SOURCE
+        or not isinstance(stored, dict)
+        or stored.get("activity_date") != row.activity_date.isoformat()
+        or not isinstance(sport := stored.get("sport"), str)
+        or _replay_sport_key(sport) != _replay_sport_key(row.sport)
+        or _same_image_row(row, stored)
+    ):
+        return False
+    comparable = [
+        (incoming, stored[field])
+        for field, incoming in (
+            ("duration_seconds", row.duration_seconds),
+            ("distance_meters", row.distance_meters),
+        )
+        if incoming is not None and stored.get(field) is not None
+    ]
+    return bool(comparable) and all(incoming == prior for incoming, prior in comparable)
+
+
+def _ambiguous_replay(
     row: ImageActivityRow, candidates: Sequence[Activity], image_object_key: str | None
 ) -> ImageRowDecision | None:
-    # An equal row with one missing key can be a replay or an additional workout.
-    # Its values are evidence to ask, never evidence to report a duplicate.
-    possible = [
+    rereads = [a for a in candidates if _same_key_reread(row, a, image_object_key)]
+    # An equal confirmed row with one missing key can be a replay or an additional workout.
+    key_changes = [
         activity
         for activity in candidates
-        if activity.source == IMAGE_ACTIVITY_SOURCE
+        if row.confirmed_distinct
+        and activity.source == IMAGE_ACTIVITY_SOURCE
         and (activity.source_file_key is None) != (image_object_key is None)
         and (raw := activity.raw_extraction or {}).get("athlete_confirmed_distinct") is True
         and _same_image_row(row, raw.get("image_row"))
     ]
+    possible = rereads + key_changes
     if not possible:
         return None
     # Scope the coach's confirmation to this row, incoming key and set of possible
@@ -214,11 +241,15 @@ def _key_change_ambiguity(
     candidates_by_id = sorted((str(a.id), a.source_file_key) for a in possible)
     state = dumps([image_object_key, values, candidates_by_id], sort_keys=True)
     confirmation_token = sha256(state.encode()).hexdigest()
-    if row.key_change_confirmation == confirmation_token:
+    if row.confirmed_distinct and row.key_change_confirmation == confirmation_token:
         return None
     return ImageRowDecision(
         "needs_confirmation",
-        reason="The image reference changed and this may be an already logged workout.",
+        reason=(
+            "The same image has a similar saved row with different details."
+            if rereads
+            else "The image reference changed and this may be an already logged workout."
+        ),
         existing=possible[0],
         confirmation_token=confirmation_token,
     )
@@ -326,6 +357,8 @@ def plan_image_rows(
         if index not in invalid and index not in matches and not row.confirmed_distinct
     }
     matches.update(_assign_one_to_one(heuristic_options))
+    matched_ids = {str(a.id) for a in matches.values()}
+    unclaimed = [a for a in remaining_candidates if str(a.id) not in matched_ids]
 
     decisions = []
     for index, row in enumerate(rows):
@@ -334,11 +367,7 @@ def plan_image_rows(
         elif index in matches:
             decisions.append(ImageRowDecision("duplicate", existing=matches[index]))
         else:
-            ambiguity = (
-                _key_change_ambiguity(row, candidates, image_object_key)
-                if row.confirmed_distinct
-                else None
-            )
+            ambiguity = _ambiguous_replay(row, unclaimed, image_object_key)
             decisions.append(ambiguity or ImageRowDecision("save"))
     return decisions
 

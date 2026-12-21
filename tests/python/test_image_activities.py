@@ -419,32 +419,54 @@ def test_canonical_replays_still_match_one_to_one() -> None:
 
 
 @pytest.mark.parametrize(
-    ("saved_sport", "retry_sport", "saved_title", "retry_title"),
-    [
-        ("Run", "running", "Morning run", "Evening run"),
-        ("Soccer", "Tennis", None, None),
-        ("Mystery session", "Other session", None, None),
-    ],
+    ("saved_sport", "retry_sport"),
+    [("Soccer", "Tennis"), ("Mystery session", "Other session")],
 )
 def test_same_image_does_not_hide_rows_with_different_evidence(
-    saved_sport: str, retry_sport: str, saved_title: str | None, retry_title: str | None
+    saved_sport: str, retry_sport: str
 ) -> None:
     key = "users/athlete-1/image.png"
     saved = build_image_activity(
-        row(sport=saved_sport, title=saved_title, duration_seconds=1800),
+        row(sport=saved_sport, duration_seconds=1800),
         user_id=USER,
         source_app=None,
         image_object_key=key,
     ).model_copy(update={"id": "saved"})
 
     [decision] = plan_image_rows(
-        [row(sport=retry_sport, title=retry_title, duration_seconds=1800)],
+        [row(sport=retry_sport, duration_seconds=1800)],
         [saved],
         today=TODAY,
         image_object_key=key,
     )
 
     assert decision.status == "save"
+
+
+@pytest.mark.parametrize("change", [{"title": "Evening run"}, {"avg_hr_bpm": 150}])
+def test_same_key_reread_holds_a_changed_transcription_until_clarified(change) -> None:
+    key = "users/athlete-1/image.png"
+    original = row(sport="Run", title="Morning run", duration_seconds=1800)
+    saved = build_image_activity(
+        original, user_id=USER, source_app=None, image_object_key=key
+    ).model_copy(update={"id": "saved"})
+    retry = row(sport="running", duration_seconds=1800, **change)
+
+    [held] = plan_image_rows([retry], [saved], today=TODAY, image_object_key=key)
+    assert held.status == "needs_confirmation"
+    assert held.existing is saved
+    assert held.confirmation_token is not None
+
+    confirmed = retry.model_copy(
+        update={"confirmed_distinct": True, "key_change_confirmation": held.confirmation_token}
+    )
+    [allowed] = plan_image_rows([confirmed], [saved], today=TODAY, image_object_key=key)
+    assert allowed.status == "save"
+
+    # If both rows occur in the original batch, the exact row claims the saved activity
+    # before the other workout is considered.
+    decisions = plan_image_rows([retry, original], [saved], today=TODAY, image_object_key=key)
+    assert [d.status for d in decisions] == ["save", "duplicate"]
 
 
 def test_retry_of_only_failed_row_does_not_match_different_row_from_same_image() -> None:

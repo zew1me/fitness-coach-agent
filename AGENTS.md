@@ -429,8 +429,9 @@ the rest through `create_activity_with_source` as `screenshot_extract`. Provenan
 `ingest_format = 'screenshot'`, `raw_extraction.entered_from = "image"`, and the image's
 object key when it is the athlete's own upload. Every row gets its own `saved`,
 `duplicate`, `invalid`, `failed` or `needs_confirmation` result. For an otherwise
-equal confirmed row with an image key on only one side, the engine holds the write and
-returns `needs_confirmation`, not `duplicate`. If the athlete says it is another workout,
+equal confirmed row with an image key on only one side, or an unclaimed row from the same
+image with equal core measurements but changed transcription, the engine holds the write
+and returns `needs_confirmation`, not `duplicate`. If the athlete says it is another workout,
 the coach can resend the row with its returned token as `key_change_confirmation`.
 The token scopes the confirmation to the row, incoming key and current candidates; it
 is not row identity. Retries are not universally safe (for example, a partial keyless
