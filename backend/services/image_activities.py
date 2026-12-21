@@ -59,7 +59,10 @@ class ImageActivityRow(BaseModel):
     avg_power_watts: int | None = Field(default=None, gt=0, le=2_000)
     tss: float | None = Field(default=None, ge=0, le=2_000)
     # Set only after the athlete confirms that a row reported as a duplicate is a
-    # separate workout. It overrides the duplicate check and nothing else.
+    # separate workout. It overrides the duplicate check and nothing else. The engine
+    # cannot see the athlete's reply, so like other athlete-confirmed writes (for example
+    # resolve-plan-workout's ``source``) this is the coach's assertion on the athlete's
+    # token; ``athlete_confirmed_distinct`` records that assertion, not a verified action.
     confirmed_distinct: bool | None = None
 
 

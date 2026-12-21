@@ -430,7 +430,8 @@ the rest through `create_activity_with_source` as `screenshot_extract`. Provenan
 object key when it is the athlete's own upload. Every row gets its own `saved`,
 `duplicate`, `invalid` or `failed` result, so the coach reports only confirmed saves, and a
 retry is safe because saved rows come back as duplicates. `confirmed_distinct` overrides
-only the duplicate check, after the athlete confirms. Calls on one tool context run one at
+only the duplicate check, after the athlete confirms; the engine cannot verify that
+confirmation, so it is the coach's assertion, like other athlete-confirmed writes. Calls on one tool context run one at
 a time. The same-day check is application-level evidence, not an identity constraint. Its
 candidates come from `list_every_activity_between`, which pages until an empty page because a
 candidate hidden by a row cap would read as proof that a row is new.
