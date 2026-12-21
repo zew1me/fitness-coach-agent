@@ -1088,6 +1088,30 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       outputCallId: "call-1",
       expected: "I couldn't provide an aerobic decoupling summary.",
     },
+    {
+      scenario: "successful chat history search",
+      tool: "search_chat_history",
+      output: { matches: [], returned_count: 0 },
+      outputCallId: "call-1",
+      expected:
+        "I searched your conversation history, but couldn't finish replying with the details.",
+    },
+    {
+      scenario: "failed chat history search",
+      tool: "search_chat_history",
+      output: "An error occurred while running the tool. Please try again.",
+      outputCallId: "call-1",
+      expected:
+        "I couldn't confirm whether your conversation history search completed.",
+    },
+    {
+      scenario: "pending chat history search",
+      tool: "search_chat_history",
+      output: undefined,
+      outputCallId: "call-1",
+      expected:
+        "I couldn't confirm whether your conversation history search completed.",
+    },
   ])(
     "acknowledges a $scenario after a wrapped post-tool 429",
     async ({ tool, output, outputCallId, expected }) => {

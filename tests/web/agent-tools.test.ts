@@ -99,6 +99,7 @@ describe("coachToolDefinitions", () => {
       "recalibrate_thresholds",
       "analyze_aerobic_decoupling",
       "analyze_hrv_baseline",
+      "search_chat_history",
     ]);
   });
 
@@ -2184,6 +2185,155 @@ describe("createAgentCoachTools input validation errors", () => {
       expect(() =>
         schema.parse({ entries: [{ ...baseEntry, source: "İ".repeat(64) }] }),
       ).not.toThrow();
+    });
+  });
+
+  describe("search_chat_history (#637)", () => {
+    const schema = coachToolDefinitions.search_chat_history.inputSchema;
+    const baseInput = {
+      query: "Limber 11",
+      role: null,
+      thread_id: null,
+      after: null,
+      before: null,
+      limit: null,
+    };
+
+    it("validates structured search parameters and enforces caps and strict keys", () => {
+      expect(schema.parse(baseInput)).toEqual(baseInput);
+      expect(
+        schema.parse({
+          query: "  May FTP  ",
+          role: "user",
+          thread_id: "11111111-1111-4111-8111-111111111111",
+          after: "2026-05-01",
+          before: "2026-05-31",
+          limit: 20,
+        }),
+      ).toEqual({
+        query: "May FTP",
+        role: "user",
+        thread_id: "11111111-1111-4111-8111-111111111111",
+        after: "2026-05-01",
+        before: "2026-05-31",
+        limit: 20,
+      });
+
+      expect(schema.safeParse({ ...baseInput, query: "   " }).success).toBe(
+        false,
+      );
+      expect(
+        schema.safeParse({ ...baseInput, query: "a".repeat(201) }).success,
+      ).toBe(false);
+      expect(schema.safeParse({ ...baseInput, limit: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseInput, limit: 21 }).success).toBe(false);
+      expect(
+        schema.safeParse({ ...baseInput, thread_id: "not-a-uuid" }).success,
+      ).toBe(false);
+      expect(
+        schema.safeParse({
+          ...baseInput,
+          after: "2026-06-10",
+          before: "2026-06-01",
+        }).success,
+      ).toBe(false);
+      // Strict schema rejects model-supplied user_id and persona overrides.
+      expect(
+        schema.safeParse({ ...baseInput, user_id: "other-athlete" }).success,
+      ).toBe(false);
+      expect(
+        schema.safeParse({ ...baseInput, persona: "recovery" }).success,
+      ).toBe(false);
+    });
+
+    it("routes to /api/engine/search-chat-history and enforces server-bound persona", async () => {
+      const { fetchImpl, requests } = createRecordingFetch({
+        content_notice: "Quoted historical conversation excerpts only",
+        query: "Limber 11",
+        persona: "lead_coach",
+        matches: [],
+        returned_count: 0,
+        has_more: false,
+        truncated_by_char_budget: false,
+        scan_truncated: false,
+      });
+      const leadTools = createCoachTools({
+        accessToken: "token-123",
+        baseUrl: "http://api.test",
+        fetchImpl,
+      });
+      const searchTool = leadTools["search_chat_history"] as unknown as {
+        execute: (input: unknown) => Promise<unknown>;
+      };
+
+      await searchTool.execute({
+        ...baseInput,
+        user_id: "spoofed-user",
+        persona: "recovery",
+      });
+
+      expect(requests).toEqual([
+        {
+          url: "http://api.test/api/engine/search-chat-history",
+          body: {
+            ...baseInput,
+            persona: "lead_coach",
+          },
+        },
+      ]);
+
+      const recoveryTools = createCoachTools({
+        accessToken: "token-123",
+        baseUrl: "http://api.test",
+        fetchImpl,
+        persona: "recovery",
+      });
+      const recoverySearch = recoveryTools[
+        "search_chat_history"
+      ] as unknown as {
+        execute: (input: unknown) => Promise<unknown>;
+      };
+
+      await recoverySearch.execute({
+        ...baseInput,
+        persona: "lead_coach",
+      });
+
+      expect(requests[1]).toEqual({
+        url: "http://api.test/api/engine/search-chat-history",
+        body: {
+          ...baseInput,
+          persona: "recovery",
+        },
+      });
+    });
+
+    it("stays enabled while tool rounds remain and disables once exhausted", async () => {
+      const agentTools = createAgentCoachTools({
+        accessToken: "token-123",
+        baseUrl: "http://api.test",
+      });
+      const searchTool = agentTools.find(
+        (candidate) => candidate.name === "search_chat_history",
+      ) as FunctionTool<CoachAgentRunContext>;
+      const budget = new ToolRoundBudget(1);
+      const runContext = new RunContext<CoachAgentRunContext>({
+        hasActivityFileAttachment: false,
+        toolCalled: false,
+        toolRounds: budget,
+      });
+
+      const isEnabled = searchTool.isEnabled as unknown as (
+        ctx: RunContext<CoachAgentRunContext>,
+        agent: unknown,
+      ) => Promise<boolean>;
+
+      expect(await isEnabled(runContext, {})).toBe(true);
+
+      budget.noteModelCall();
+      budget.noteToolStart("search_chat_history");
+
+      expect(await isEnabled(runContext, {})).toBe(false);
     });
   });
 });
