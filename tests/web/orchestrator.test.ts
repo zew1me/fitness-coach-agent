@@ -1048,7 +1048,7 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       },
       outputCallId: "call-1",
       expected:
-        "I saved 3 workouts from your image; 1 workout was already logged; 2 workouts could not be saved; I couldn't confirm 1 workout.",
+        "In the latest image batch, I saved 3 workouts; 1 workout was already logged; 2 workouts could not be saved; I couldn't confirm 1 workout. This does not summarize any earlier batches.",
     },
     {
       scenario: "image workouts that were all logged already",
@@ -1062,7 +1062,7 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       },
       outputCallId: "call-1",
       expected:
-        "I saved 0 workouts from your image; 2 workouts were already logged.",
+        "In the latest image batch, I saved 0 workouts; 2 workouts were already logged. This does not summarize any earlier batches.",
     },
     {
       scenario: "failed image workout save",

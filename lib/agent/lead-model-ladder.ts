@@ -159,14 +159,14 @@ function imageSaveAcknowledgement(result: ToolResult): string {
   ) {
     return "I couldn't confirm whether the workouts from your image were saved.";
   }
-  const parts = [`I saved ${workouts(saved)} from your image`];
+  const parts = [`In the latest image batch, I saved ${workouts(saved)}`];
   if (duplicate > 0)
     parts.push(
       `${workouts(duplicate)} ${duplicate === 1 ? "was" : "were"} already logged`,
     );
   if (invalid > 0) parts.push(`${workouts(invalid)} could not be saved`);
   if (failed > 0) parts.push(`I couldn't confirm ${workouts(failed)}`);
-  return `${parts.join("; ")}.`;
+  return `${parts.join("; ")}. This does not summarize any earlier batches.`;
 }
 
 // Only acknowledge success for tools whose result contract we can check.
