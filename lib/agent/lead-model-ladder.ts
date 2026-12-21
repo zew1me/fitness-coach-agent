@@ -147,7 +147,7 @@ function workouts(count: number): string {
 function imageSaveConfirmationQuestion(result: ToolResult): string {
   const count = countOf(result, "needs_confirmation_count") ?? 0;
   return count > 0
-    ? ` I held back ${workouts(count)} that might already be logged. Can you confirm whether there are any additional workouts to save?`
+    ? ` I held back ${workouts(count)} that might already be logged. Please identify each additional workout you want saved, including its date and sport, so I can check them individually.`
     : "";
 }
 

@@ -1077,7 +1077,7 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       },
       outputCallId: "call-1",
       expected:
-        "In the latest image batch, I saved 0 workouts. This does not summarize any earlier batches. I held back 1 workout that might already be logged. Can you confirm whether there are any additional workouts to save?",
+        "In the latest image batch, I saved 0 workouts. This does not summarize any earlier batches. I held back 1 workout that might already be logged. Please identify each additional workout you want saved, including its date and sport, so I can check them individually.",
     },
     {
       scenario: "failed image workout save",
