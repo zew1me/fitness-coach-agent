@@ -68,8 +68,14 @@ class ImageRepo:
                             a.source_file_key == image_key
                             or (
                                 (a.source_file_key is None) != (image_key is None)
-                                and (a.raw_extraction or {}).get("athlete_confirmed_distinct")
-                                is True
+                                and (
+                                    (a.raw_extraction or {}).get("athlete_confirmed_distinct")
+                                    is True
+                                    or (a.raw_extraction or {})
+                                    .get("image_row", {})
+                                    .get("activity_date")
+                                    != a.activity_date.isoformat()
+                                )
                             )
                         )
                         and start.isoformat()
@@ -339,6 +345,35 @@ async def test_image_import_keeps_equal_workouts_on_different_dates_distinct(ima
         ("new-1", DAY),
         ("new-2", next_day),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("save_with_key", [False, True])
+async def test_corrected_unconfirmed_row_with_changed_key_requires_confirmation(
+    image_repo, save_with_key: bool
+) -> None:
+    row = image_row(sport="Run", duration_seconds=1800)
+    original_key = IMAGE_KEY if save_with_key else None
+    changed_key = None if save_with_key else IMAGE_KEY
+    initial = (await save({"image_url": original_key, "activities": [row]})).json()
+    assert initial["saved_count"] == 1
+    first = image_repo.created[0].model_copy(update={"activity_date": DAY - timedelta(days=5)})
+    image_repo.activities.append(first)
+
+    payload = {"image_url": changed_key, "activities": [row]}
+    held = (await save(payload)).json()
+    assert held["results"][0]["status"] == "needs_confirmation"
+    assert held["results"][0]["possible_existing_activity"]["id"] == first.id
+    assert len(image_repo.created) == 1
+
+    confirmed = {
+        **row,
+        "confirmed_distinct": True,
+        "key_change_confirmation": held["results"][0]["confirmation_token"],
+    }
+    assert (await save({**payload, "activities": [confirmed]})).json()["saved_count"] == 1
+    image_repo.activities.append(image_repo.created[-1])
+    assert (await save({**payload, "activities": [confirmed]})).json()["duplicate_count"] == 1
 
 
 @pytest.mark.asyncio

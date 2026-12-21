@@ -222,15 +222,20 @@ def _ambiguous_replay(
     row: ImageActivityRow, candidates: Sequence[Activity], image_object_key: str | None
 ) -> ImageRowDecision | None:
     rereads = [a for a in candidates if _same_key_reread(row, a, image_object_key)]
-    # An equal confirmed row with one missing key can be a replay or an additional workout.
+    # A missing key makes a confirmed or date-corrected equal row ambiguous.
     key_changes = [
         activity
         for activity in candidates
-        if row.confirmed_distinct
-        and activity.source == IMAGE_ACTIVITY_SOURCE
+        if activity.source == IMAGE_ACTIVITY_SOURCE
         and (activity.source_file_key is None) != (image_object_key is None)
-        and (raw := activity.raw_extraction or {}).get("athlete_confirmed_distinct") is True
-        and _same_image_row(row, raw.get("image_row"))
+        and (
+            (
+                row.confirmed_distinct
+                and (activity.raw_extraction or {}).get("athlete_confirmed_distinct") is True
+            )
+            or activity.activity_date != row.activity_date
+        )
+        and _same_image_row(row, (activity.raw_extraction or {}).get("image_row"))
     ]
     possible = rereads + key_changes
     if not possible:

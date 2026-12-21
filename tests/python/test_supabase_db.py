@@ -1085,8 +1085,9 @@ async def test_image_workouts_save_once_with_screenshot_provenance(
         )
 
 
-async def test_image_candidate_snapshot_includes_confirmed_keyless_row_after_date_correction(
-    repo: SupabaseRepository, unique_user: str
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_image_candidate_snapshot_includes_keyless_row_after_date_correction(
+    repo: SupabaseRepository, unique_user: str, confirmed: bool
 ) -> None:
     day = date.today() - timedelta(days=2)
     try:
@@ -1100,7 +1101,7 @@ async def test_image_candidate_snapshot_includes_confirmed_keyless_row_after_dat
                 source="screenshot_extract",
                 raw_extraction={
                     "image_row": {"activity_date": day.isoformat(), "sport": "Run"},
-                    "athlete_confirmed_distinct": True,
+                    "athlete_confirmed_distinct": confirmed,
                 },
             )
         )
