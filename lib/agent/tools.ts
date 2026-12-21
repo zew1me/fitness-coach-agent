@@ -440,7 +440,7 @@ export const coachToolDefinitions = {
       "Copy only values the image shows: activity_date as the local YYYY-MM-DD, the sport label as shown, and null for anything not shown; never estimate a metric. " +
       "Each row needs a duration or a distance. Copy the extracted image_object_key into image_url when provided; otherwise pass null, and source_app when the image names the app. " +
       "No lookup is needed first: the engine skips rows already in the training log. " +
-      "Each result says saved, duplicate (already logged; nothing written), invalid (not saved, with a reason) or failed (not confirmed saved; a retry is safe because a saved row comes back as a duplicate). " +
+      "Each result says saved, duplicate (already logged; nothing written), invalid (not saved, with a reason) or failed (not confirmed saved). Retries are not always safe: changing or losing the image key or retrying part of a keyless batch can create or hide a workout. Review ambiguous outcomes with the athlete rather than assuming a retry identifies the original row. " +
       "Set confirmed_distinct true only for a row the athlete confirmed is a separate workout after it came back as a duplicate.",
     saveActivitiesFromImageInputSchema,
   ),

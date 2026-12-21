@@ -759,6 +759,13 @@ describe("coachToolDefinitions engine routing", () => {
     ]);
   });
 
+  it("warns that image retries can be ambiguous", () => {
+    const description =
+      coachToolDefinitions.save_activities_from_image.description;
+    expect(description).toContain("Retries are not always safe");
+    expect(description).toContain("changing or losing the image key");
+  });
+
   it("validates image workout rows against the engine bounds (#700)", () => {
     const schema = coachToolDefinitions.save_activities_from_image.inputSchema;
     const row = {

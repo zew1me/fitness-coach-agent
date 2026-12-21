@@ -429,7 +429,11 @@ the rest through `create_activity_with_source` as `screenshot_extract`. Provenan
 `ingest_format = 'screenshot'`, `raw_extraction.entered_from = "image"`, and the image's
 object key when it is the athlete's own upload. Every row gets its own `saved`,
 `duplicate`, `invalid` or `failed` result, so the coach reports only confirmed saves, and a
-retry is safe because saved rows come back as duplicates. `confirmed_distinct` overrides
+retries are not universally safe: changing or losing the image key, or retrying only part
+of a keyless batch, can create or hide a workout. In particular, a confirmed row saved
+without a key is not an exact replay if later sent with one. Review ambiguous outcomes
+with the athlete rather than assuming a retry identifies the original row.
+`confirmed_distinct` overrides
 only the duplicate check, after the athlete confirms; the engine cannot verify that
 confirmation, so it is the coach's assertion, like other athlete-confirmed writes. The
 same-day check is evidence, not an identity constraint: equal rows in the same batch can
@@ -438,6 +442,9 @@ be distinct workouts. `save_image_activity_batch` returns one complete candidate
 planned writes in the same transaction under a per-athlete lock. A stale decision writes
 nothing and the engine replans. This serializes image saves even across tool contexts,
 with different image keys, or without a key; it does not lock other ingestion paths.
+Automatic plan matching requires `plans:write`; match details are returned only with
+`plans:read`. Matching is best effort and a duplicate replay does not retry it, so a
+historical activity may remain unmatched if the post-save match was interrupted.
 
 ### Unsupported file attachments → text (do not send to the model as `input_file`)
 
