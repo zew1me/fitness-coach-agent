@@ -11,6 +11,12 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import {
+  setTraceProcessors,
+  setTracingDisabled,
+  withTrace,
+  type TracingProcessor,
+} from "@openai/agents";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -24,6 +30,7 @@ import {
   zonedInstant,
 } from "../../evals/harness/clock";
 import {
+  evalTraceExportDisabled,
   isLoopbackUrl,
   parseAllowedEnv,
   requireLoopback,
@@ -495,6 +502,48 @@ describe("eval environment safety", () => {
       await readFile(path.join(process.cwd(), "package.json"), "utf8"),
     ) as { scripts: Record<string, string> };
     expect(pkg.scripts["eval"]).toMatch(/^bun --no-env-file /);
+  });
+
+  it("keeps SDK trace export off unless explicitly turned back on", () => {
+    expect(evalTraceExportDisabled({})).toBe(true);
+    expect(
+      evalTraceExportDisabled({ OPENAI_AGENTS_DISABLE_TRACING: "1" }),
+    ).toBe(true);
+    expect(
+      evalTraceExportDisabled({ OPENAI_AGENTS_DISABLE_TRACING: "maybe" }),
+    ).toBe(true);
+    expect(
+      evalTraceExportDisabled({ OPENAI_AGENTS_DISABLE_TRACING: "0" }),
+    ).toBe(false);
+    expect(
+      evalTraceExportDisabled({ OPENAI_AGENTS_DISABLE_TRACING: " False " }),
+    ).toBe(false);
+  });
+
+  it("stops traces at the SDK provider, so the coach's withTrace exports nothing", async () => {
+    const started: string[] = [];
+    const processor: TracingProcessor = {
+      forceFlush: () => Promise.resolve(),
+      onSpanEnd: () => Promise.resolve(),
+      onSpanStart: () => Promise.resolve(),
+      onTraceEnd: () => Promise.resolve(),
+      onTraceStart: (trace) => {
+        started.push(trace.name);
+        return Promise.resolve();
+      },
+      shutdown: () => Promise.resolve(),
+    };
+    setTraceProcessors([processor]);
+    try {
+      setTracingDisabled(false);
+      await withTrace("exported", () => Promise.resolve());
+      setTracingDisabled(true);
+      await withTrace("eval-run", () => Promise.resolve());
+    } finally {
+      setTraceProcessors([]);
+      setTracingDisabled(true);
+    }
+    expect(started).toEqual(["exported"]);
   });
 });
 

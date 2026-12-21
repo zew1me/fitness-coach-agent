@@ -35,6 +35,13 @@ nothing else in it (Supabase URL, Sentry DSN, R2 or Intervals keys) may reach an
 run. A linked worktree has no `.env.local`, so point `EVAL_ENV_FILE` at the main
 checkout's.
 
+Agents SDK trace export is off in eval runs (#674). Eval traces would copy seeded, and
+sometimes private, athlete data into the OpenAI traces dashboard, the harness records
+its own trajectory, and a key without trace permission turns every export into retried
+stderr noise. To see a slow turn's spans, set `OPENAI_AGENTS_DISABLE_TRACING=0`. The SDK
+exports from a 5-second background timer, and a turn only waits on an export once 800
+spans are queued, so trace export should not explain a slow turn.
+
 ### Safety
 
 - The Supabase target is always loopback. `EVAL_SUPABASE_URL` may override the port, but a
