@@ -5,6 +5,7 @@ import io
 import logging
 import os
 import zipfile
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict, dataclass
@@ -155,6 +156,13 @@ from backend.services.goal_service import (
     GoalService,
     InvalidGoalPayloadError,
     UnknownGoalActionError,
+)
+from backend.services.image_activities import (
+    SaveActivitiesFromImageRequest,
+    activity_brief,
+    build_image_activity,
+    plan_image_rows,
+    verified_image_object_key,
 )
 from backend.services.intervals import (
     IntervalsConfigurationError,
@@ -3729,6 +3737,111 @@ async def save_activity_from_text(
     return await _persist_extracted_activity(
         user_context.user_id, result.activity, calling_endpoint="save_activity_from_text"
     )
+
+
+def _image_object_key(user_id: str, image_url: str | None) -> str | None:
+    if not image_url:
+        return None
+    return verified_image_object_key(
+        user_id, r2_service.resolve_object_key(object_key=image_url, public_url=image_url)
+    )
+
+
+def _prepare_image_rows(
+    payload: SaveActivitiesFromImageRequest,
+    existing: list[Activity],
+    *,
+    user_id: str,
+    image_object_key: str | None,
+    load_inputs: tuple[_AthleteProfile, list[SportThreshold]],
+) -> tuple[list[dict[str, object]], list[tuple[dict[str, object], Activity]]]:
+    """One result per row, plus the activities to write with the result each one fills in.
+
+    Every activity is built before the first write, so an unexpected build error fails the
+    call while nothing is saved, instead of hiding rows that were already written.
+    """
+    decisions = plan_image_rows(payload.activities, existing, today=datetime.now(UTC).date())
+    results: list[dict[str, object]] = []
+    to_save: list[tuple[dict[str, object], Activity]] = []
+    for index, (row, decision) in enumerate(zip(payload.activities, decisions, strict=True)):
+        result: dict[str, object] = {"index": index}
+        results.append(result)
+        if decision.status == "invalid":
+            result.update(status="invalid", reason=decision.reason)
+            continue
+        if decision.existing is not None:
+            result.update(status="duplicate", existing_activity=activity_brief(decision.existing))
+            continue
+        activity = build_image_activity(
+            row,
+            user_id=user_id,
+            source_app=payload.source_app,
+            image_object_key=image_object_key,
+        )
+        if row.tss is None:
+            recompute_activity_load(activity, *load_inputs)
+        to_save.append((result, activity))
+    return results, to_save
+
+
+@app.post("/api/engine/save-activities-from-image")
+async def save_activities_from_image(
+    payload: SaveActivitiesFromImageRequest,
+    user_context: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    """Save workouts the coach read from an athlete's image, one result per row (#700)."""
+    user_id = user_context.user_id
+    dates = [row.activity_date for row in payload.activities]
+    existing = await _activity_repo_call(
+        repo.list_activities_between(user_id, start=min(dates), end=max(dates)),
+        detail="Failed to load activities.",
+        log_message=f"list_activities_between failed for user_id={user_id}",
+    )
+    image_object_key = _image_object_key(user_id, payload.image_url)
+    results, to_save = _prepare_image_rows(
+        payload,
+        existing,
+        user_id=user_id,
+        image_object_key=image_object_key,
+        load_inputs=await _load_activity_profile_and_thresholds(user_id),
+    )
+    for result, activity in to_save:
+        try:
+            created = await repo.create_activity(activity)
+        except (PostgRESTAPIError, httpx.HTTPError, RuntimeError):
+            # Deliberately local rather than the shared PostgREST handler: earlier rows are
+            # already committed, and one response must tell the coach which rows were saved
+            # so it never claims a failed row or hides a saved one. A retry is safe because
+            # saved rows then come back as duplicates.
+            logger.exception("save_activities_from_image row failed user_id=%s", user_id)
+            result["status"] = "failed"
+            continue
+        result.update(status="saved", activity=activity_brief(created))
+        # Best-effort, as on the other write paths: get-compliance-summary matches again at
+        # read time, so a retry that finds this row as a duplicate leaves no match behind.
+        if (matched := await _try_match_activity_to_plan(user_id, created)) is not None:
+            result["matched_plan_workout"] = matched
+    counts = Counter(str(result["status"]) for result in results)
+    logger.info("save_activities_from_image user_id=%s counts=%s", user_id, dict(counts))
+    response: dict[str, object] = {
+        "status": "processed",
+        "saved_count": counts["saved"],
+        "duplicate_count": counts["duplicate"],
+        "invalid_count": counts["invalid"],
+        "failed_count": counts["failed"],
+        "image_reference_saved": image_object_key is not None and counts["saved"] > 0,
+        "results": results,
+    }
+    saved = [result for result in results if result["status"] == "saved"]
+    try:
+        rebuild = await _refresh_uploaded_load(user_id, saved)
+    except Exception:  # the rows are committed, so a refresh fault must not hide them
+        # The activities trigger has already queued the rebuild for the next load read.
+        logger.exception("save_activities_from_image load refresh failed user_id=%s", user_id)
+        rebuild = "pending"
+    if rebuild:
+        response["load_rebuild"] = rebuild
+    return response
 
 
 async def _add_planned_fit_sport_hint(activity: Activity) -> None:

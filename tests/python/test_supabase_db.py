@@ -1002,6 +1002,81 @@ async def test_power_fit_upload_writes_tss_and_snapshots(
         )
 
 
+async def test_image_workouts_save_once_with_screenshot_provenance(
+    repo: SupabaseRepository, unique_user: str, monkeypatch
+) -> None:
+    """Rows read from one image share its key, record screenshot evidence and save once."""
+    day = date.today() - timedelta(days=2)
+    image_key = f"users/{unique_user}/chat-attachment/training-log.png"
+    await repo.upsert_athlete_profile(
+        AthleteProfile(user_id=unique_user, max_hr_bpm=190, resting_hr_bpm=50)
+    )
+    blank = dict.fromkeys(
+        (
+            "title",
+            "distance_meters",
+            "elevation_gain_meters",
+            "avg_hr_bpm",
+            "max_hr_bpm",
+            "avg_power_watts",
+            "tss",
+            "confirmed_distinct",
+        )
+    )
+    payload = {
+        "image_url": image_key,
+        "source_app": "Garmin Connect",
+        "activities": [
+            {
+                **blank,
+                "activity_date": day.isoformat(),
+                "sport": "Run",
+                "duration_seconds": 1800,
+                "avg_hr_bpm": 150,
+            },
+            {**blank, "activity_date": day.isoformat(), "sport": "Walk", "duration_seconds": 2400},
+        ],
+    }
+    monkeypatch.setattr(api_index, "repo", repo)
+    api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
+        user_id=unique_user, scopes=["activities:write"], client_id="test", grant_id="test"
+    )
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=api_index.app), base_url="http://testserver"
+        ) as client:
+            response = await client.post("/api/engine/save-activities-from-image", json=payload)
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert (body["saved_count"], body["load_rebuild"]) == (2, "updated")
+            for result in body["results"]:
+                assert result["activity"]["source"] == "screenshot_extract"
+                [source] = await repo.list_live_activity_sources(
+                    unique_user, result["activity"]["id"]
+                )
+                assert (source.provider, source.ingest_format, source.object_key) == (
+                    "unknown",
+                    "screenshot",
+                    image_key,
+                )
+                assert source.raw_extraction is not None
+                assert source.raw_extraction["entered_from"] == "image"
+
+            replay = await client.post("/api/engine/save-activities-from-image", json=payload)
+            assert replay.status_code == 200, replay.text
+            assert (replay.json()["saved_count"], replay.json()["duplicate_count"]) == (0, 2)
+            assert len(await repo.list_activities(unique_user)) == 2
+    finally:
+        await (
+            repo._require_client()
+            .table("athlete_profiles")
+            .delete()
+            .eq("user_id", unique_user)
+            .execute()
+        )
+
+
 async def test_same_day_tss_edit_invalidates_in_flight_load_write(
     repo: SupabaseRepository, unique_user: str
 ) -> None:

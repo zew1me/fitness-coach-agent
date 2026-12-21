@@ -1,0 +1,335 @@
+"""The image-workout endpoint saves new rows, skips synced ones and reports every row (#700)."""
+
+from collections.abc import Mapping
+from datetime import UTC, date, datetime, timedelta
+
+import httpx
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from api import index as api_index
+from backend.models.athlete import AthleteProfile, SportThreshold
+from backend.models.auth import UserContext
+from backend.models.training import Activity, PlanWorkout
+
+USER = "athlete-1"
+TODAY = datetime.now(UTC).date()
+DAY = TODAY - timedelta(days=3)
+PUBLIC_BASE = "https://pub-abc.r2.dev"
+IMAGE_KEY = f"users/{USER}/chat-attachment/2026/12/13/log.png"
+
+
+class ImageRepo:
+    def __init__(self) -> None:
+        self.activities: list[Activity] = [
+            Activity(
+                id="synced-ride",
+                user_id=USER,
+                sport="cycling",
+                activity_date=DAY,
+                duration_seconds=4260,
+                source="intervals_sync",
+                source_file_key="intervals:i1",
+            )
+        ]
+        self.created: list[Activity] = []
+        self.workouts: list[PlanWorkout] = []
+        self.matches: list[tuple[str, str]] = []
+        self.fail_on_create: set[int] = set()
+        self.range_requests: list[tuple[date, date]] = []
+        self.load_refreshes: list[date] = []
+        self.refresh_error: Exception | None = None
+
+    async def list_activities_between(self, user_id: str, *, start: date, end: date):
+        assert user_id == USER
+        self.range_requests.append((start, end))
+        return [a for a in self.activities if start <= a.activity_date <= end]
+
+    async def get_athlete_profile(self, user_id: str) -> AthleteProfile:
+        return AthleteProfile(user_id=user_id, resting_hr_bpm=50, max_hr_bpm=190)
+
+    async def get_active_thresholds(self, _user_id: str) -> list[SportThreshold]:
+        return []
+
+    async def create_activity(self, activity: Activity, *, content_hash: str | None = None):
+        assert content_hash is None
+        if len(self.created) in self.fail_on_create:
+            self.fail_on_create.discard(len(self.created))
+            raise httpx.ConnectError("database unavailable")
+        saved = activity.model_copy(update={"id": f"new-{len(self.created) + 1}"})
+        self.created.append(saved)
+        return saved
+
+    async def refresh_training_load(self, user_id: str, today: date) -> bool:
+        assert user_id == USER
+        self.load_refreshes.append(today)
+        if self.refresh_error is not None:
+            raise self.refresh_error
+        return True
+
+    async def list_plan_workouts_between(self, user_id: str, *, start: date, end: date):
+        return [w for w in self.workouts if start <= w.workout_date <= end]
+
+    async def match_plan_workout_to_activity(
+        self, *, user_id: str, workout_id: str, activity_id: str, completion_source: str
+    ) -> None:
+        assert completion_source == "auto_matched"
+        self.matches.append((workout_id, activity_id))
+
+
+@pytest.fixture
+def image_repo(monkeypatch):
+    repo = ImageRepo()
+    monkeypatch.setattr(api_index, "repo", repo)
+    monkeypatch.setattr("backend.services.r2.settings.r2_public_base_url", PUBLIC_BASE)
+    monkeypatch.setitem(
+        api_index.app.dependency_overrides,
+        api_index.require_user_context,
+        lambda: UserContext(
+            user_id=USER, scopes=["activities:write"], client_id="test", grant_id="test"
+        ),
+    )
+    return repo
+
+
+def image_row(**fields: object) -> dict[str, object]:
+    values: dict[str, object] = {
+        "activity_date": DAY.isoformat(),
+        "sport": "Ride",
+        "title": None,
+        "duration_seconds": None,
+        "distance_meters": None,
+        "elevation_gain_meters": None,
+        "avg_hr_bpm": None,
+        "max_hr_bpm": None,
+        "avg_power_watts": None,
+        "tss": None,
+        "confirmed_distinct": None,
+    }
+    values.update(fields)
+    return values
+
+
+async def save(payload: Mapping[str, object]) -> httpx.Response:
+    async with AsyncClient(
+        transport=ASGITransport(app=api_index.app), base_url="http://test"
+    ) as client:
+        return await client.post("/api/engine/save-activities-from-image", json=payload)
+
+
+@pytest.mark.asyncio
+async def test_saves_new_rows_skips_synced_ones_and_reports_each_row(image_repo) -> None:
+    image_repo.workouts.append(
+        PlanWorkout(
+            id="plan-run",
+            user_id=USER,
+            plan_id="plan-1",
+            workout_date=DAY,
+            day_of_week=DAY.weekday(),
+            week_number=1,
+            sport="running",
+            workout_type="endurance",
+            title="Easy run",
+            target_duration_minutes=30,
+        )
+    )
+
+    response = await save(
+        {
+            "image_url": f"{PUBLIC_BASE}/{IMAGE_KEY}",
+            "source_app": "Garmin Connect",
+            "activities": [
+                image_row(duration_seconds=4500, title="Evening ride"),
+                image_row(sport="Run", duration_seconds=1800, avg_hr_bpm=150),
+                image_row(sport="Strength", activity_date=(DAY - timedelta(days=1)).isoformat()),
+                image_row(
+                    sport="Walk",
+                    activity_date=(TODAY + timedelta(days=5)).isoformat(),
+                    duration_seconds=1200,
+                ),
+            ],
+        }
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "processed"
+    assert (body["saved_count"], body["duplicate_count"], body["invalid_count"]) == (1, 1, 2)
+    assert body["failed_count"] == 0
+    assert body["image_reference_saved"] is True
+    duplicate, saved, missing_metric, future = body["results"]
+    assert duplicate["status"] == "duplicate"
+    assert duplicate["existing_activity"]["id"] == "synced-ride"
+    assert duplicate["existing_activity"]["source"] == "intervals_sync"
+    assert saved["status"] == "saved"
+    assert saved["activity"]["sport"] == "running"
+    assert saved["activity"]["source"] == "screenshot_extract"
+    assert saved["activity"]["tss"] > 0
+    assert saved["matched_plan_workout"]["plan_workout_id"] == "plan-run"
+    assert missing_metric == {
+        "index": 2,
+        "status": "invalid",
+        "reason": "no duration or distance was read for this row",
+    }
+    assert future["reason"] == "activity_date is in the future"
+
+    [created] = image_repo.created
+    assert created.source_file_key == IMAGE_KEY
+    assert created.raw_extraction is not None
+    assert created.raw_extraction["entered_from"] == "image"
+    assert created.raw_extraction["source_app"] == "Garmin Connect"
+    assert created.activity_summary["load"]["tss_hr"] == created.tss
+    assert image_repo.matches == [("plan-run", "new-1")]
+    assert image_repo.range_requests == [(DAY - timedelta(days=1), TODAY + timedelta(days=5))]
+    assert body["load_rebuild"] == "updated"
+    assert image_repo.load_refreshes == [TODAY]
+
+
+@pytest.mark.asyncio
+async def test_repeating_the_same_call_saves_nothing_new(image_repo) -> None:
+    payload = {
+        "image_url": None,
+        "source_app": None,
+        "activities": [image_row(sport="Run", duration_seconds=1800, avg_hr_bpm=150)],
+    }
+
+    first = await save(payload)
+    image_repo.activities.extend(image_repo.created)
+    second = await save(payload)
+
+    assert first.json()["saved_count"] == 1
+    assert second.json()["saved_count"] == 0
+    assert second.json()["results"][0]["existing_activity"]["id"] == "new-1"
+    assert len(image_repo.created) == 1
+    # Only the call that saved a scored row refreshes training load.
+    assert "load_rebuild" not in second.json()
+    assert len(image_repo.load_refreshes) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_confirmed_separate_workout_is_saved_once_across_retries(image_repo) -> None:
+    payload = {
+        "image_url": None,
+        "source_app": None,
+        "activities": [image_row(duration_seconds=4260, confirmed_distinct=True)],
+    }
+
+    first = await save(payload)
+    image_repo.activities.extend(image_repo.created)
+    retry = await save(payload)
+
+    assert first.json()["results"][0]["status"] == "saved"
+    assert image_repo.created[0].raw_extraction["athlete_confirmed_distinct"] is True
+    assert retry.json()["results"][0]["existing_activity"]["id"] == "new-1"
+    assert len(image_repo.created) == 1
+
+
+@pytest.mark.asyncio
+async def test_image_tss_is_kept_instead_of_an_estimate(image_repo) -> None:
+    response = await save(
+        {
+            "image_url": None,
+            "source_app": "TrainingPeaks",
+            "activities": [image_row(sport="Run", duration_seconds=1800, avg_hr_bpm=150, tss=42)],
+        }
+    )
+
+    assert response.json()["results"][0]["activity"]["tss"] == 42
+    assert image_repo.created[0].raw_extraction["tss_source"] == "image"
+
+
+@pytest.mark.asyncio
+async def test_foreign_image_reference_is_dropped_but_the_rows_still_save(image_repo) -> None:
+    response = await save(
+        {
+            "image_url": f"{PUBLIC_BASE}/users/someone-else/chat-attachment/log.png",
+            "source_app": None,
+            "activities": [image_row(sport="Run", duration_seconds=1800)],
+        }
+    )
+
+    assert response.json()["saved_count"] == 1
+    assert response.json()["image_reference_saved"] is False
+    assert image_repo.created[0].source_file_key is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_row_is_reported_without_hiding_saved_rows(image_repo) -> None:
+    image_repo.fail_on_create = {1}
+
+    response = await save(
+        {
+            "image_url": None,
+            "source_app": None,
+            "activities": [
+                image_row(sport="Run", duration_seconds=1800),
+                image_row(sport="Swim", duration_seconds=1800),
+                image_row(sport="Hike", duration_seconds=5400),
+            ],
+        }
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [r["status"] for r in body["results"]] == ["saved", "failed", "saved"]
+    assert (body["saved_count"], body["failed_count"]) == (2, 1)
+
+
+@pytest.mark.asyncio
+async def test_schema_violations_are_rejected_before_anything_is_written(image_repo) -> None:
+    response = await save(
+        {
+            "image_url": None,
+            "source_app": None,
+            "activities": [image_row(sport="Run", duration_seconds=1800, avg_hr_bpm=400)],
+        }
+    )
+
+    assert response.status_code == 422
+    assert image_repo.created == []
+    assert image_repo.range_requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_build_error_fails_the_call_before_any_row_is_written(
+    image_repo, monkeypatch
+) -> None:
+    calls = 0
+
+    def fail_on_second_row(*_args: object) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise ValueError("unexpected load input")
+
+    monkeypatch.setattr(api_index, "recompute_activity_load", fail_on_second_row)
+
+    with pytest.raises(ValueError, match="unexpected load input"):
+        await save(
+            {
+                "image_url": None,
+                "source_app": None,
+                "activities": [
+                    image_row(sport="Run", duration_seconds=1800),
+                    image_row(sport="Swim", duration_seconds=1800),
+                ],
+            }
+        )
+
+    assert image_repo.created == []
+
+
+@pytest.mark.asyncio
+async def test_a_load_refresh_fault_still_reports_the_saved_rows(image_repo) -> None:
+    image_repo.refresh_error = RuntimeError("repository unavailable")
+
+    response = await save(
+        {
+            "image_url": None,
+            "source_app": None,
+            "activities": [image_row(sport="Run", duration_seconds=1800, avg_hr_bpm=150)],
+        }
+    )
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["saved_count"], response.json()["load_rebuild"]) == (1, "pending")

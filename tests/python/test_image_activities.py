@@ -1,0 +1,297 @@
+"""Rows read from an athlete's image are validated, deduplicated and stamped as image data."""
+
+from datetime import date
+
+import pytest
+from pydantic import ValidationError
+
+from backend.models.training import Activity
+from backend.services.image_activities import (
+    ImageActivityRow,
+    SaveActivitiesFromImageRequest,
+    build_image_activity,
+    plan_image_rows,
+    resolve_image_sport,
+    verified_image_object_key,
+)
+
+TODAY = date(2026, 12, 13)
+USER = "athlete-1"
+
+
+def row(**fields: object) -> ImageActivityRow:
+    values: dict[str, object] = {"activity_date": "2026-12-08", "sport": "Ride"}
+    values.update(fields)
+    return ImageActivityRow.model_validate(values)
+
+
+def synced(activity_id: str, **fields: object) -> Activity:
+    values: dict[str, object] = {
+        "id": activity_id,
+        "user_id": USER,
+        "sport": "cycling",
+        "activity_date": date(2026, 12, 8),
+        "source": "intervals_sync",
+    }
+    values.update(fields)
+    return Activity.model_validate(values)
+
+
+def test_saves_rows_with_no_existing_activity_on_that_day() -> None:
+    decisions = plan_image_rows(
+        [row(duration_seconds=3600)],
+        [synced("other-day", activity_date=date(2026, 12, 7), duration_seconds=3600)],
+        today=TODAY,
+    )
+
+    assert [d.status for d in decisions] == ["save"]
+
+
+def test_moving_versus_elapsed_time_still_matches_the_synced_ride() -> None:
+    existing = synced("ride", duration_seconds=4260, distance_meters=23_846)
+
+    [decision] = plan_image_rows(
+        [row(duration_seconds=5100, distance_meters=23_800)], [existing], today=TODAY
+    )
+
+    assert decision.status == "duplicate"
+    assert decision.existing is existing
+
+
+def test_same_day_session_without_comparable_metrics_is_treated_as_a_duplicate() -> None:
+    [decision] = plan_image_rows(
+        [row(sport="Strength Training", duration_seconds=2700)],
+        [synced("gym", sport="strength")],
+        today=TODAY,
+    )
+
+    assert decision.status == "duplicate"
+
+
+def test_clearly_different_same_day_session_is_saved() -> None:
+    [decision] = plan_image_rows(
+        [row(duration_seconds=1800)], [synced("long", duration_seconds=7200)], today=TODAY
+    )
+
+    assert decision.status == "save"
+
+
+def test_other_sport_on_the_same_day_is_not_a_duplicate() -> None:
+    [decision] = plan_image_rows(
+        [row(sport="Run", duration_seconds=1800)],
+        [synced("ride", duration_seconds=1800)],
+        today=TODAY,
+    )
+
+    assert decision.status == "save"
+
+
+def test_stored_sport_spelling_is_compared_as_its_bucket() -> None:
+    [decision] = plan_image_rows(
+        [row(sport="Cycling", duration_seconds=1800)],
+        [synced("legacy", sport="Ride", duration_seconds=1800)],
+        today=TODAY,
+    )
+
+    assert decision.status == "duplicate"
+
+
+def test_generic_label_cannot_rule_out_a_match() -> None:
+    [decision] = plan_image_rows(
+        [row(sport="Workout", duration_seconds=1800)],
+        [synced("ride", duration_seconds=1800)],
+        today=TODAY,
+    )
+
+    assert decision.status == "duplicate"
+
+
+def test_each_existing_activity_absorbs_at_most_one_row() -> None:
+    existing = synced("commute", duration_seconds=1500)
+
+    decisions = plan_image_rows(
+        [row(duration_seconds=1500), row(duration_seconds=1500)], [existing], today=TODAY
+    )
+
+    assert [d.status for d in decisions] == ["duplicate", "save"]
+
+
+def test_rows_pick_the_closest_existing_activity() -> None:
+    short = synced("short", duration_seconds=1800)
+    longer = synced("longer", duration_seconds=2400)
+
+    decisions = plan_image_rows(
+        [row(duration_seconds=2400), row(duration_seconds=1800)], [short, longer], today=TODAY
+    )
+
+    assert [d.existing for d in decisions] == [longer, short]
+
+
+def test_a_row_gives_up_its_closest_match_to_a_row_with_no_other_candidate() -> None:
+    shorter = synced("shorter", duration_seconds=1800)
+    longer = synced("longer", duration_seconds=2400)
+
+    # 2200 s is closer to the longer ride, but 3000 s can only be the longer ride.
+    decisions = plan_image_rows(
+        [row(duration_seconds=2200), row(duration_seconds=3000)], [shorter, longer], today=TODAY
+    )
+
+    assert [d.existing for d in decisions] == [shorter, longer]
+
+
+def test_retrying_a_confirmed_row_finds_its_earlier_save() -> None:
+    confirmed = row(duration_seconds=1800, confirmed_distinct=True)
+    earlier = build_image_activity(
+        confirmed, user_id=USER, source_app=None, image_object_key=None
+    ).model_copy(update={"id": "confirmed-save"})
+    device = synced("ride", duration_seconds=1800)
+
+    retry = plan_image_rows([confirmed], [device, earlier], today=TODAY)
+    another = plan_image_rows(
+        [row(duration_seconds=1700, confirmed_distinct=True)], [device, earlier], today=TODAY
+    )
+    unconfirmed_copy = build_image_activity(
+        row(duration_seconds=1800), user_id=USER, source_app=None, image_object_key=None
+    ).model_copy(update={"id": "unconfirmed"})
+    not_a_replay = plan_image_rows([confirmed], [unconfirmed_copy], today=TODAY)
+
+    assert [(d.status, d.existing) for d in retry] == [("duplicate", earlier)]
+    assert [d.status for d in another] == ["save"]
+    assert [d.status for d in not_a_replay] == ["save"]
+
+
+def test_rows_in_one_call_are_never_compared_with_each_other() -> None:
+    decisions = plan_image_rows(
+        [row(duration_seconds=1500), row(duration_seconds=1500)], [], today=TODAY
+    )
+
+    assert [d.status for d in decisions] == ["save", "save"]
+
+
+def test_superseded_activity_is_not_a_duplicate_candidate() -> None:
+    [decision] = plan_image_rows(
+        [row(duration_seconds=1800)],
+        [synced("old", duration_seconds=1800, presentation_state="superseded")],
+        today=TODAY,
+    )
+
+    assert decision.status == "save"
+
+
+def test_athlete_confirmation_overrides_only_the_duplicate_check() -> None:
+    existing = [synced("ride", duration_seconds=1800)]
+
+    confirmed = plan_image_rows(
+        [row(duration_seconds=1800, confirmed_distinct=True)], existing, today=TODAY
+    )
+    invalid = plan_image_rows([row(confirmed_distinct=True)], existing, today=TODAY)
+
+    assert [d.status for d in confirmed] == ["save"]
+    assert [d.status for d in invalid] == ["invalid"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    [
+        ({"activity_date": "2026-12-15", "duration_seconds": 600}, "in the future"),
+        ({"avg_hr_bpm": 140}, "no duration or distance"),
+    ],
+)
+def test_unusable_rows_are_reported_not_saved(fields: dict[str, object], reason: str) -> None:
+    [decision] = plan_image_rows([row(**fields)], [], today=TODAY)
+
+    assert decision.status == "invalid"
+    assert decision.reason is not None and reason in decision.reason
+
+
+def test_a_row_dated_tomorrow_in_utc_is_accepted_for_athletes_ahead_of_utc() -> None:
+    [decision] = plan_image_rows(
+        [row(activity_date="2026-12-14", duration_seconds=600)], [], today=TODAY
+    )
+
+    assert decision.status == "save"
+
+
+def test_built_activity_records_image_provenance() -> None:
+    activity = build_image_activity(
+        row(
+            sport="E-Bike Ride",
+            title="Morning commute",
+            duration_seconds=1500,
+            distance_meters=9_000,
+            avg_hr_bpm=120,
+        ),
+        user_id=USER,
+        source_app="Garmin Connect",
+        image_object_key="users/athlete-1/chat-attachment/2026/12/13/log.png",
+    )
+
+    assert activity.source == "screenshot_extract"
+    assert activity.sport == "cycling"
+    assert activity.source_file_key == "users/athlete-1/chat-attachment/2026/12/13/log.png"
+    raw = activity.raw_extraction or {}
+    assert raw["entered_from"] == "image"
+    assert raw["source_app"] == "Garmin Connect"
+    assert raw["declared_sport"] == "E-Bike Ride"
+    assert raw["sport_source"] == "declared_type"
+    assert raw["image_row"]["title"] == "Morning commute"
+    assert "tss_source" not in raw
+    summary = activity.activity_summary
+    assert summary["data_quality"]["source"] == "screenshot_extract"
+    assert summary["data_quality"]["estimated_from_text"] is False
+    assert summary["session"]["declared_sport"] == "E-Bike Ride"
+    assert summary["session"]["duration_moving_s"] == 1500
+
+
+def test_unrecognised_sport_is_general_with_low_confidence() -> None:
+    activity = build_image_activity(
+        row(sport="Mystery Session", duration_seconds=600, tss=20),
+        user_id=USER,
+        source_app=None,
+        image_object_key=None,
+    )
+
+    assert resolve_image_sport("Mystery Session").confidence == "low"
+    assert activity.sport == "general"
+    assert activity.source_file_key is None
+    raw = activity.raw_extraction or {}
+    assert raw["sport_confidence"] == "low"
+    assert raw["tss_source"] == "image"
+    assert "image_object_key" not in raw
+    assert activity.tss == 20
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        ("users/athlete-1/chat-attachment/log.png", "users/athlete-1/chat-attachment/log.png"),
+        ("users/athlete-2/chat-attachment/log.png", None),
+        ("users/athlete-1/../athlete-2/chat-attachment/log.png", None),
+        ("users/athlete-1//log.png", None),
+        ("https://example.com/log.png", None),
+        (None, None),
+    ],
+)
+def test_only_the_athletes_own_upload_is_kept_as_the_image_reference(
+    key: str | None, expected: str | None
+) -> None:
+    assert verified_image_object_key(USER, key) == expected
+
+
+def test_request_rejects_rows_spanning_more_than_one_screenshot_window() -> None:
+    with pytest.raises(ValidationError, match="separate calls"):
+        SaveActivitiesFromImageRequest.model_validate(
+            {
+                "activities": [
+                    {"activity_date": "2026-01-01", "sport": "run", "duration_seconds": 60},
+                    {"activity_date": "2026-12-01", "sport": "run", "duration_seconds": 60},
+                ]
+            }
+        )
+
+
+def test_request_rejects_unknown_row_fields() -> None:
+    with pytest.raises(ValidationError):
+        SaveActivitiesFromImageRequest.model_validate(
+            {"activities": [{"activity_date": "2026-12-01", "sport": "run", "rpe": 5}]}
+        )
