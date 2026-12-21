@@ -400,3 +400,30 @@ def test_request_rejects_unknown_row_fields() -> None:
         SaveActivitiesFromImageRequest.model_validate(
             {"activities": [{"activity_date": "2026-12-01", "sport": "run", "rpe": 5}]}
         )
+
+
+def test_retry_of_only_failed_row_does_not_match_different_row_from_same_image() -> None:
+    key = "users/athlete-1/image.png"
+    failed = row(duration_seconds=1800)
+    saved = build_image_activity(
+        row(duration_seconds=2400, confirmed_distinct=True),
+        user_id=USER,
+        source_app=None,
+        image_object_key=key,
+    ).model_copy(update={"id": "saved"})
+    device = synced("device", duration_seconds=3000)
+
+    [decision] = plan_image_rows([failed], [saved, device], today=TODAY, image_object_key=key)
+    assert decision.status == "save"
+    [other_image] = plan_image_rows(
+        [failed], [saved], today=TODAY, image_object_key="users/athlete-1/other.png"
+    )
+    assert other_image.status == "duplicate"
+    [device_match] = plan_image_rows(
+        [failed],
+        [saved, synced("similar", duration_seconds=2000)],
+        today=TODAY,
+        image_object_key=key,
+    )
+    assert device_match.existing is not None
+    assert device_match.existing.id == "similar"

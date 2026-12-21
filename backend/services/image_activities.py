@@ -253,7 +253,22 @@ def plan_image_rows(
     used_ids = {str(activity.id) for activity in matches.values()}
     remaining_candidates = [a for a in candidates if str(a.id) not in used_ids]
     heuristic_options = {
-        index: _heuristic_candidates(row, remaining_candidates)
+        index: _heuristic_candidates(
+            row,
+            [
+                a
+                for a in remaining_candidates
+                # A different row from this same image is evidence of another workout,
+                # not a heuristic match. Without a key we cannot establish that link.
+                if not (
+                    image_object_key is not None
+                    and a.source == IMAGE_ACTIVITY_SOURCE
+                    and a.source_file_key == image_object_key
+                    and isinstance((a.raw_extraction or {}).get("image_row"), dict)
+                    and (a.raw_extraction or {}).get("image_row") != _image_row_record(row)
+                )
+            ],
+        )
         for index, row in enumerate(rows)
         if index not in invalid and index not in matches and not row.confirmed_distinct
     }
