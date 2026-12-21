@@ -204,9 +204,12 @@ fixture. Never set `user_id`; the harness supplies it.
 
 **Status.** A scenario fails if it errors (including a turn that runs past five minutes),
 the coach's stream reports an error, any check fails, or any rubric item is graded
-`fail`; `partial` does not fail it. A `known_gap` scenario still runs and is reported in
-its own section, but it is left out of the pass rate and axis scores; the summary calls
-it out when a known gap starts passing.
+`fail`; `partial` does not fail it. A failed Tavily setup is not a stream error: as in
+production, the turn continues without web search. Its warning, with the underlying
+cause, is kept in the turn's `logs` (and listed with a failed scenario's reasons), and a
+scenario that needs search fails its `tool_called` check. A `known_gap` scenario still
+runs and is reported in its own section, but it is left out of the pass rate and axis
+scores; the summary calls it out when a known gap starts passing.
 
 **Judge.** The rubric is graded by a fixed model (`JUDGE_MODEL` in
 `evals/harness/judge.ts`) with a fixed, versioned prompt (`JUDGE_PROMPT_VERSION`) and
