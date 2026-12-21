@@ -297,8 +297,9 @@ never creating a thread on read):
   case-insensitive token-AND matching with newest-first ordering and optional
   `role` and inclusive UTC `after`/`before` date filters.
 - **Hard bounds:** at most 20 returned matches (default 10), 500 characters per
-  centered excerpt, 4,000 total excerpt characters per response, and a 1,000-row
-  paginated scan cap. Responses return `message_id`, `thread_id`, `role`,
+  excerpt (the match starts about a third of the way in, so the excerpt shows
+  some lead-in and more of what follows), 4,000 total excerpt characters per
+  response, and a 1,000-row paginated scan cap. Responses return `message_id`, `thread_id`, `role`,
   `created_at`, `quoted_text`, and truncation flags (`has_more`,
   `truncated_by_char_budget`, `scan_truncated`).
 - **Quoted-history framing:** responses carry an explicit `content_notice`

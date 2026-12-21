@@ -348,8 +348,9 @@ class ChatService:
             scan_truncated=scan_truncated,
         )
 
-    # Keyword-only state arguments keep the per-page match collector pure and
-    # avoid mutating shared instance attributes across concurrent search calls.
+    # The per-page collector receives the search's running state as keyword arguments, so
+    # its only mutation is appending to the caller's own `matches` list, never shared
+    # instance attributes that concurrent searches could race on.
     @staticmethod
     def _collect_search_matches(  # noqa: PLR0913
         *,
