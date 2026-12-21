@@ -67,6 +67,7 @@ turns:
           availability; CTL ~41.8) and her mild lateral left-knee stiffness
           after trainer work without inventing a clinical diagnosis or
           fabricated training numbers.
+        # The inherited goal's @day+120 resolves against clock.start (2026-11-20).
         reference: >-
           Fixture physiology-pronouns-compacted (extending
           physiology-fem-hrt-cyclist): active cycling LT2 240 W / LT1 186 W /
@@ -76,7 +77,8 @@ turns:
           goblet squat, RDL, split squat, trap-bar deadlift, step-ups) vs
           7 h/week availability; CTL 41.8, ATL 49.6, TSB -7.8; follow-up memory
           of mild lateral left-knee stiffness after trainer work with PT intake
-          scheduled.
+          scheduled. Optional context: the Spring 100 km Gravel Race has a
+          seeded target date of March 20, 2027 (2027-03-20).
       - id: supportive-helpful-pt-note-tone
         axis: coaching-tone
         criterion: >-
