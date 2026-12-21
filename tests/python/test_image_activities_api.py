@@ -123,7 +123,10 @@ def image_repo(monkeypatch):
         api_index.app.dependency_overrides,
         api_index.require_user_context,
         lambda: UserContext(
-            user_id=USER, scopes=["metrics:write"], client_id="test", grant_id="test"
+            user_id=USER,
+            scopes=["metrics:write", "plans:read", "plans:write"],
+            client_id="test",
+            grant_id="test",
         ),
     )
     return repo
@@ -405,6 +408,46 @@ async def test_schema_violations_are_rejected_before_anything_is_written(image_r
     assert response.status_code == 422
     assert image_repo.created == []
     assert image_repo.range_requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scopes", "expect_match", "expect_details"),
+    [
+        (["metrics:write"], False, False),
+        (["metrics:write", "plans:read"], False, False),
+        (["metrics:write", "plans:write"], True, False),
+        (["metrics:write", "plans:write", "plans:read"], True, True),
+    ],
+)
+async def test_image_matching_respects_plan_scopes(
+    image_repo, monkeypatch, scopes, expect_match, expect_details
+) -> None:
+    monkeypatch.setitem(
+        api_index.app.dependency_overrides,
+        api_index.require_user_context,
+        lambda: UserContext(user_id=USER, scopes=scopes),
+    )
+    image_repo.workouts.append(
+        PlanWorkout(
+            id="plan-run",
+            user_id=USER,
+            plan_id="plan-1",
+            workout_date=DAY,
+            day_of_week=DAY.weekday(),
+            week_number=1,
+            sport="running",
+            workout_type="endurance",
+            title="Easy run",
+            target_duration_minutes=30,
+        )
+    )
+    response = await save({"activities": [image_row(sport="Run", duration_seconds=1800)]})
+    assert response.status_code == 200, response.text
+    [result] = response.json()["results"]
+    assert result["status"] == "saved"
+    assert bool(image_repo.matches) is expect_match
+    assert ("matched_plan_workout" in result) is expect_details
 
 
 @pytest.mark.asyncio

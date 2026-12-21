@@ -3873,12 +3873,15 @@ async def save_activities_from_image(
     image_object_key = _image_object_key(user_id, payload.image_url)
     results, saved_rows = await _commit_image_rows(payload, user_id, image_object_key)
     for result, created in saved_rows:
+        # Recording metrics does not grant permission to change a training plan.
+        if "plans:write" not in user_context.scopes:
+            continue
         # Best-effort, as on the other write paths: get-compliance-summary matches again at
         # read time under the same revision guard, so a retry that finds this row as a
         # duplicate leaves no match behind.
-        if (
-            matched := await _try_match_activity_to_plan(user_id, created, guard_revision=True)
-        ) is not None:
+        matched = await _try_match_activity_to_plan(user_id, created, guard_revision=True)
+        # A write-only grant must not receive plan identifiers or titles.
+        if matched is not None and "plans:read" in user_context.scopes:
             result["matched_plan_workout"] = matched
     counts = Counter(str(result["status"]) for result in results)
     logger.info("save_activities_from_image user_id=%s counts=%s", user_id, dict(counts))
