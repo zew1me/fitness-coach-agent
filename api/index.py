@@ -3764,7 +3764,12 @@ def _prepare_image_rows(
     Every activity is built before the first write, so an unexpected build error fails the
     call while nothing is saved, instead of hiding rows that were already written.
     """
-    decisions = plan_image_rows(payload.activities, existing, today=datetime.now(UTC).date())
+    decisions = plan_image_rows(
+        payload.activities,
+        existing,
+        today=datetime.now(UTC).date(),
+        image_object_key=image_object_key,
+    )
     results: list[dict[str, object]] = []
     to_save: list[tuple[dict[str, object], Activity]] = []
     for index, (row, decision) in enumerate(zip(payload.activities, decisions, strict=True)):

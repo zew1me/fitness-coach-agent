@@ -147,7 +147,9 @@ def _similarity(row: ImageActivityRow, sport: str, existing: Activity) -> float 
     return score
 
 
-def _is_confirmed_replay(row: ImageActivityRow, existing: Activity) -> bool:
+def _is_confirmed_replay(
+    row: ImageActivityRow, existing: Activity, image_object_key: str | None
+) -> bool:
     """Whether ``existing`` is this confirmed-distinct row, saved by an earlier call.
 
     A confirmed row bypasses the similarity check, so without this a retry after a lost
@@ -156,6 +158,7 @@ def _is_confirmed_replay(row: ImageActivityRow, existing: Activity) -> bool:
     raw = existing.raw_extraction or {}
     return (
         existing.source == IMAGE_ACTIVITY_SOURCE
+        and existing.source_file_key == image_object_key
         and raw.get("athlete_confirmed_distinct") is True
         and raw.get("image_row") == _image_row_record(row)
     )
@@ -197,7 +200,11 @@ def _assign_one_to_one(options: dict[int, list[Activity]]) -> dict[int, Activity
 
 
 def plan_image_rows(
-    rows: Sequence[ImageActivityRow], existing: Iterable[Activity], *, today: date
+    rows: Sequence[ImageActivityRow],
+    existing: Iterable[Activity],
+    *,
+    today: date,
+    image_object_key: str | None = None,
 ) -> list[ImageRowDecision]:
     """Decide each row against the activities that existed before this call.
 
@@ -217,7 +224,9 @@ def plan_image_rows(
             invalid[index] = reason
             continue
         if row.confirmed_distinct:
-            options[index] = [a for a in candidates if _is_confirmed_replay(row, a)]
+            options[index] = [
+                a for a in candidates if _is_confirmed_replay(row, a, image_object_key)
+            ]
             continue
         sport = resolve_image_sport(row.sport).sport
         scored = [
