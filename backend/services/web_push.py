@@ -141,7 +141,10 @@ class VapidKeys:
             raise WebPushConfigurationError("The VAPID private key is not base64url.") from exc
         if len(raw) != _PRIVATE_KEY_BYTES:
             raise WebPushConfigurationError("The VAPID private key must be 32 raw bytes.")
-        key = ec.derive_private_key(int.from_bytes(raw, "big"), ec.SECP256R1())
+        try:
+            key = ec.derive_private_key(int.from_bytes(raw, "big"), ec.SECP256R1())
+        except ValueError as exc:  # zero, or not below the curve order
+            raise WebPushConfigurationError("The VAPID private key is not a P-256 key.") from exc
         derived = b64url_encode(
             key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
         )

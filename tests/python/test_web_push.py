@@ -85,6 +85,9 @@ def test_vapid_keys_reject_missing_mismatched_or_malformed_config() -> None:
         )
     with pytest.raises(WebPushConfigurationError, match="32 raw bytes"):
         VapidKeys.from_config(public_key=_public(key), private_key="AAAA", subject=subject)
+    # 32 bytes of zero decode fine but are not a valid scalar; this must not crash startup.
+    with pytest.raises(WebPushConfigurationError, match="not a P-256 key"):
+        VapidKeys.from_config(public_key=_public(key), private_key="A" * 43, subject=subject)
 
 
 def test_vapid_token_is_scoped_to_the_push_service_origin() -> None:
