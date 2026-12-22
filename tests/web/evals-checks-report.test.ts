@@ -770,6 +770,38 @@ describe("eval reporting", () => {
     );
   });
 
+  it("renders turn logs as literal text, not Markdown", () => {
+    const turn = {
+      athlete: "hi",
+      date: "2026-12-04",
+      durationMs: 1,
+      engineCalls: [],
+      logs: [
+        'warn: coach: Tavily setup failed {"statusText":"[click](https://x.example) <b>hi</b> a|b"}',
+        "`tick` and ``double``",
+        "multi\n  line",
+      ],
+      models: [],
+      reply: "",
+      searchCalls: 0,
+      streamErrors: [],
+      toolCalls: [],
+      toolsOffered: [],
+    };
+    const summary = renderSummary(
+      run("2026-12-04", [
+        scenarioResult({ id: "logged", status: "failed", turns: [turn] }),
+      ]),
+      null,
+    );
+
+    expect(summary).toContain(
+      '- turn 1 log: `warn: coach: Tavily setup failed {"statusText":"[click](https://x.example) <b>hi</b> a|b"}`',
+    );
+    expect(summary).toContain("- turn 1 log: ``` `tick` and ``double`` ```");
+    expect(summary).toContain("- turn 1 log: `multi line`");
+  });
+
   it("finds the newest earlier run with a readable results file", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "eval-runs-"));
     const write = async (id: string, body: string): Promise<void> => {
