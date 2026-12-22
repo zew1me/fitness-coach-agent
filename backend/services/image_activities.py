@@ -271,7 +271,11 @@ def _ambiguous_replay(
         and _same_image_row(row, (activity.raw_extraction or {}).get("image_row"))
     ]
     possible = rereads + key_changes
-    if not possible:
+    # A previously held replay can cease to qualify before the athlete replies.
+    # A supplied token must still cover any now-visible same-day matches.
+    if not possible and not (
+        row.confirmed_distinct and row.key_change_confirmation and same_day_candidates
+    ):
         return None
     # Scope the coach's confirmation to this row, incoming key, possible replays, and
     # same-day heuristic candidates so a recording arriving before the resend does not

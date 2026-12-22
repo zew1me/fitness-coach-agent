@@ -514,6 +514,46 @@ async def test_a_recording_arriving_before_confirmation_resend_invalidates_the_t
 
 
 @pytest.mark.asyncio
+async def test_disappearing_replay_still_rechecks_confirmation_against_recording(
+    image_repo,
+) -> None:
+    row = image_row(sport="Run", duration_seconds=1800, title="Easy run")
+    assert (await save({"image_url": None, "activities": [row]})).json()["saved_count"] == 1
+    earlier = image_repo.created[0].model_copy(update={"activity_date": DAY - timedelta(days=5)})
+    image_repo.activities.append(earlier)
+    payload = {"image_url": IMAGE_KEY, "activities": [row]}
+    [held] = (await save(payload)).json()["results"]
+    assert held["status"] == "needs_confirmation"
+
+    # The original row is corrected back to its image date and no longer qualifies
+    # as a key-change replay. A different matching recording has also arrived.
+    image_repo.activities.remove(earlier)
+    image_repo.activities.append(earlier.model_copy(update={"activity_date": DAY}))
+    recording = Activity(
+        id="late-recording",
+        user_id=USER,
+        sport="running",
+        activity_date=DAY,
+        duration_seconds=1790,
+        source="intervals_sync",
+    )
+    image_repo.activities.append(recording)
+    stale = {
+        **row,
+        "confirmed_distinct": True,
+        "key_change_confirmation": held["confirmation_token"],
+    }
+    [reheld] = (await save({**payload, "activities": [stale]})).json()["results"]
+    assert reheld["status"] == "needs_confirmation"
+    assert {a["id"] for a in reheld["possible_existing_activities"]} == {earlier.id, recording.id}
+    assert reheld["confirmation_token"] != held["confirmation_token"]
+    assert len(image_repo.created) == 1
+
+    confirmed = {**stale, "key_change_confirmation": reheld["confirmation_token"]}
+    assert (await save({**payload, "activities": [confirmed]})).json()["saved_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_second_recording_refreshes_stale_confirmation_context(image_repo) -> None:
     row = image_row(sport="Run", duration_seconds=1800, title="Easy run")
     assert (await save({"image_url": IMAGE_KEY, "activities": [row]})).json()["saved_count"] == 1
