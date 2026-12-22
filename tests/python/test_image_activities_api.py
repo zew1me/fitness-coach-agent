@@ -451,6 +451,69 @@ async def test_a_same_day_duplicate_is_reported_before_an_image_replay_hold(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("held_by", ["date_correction", "reread"])
+async def test_a_recording_arriving_before_confirmation_resend_invalidates_the_token(
+    image_repo, held_by: str
+) -> None:
+    row = image_row(sport="Run", duration_seconds=1800, title="Easy run")
+    if held_by == "date_correction":
+        save_key, retry_row = None, row
+    else:
+        save_key, retry_row = IMAGE_KEY, {**row, "title": "Morning run"}
+    assert (await save({"image_url": save_key, "activities": [row]})).json()["saved_count"] == 1
+    earlier = image_repo.created[0]
+    if held_by == "date_correction":
+        earlier = earlier.model_copy(update={"activity_date": DAY - timedelta(days=5)})
+    image_repo.activities.append(earlier)
+
+    # Turn 1: no same-day recording exists yet, so the row is held for the earlier save.
+    payload = {"image_url": IMAGE_KEY, "activities": [retry_row]}
+    [held] = (await save(payload)).json()["results"]
+    assert held["status"] == "needs_confirmation"
+    assert held["possible_existing_activity"]["id"] == earlier.id
+
+    # Between the hold and the athlete's reply, a matching same-day watch recording syncs.
+    recording = Activity(
+        id="late-synced-run",
+        user_id=USER,
+        sport="running",
+        activity_date=DAY,
+        duration_seconds=1790,
+        source="intervals_sync",
+        source_file_key="intervals:i-late",
+    )
+    image_repo.activities.append(recording)
+
+    # Turn 2: resending the old token must not write past the newly visible recording.
+    stale_confirmed = {
+        **retry_row,
+        "confirmed_distinct": True,
+        "key_change_confirmation": held["confirmation_token"],
+    }
+    [reheld] = (await save({**payload, "activities": [stale_confirmed]})).json()["results"]
+    assert reheld["status"] == "needs_confirmation"
+    assert reheld["possible_existing_activity"]["id"] == recording.id
+    assert reheld["confirmation_token"] != held["confirmation_token"]
+    assert len(image_repo.created) == 1
+
+    # Confirming with the refreshed token that covers the recording allows the save,
+    # and an unrelated same-day activity (different sport) does not invalidate it.
+    image_repo.activities.append(
+        Activity(
+            id="same-day-ride",
+            user_id=USER,
+            sport="cycling",
+            activity_date=DAY,
+            duration_seconds=3600,
+            source="intervals_sync",
+            source_file_key="intervals:i-ride",
+        )
+    )
+    refreshed = {**stale_confirmed, "key_change_confirmation": reheld["confirmation_token"]}
+    assert (await save({**payload, "activities": [refreshed]})).json()["saved_count"] == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("save_with_key", [False, True])
 @pytest.mark.parametrize("date_corrected", [False, True])
 async def test_confirmed_row_key_change_requires_fresh_confirmation(

@@ -219,8 +219,37 @@ def _same_key_reread(row: ImageActivityRow, activity: Activity, image_key: str |
     return bool(comparable) and all(incoming == prior for incoming, prior in comparable)
 
 
+def _confirmation_token(
+    image_object_key: str | None,
+    values: dict[str, Any],
+    replay_candidates: Sequence[Activity],
+    same_day_candidates: Sequence[Activity],
+) -> str:
+    replay_ids = sorted((str(a.id), a.source_file_key) for a in replay_candidates)
+    same_day_ids = sorted(str(a.id) for a in same_day_candidates)
+    state = dumps([image_object_key, values, replay_ids, same_day_ids], sort_keys=True)
+    return sha256(state.encode()).hexdigest()
+
+
+def _same_image_different_row(
+    row: ImageActivityRow, activity: Activity, image_object_key: str | None
+) -> bool:
+    # A different row from this same image is evidence of another workout,
+    # not a heuristic match. Without a key we cannot establish that link.
+    return (
+        image_object_key is not None
+        and activity.source == IMAGE_ACTIVITY_SOURCE
+        and activity.source_file_key == image_object_key
+        and isinstance((activity.raw_extraction or {}).get("image_row"), dict)
+        and not _same_image_row(row, (activity.raw_extraction or {}).get("image_row"))
+    )
+
+
 def _ambiguous_replay(
-    row: ImageActivityRow, candidates: Sequence[Activity], image_object_key: str | None
+    row: ImageActivityRow,
+    candidates: Sequence[Activity],
+    image_object_key: str | None,
+    same_day_candidates: Sequence[Activity],
 ) -> ImageRowDecision | None:
     rereads = [a for a in candidates if _same_key_reread(row, a, image_object_key)]
     # A missing key makes a confirmed or date-corrected equal row ambiguous.
@@ -241,14 +270,31 @@ def _ambiguous_replay(
     possible = rereads + key_changes
     if not possible:
         return None
-    # Scope the coach's confirmation to this row, incoming key and set of possible
-    # replays. This is a state token, not authorization or persistent row identity.
+    # Scope the coach's confirmation to this row, incoming key, possible replays, and
+    # same-day heuristic candidates so a recording arriving before the resend does not
+    # slip past confirmed_distinct. This is a state token, not authorization or row identity.
     values = {**_image_row_record(row), "sport": _replay_sport_key(row.sport)}
-    candidates_by_id = sorted((str(a.id), a.source_file_key) for a in possible)
-    state = dumps([image_object_key, values, candidates_by_id], sort_keys=True)
-    confirmation_token = sha256(state.encode()).hexdigest()
+    confirmation_token = _confirmation_token(
+        image_object_key, values, possible, same_day_candidates
+    )
     if row.confirmed_distinct and row.key_change_confirmation == confirmation_token:
         return None
+    possible_ids = {str(a.id) for a in possible}
+    other_same_day = [a for a in same_day_candidates if str(a.id) not in possible_ids]
+    if (
+        row.confirmed_distinct
+        and other_same_day
+        and row.key_change_confirmation
+        == _confirmation_token(image_object_key, values, possible, ())
+    ):
+        return ImageRowDecision(
+            "needs_confirmation",
+            reason=(
+                "A matching workout on this date is now logged; confirm this is another workout."
+            ),
+            existing=other_same_day[0],
+            confirmation_token=confirmation_token,
+        )
     return ImageRowDecision(
         "needs_confirmation",
         reason=(
@@ -342,45 +388,40 @@ def plan_image_rows(
 
     used_ids = {str(activity.id) for activity in matches.values()}
     remaining_candidates = [a for a in candidates if str(a.id) not in used_ids]
+    same_day_by_row = {
+        index: _heuristic_candidates(
+            row,
+            [
+                a
+                for a in remaining_candidates
+                if not _same_image_different_row(row, a, image_object_key)
+            ],
+        )
+        for index, row in enumerate(rows)
+        if index not in invalid and index not in matches
+    }
     # Exact replays reserve their activity; heuristic matches do not erase evidence
     # that another row may be a corrected replay or a changed transcription.
     ambiguities = {
         index: ambiguity
         for index, row in enumerate(rows)
-        if index not in invalid
-        and index not in matches
-        and (ambiguity := _ambiguous_replay(row, remaining_candidates, image_object_key))
+        if index in same_day_by_row
+        and (
+            ambiguity := _ambiguous_replay(
+                row, remaining_candidates, image_object_key, same_day_by_row[index]
+            )
+        )
     }
     # Match rows without a replay hold first so a held row cannot take a sibling's only
     # same-day match, while still reporting an uncontested same-day duplicate before
     # asking to confirm an earlier image save (avoiding a confirmed_distinct bypass).
-    heuristic_indices = [
-        index
+    heuristic_options = {
+        index: same_day_by_row[index]
         for in_ambiguities in (False, True)
         for index, row in enumerate(rows)
-        if index not in invalid
-        and index not in matches
+        if index in same_day_by_row
         and not row.confirmed_distinct
         and (index in ambiguities) is in_ambiguities
-    ]
-    heuristic_options = {
-        index: _heuristic_candidates(
-            rows[index],
-            [
-                a
-                for a in remaining_candidates
-                # A different row from this same image is evidence of another workout,
-                # not a heuristic match. Without a key we cannot establish that link.
-                if not (
-                    image_object_key is not None
-                    and a.source == IMAGE_ACTIVITY_SOURCE
-                    and a.source_file_key == image_object_key
-                    and isinstance((a.raw_extraction or {}).get("image_row"), dict)
-                    and not _same_image_row(rows[index], (a.raw_extraction or {}).get("image_row"))
-                )
-            ],
-        )
-        for index in heuristic_indices
     }
     matches.update(_assign_one_to_one(heuristic_options))
 
