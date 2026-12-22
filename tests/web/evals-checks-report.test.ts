@@ -770,17 +770,13 @@ describe("eval reporting", () => {
     );
   });
 
-  it("renders turn logs as literal text, not Markdown", () => {
+  function summaryWithLogs(logs: string[]): string {
     const turn = {
       athlete: "hi",
       date: "2026-12-04",
       durationMs: 1,
       engineCalls: [],
-      logs: [
-        'warn: coach: Tavily setup failed {"statusText":"[click](https://x.example) <b>hi</b> a|b"}',
-        "`tick` and ``double``",
-        "multi\n  line",
-      ],
+      logs,
       models: [],
       reply: "",
       searchCalls: 0,
@@ -788,18 +784,42 @@ describe("eval reporting", () => {
       toolCalls: [],
       toolsOffered: [],
     };
-    const summary = renderSummary(
+    return renderSummary(
       run("2026-12-04", [
         scenarioResult({ id: "logged", status: "failed", turns: [turn] }),
       ]),
       null,
     );
+  }
+
+  it("renders turn logs as literal text, not Markdown", () => {
+    const summary = summaryWithLogs([
+      'warn: coach: Tavily setup failed {"statusText":"[click](https://x.example) <b>hi</b> a|b"}',
+      "`tick` and ``double``",
+      "multi\n  line",
+    ]);
 
     expect(summary).toContain(
       '- turn 1 log: `warn: coach: Tavily setup failed {"statusText":"[click](https://x.example) <b>hi</b> a|b"}`',
     );
     expect(summary).toContain("- turn 1 log: ``` `tick` and ``double`` ```");
     expect(summary).toContain("- turn 1 log: `multi line`");
+  });
+
+  it("flattens a lone carriage return, which CommonMark also ends a line on", () => {
+    // Under Node (not Bun), a JSON SyntaxError echoes the body, so an error page can
+    // put a bare \r\r in a log. Left in, it ends the paragraph inside the code span
+    // and GitHub renders the link that follows.
+    const summary = summaryWithLogs([
+      "warn: x\r\r[x](https://e.example) y",
+      "cr \r lf\r\ncrlf",
+    ]);
+
+    expect(summary).toContain(
+      "- turn 1 log: `warn: x [x](https://e.example) y`",
+    );
+    expect(summary).toContain("- turn 1 log: `cr lf crlf`");
+    expect(summary).not.toContain("\r");
   });
 
   it("finds the newest earlier run with a readable results file", async () => {

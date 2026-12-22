@@ -281,8 +281,9 @@ function signed(value: number | null): string {
   return value > 0 ? `+${value.toFixed(2)}` : value.toFixed(2);
 }
 
+// CommonMark ends a line on \n, \r\n or a lone \r, so all three must flatten.
 function oneLine(text: string): string {
-  return text.replace(/\s*\n\s*/g, " ");
+  return text.replace(/\s*[\r\n]\s*/g, " ");
 }
 
 function cell(text: string): string {
