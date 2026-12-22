@@ -308,7 +308,9 @@ def test_workout_snapshot_is_complete_scoped_and_server_only(db: psycopg.Cursor)
         " values (%s, 'Plan', 'weekly', '2026-12-01', '2026-12-31') returning id",
         (user,),
     )
-    plan_id = db.fetchone()[0]
+    plan_row = db.fetchone()
+    assert plan_row is not None
+    plan_id = plan_row[0]
     db.execute(
         "insert into public.plan_workouts"
         " (plan_id, user_id, workout_date, day_of_week, week_number, sport, title, workout_type)"
