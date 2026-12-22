@@ -8,6 +8,9 @@ from pydantic import BaseModel, Field, field_validator
 
 DEFAULT_REMINDER_TIME = time(7, 0)
 MAX_TIME_ZONE_LENGTH = 64
+# Browsers per athlete (phone, laptop, work machine...). Registering another drops the least
+# recently registered, which also bounds how long one athlete's sends can take.
+MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE = 10
 
 ReminderOutcome = Literal["sending", "sent", "failed", "nothing_scheduled", "already_done"]
 

@@ -16,6 +16,7 @@ dies after claiming, that day's reminder is dropped rather than risk a duplicate
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -31,6 +32,7 @@ import httpx
 from postgrest.exceptions import APIError as PostgRESTAPIError
 
 from backend.models.notifications import (
+    MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE,
     NotificationPreferences,
     PushSubscriptionRecord,
     ReminderClaim,
@@ -232,12 +234,23 @@ async def _push_to_browsers(
     subscriptions: Sequence[PushSubscriptionRecord],
     message: PushMessage,
 ) -> int:
-    delivered = 0
-    for subscription in subscriptions:
-        target = PushTarget(subscription.endpoint, subscription.p256dh, subscription.auth)
-        result = await send_web_push(
-            context.client, target, message, keys=context.keys, now=context.now.timestamp()
+    browsers = list(subscriptions[:MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE])
+    # One athlete's browsers are sent to concurrently, so a slow push service costs one
+    # request timeout per athlete rather than one per browser.
+    results = await asyncio.gather(
+        *(
+            send_web_push(
+                context.client,
+                PushTarget(browser.endpoint, browser.p256dh, browser.auth),
+                message,
+                keys=context.keys,
+                now=context.now.timestamp(),
+            )
+            for browser in browsers
         )
+    )
+    delivered = 0
+    for subscription, result in zip(browsers, results, strict=True):
         # The endpoint is a capability URL and is never logged; its host identifies the
         # push service, which is what an operator needs to diagnose failures.
         logger.info(

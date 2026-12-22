@@ -15,6 +15,7 @@ from postgrest.types import ReturnMethod
 
 from backend.config import settings
 from backend.models.notifications import (
+    MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE,
     NotificationPreferences,
     PushSubscriptionRecord,
     ReminderClaim,
@@ -95,10 +96,14 @@ class NotificationsRepository:
     async def upsert_push_subscription(
         self, user_id: str, endpoint: str, p256dh: str, auth: str
     ) -> None:
-        """Register a browser; re-registering the same endpoint moves it to this athlete."""
+        """Register a browser; re-registering the same endpoint moves it to this athlete.
+
+        Keeps at most ``MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE`` per athlete, dropping the least
+        recently registered (re-registering bumps ``updated_at`` through its trigger).
+        """
+        client = self._require_client()
         await (
-            self._require_client()
-            .table("push_subscriptions")
+            client.table("push_subscriptions")
             .upsert(
                 {
                     "user_id": user_id,
@@ -112,6 +117,22 @@ class NotificationsRepository:
             )
             .execute()
         )
+        response = await (
+            client.table("push_subscriptions")
+            .select("id")
+            .eq("user_id", user_id)
+            .order("updated_at", desc=True)
+            .execute()
+        )
+        stale = [str(row["id"]) for row in _rows(response)[MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE:]]
+        if stale:
+            await (
+                client.table("push_subscriptions")
+                .delete()
+                .eq("user_id", user_id)
+                .in_("id", stale)
+                .execute()
+            )
 
     # ── Scheduler reads ───────────────────────────────────────
 

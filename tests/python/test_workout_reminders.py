@@ -508,6 +508,16 @@ async def test_expired_subscription_is_deleted_and_a_working_one_still_delivers(
     assert store.ledger[("athlete-1", TODAY)][:2] == ("sent", 1)
 
 
+async def test_at_most_the_capped_number_of_browsers_are_sent_to() -> None:
+    browsers = [Browser("athlete-1", f"device-{index}") for index in range(12)]
+    store = FakeStore([_prefs()], browsers, [_workout()], {"athlete-1": "plan-1"})
+    push = PushService()
+
+    await _run(store, push)
+
+    assert len(push.requests) == workout_reminders.MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE
+
+
 async def test_failed_push_is_recorded_and_not_retried() -> None:
     phone = Browser("athlete-1", "phone")
     store = FakeStore([_prefs()], [phone], [_workout()], {"athlete-1": "plan-1"})
