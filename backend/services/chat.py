@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-import re
 from datetime import UTC, datetime, time
 from typing import Any, Literal
 
@@ -70,11 +69,21 @@ def _find_match_offset(text: str, query: str, tokens: tuple[str, ...]) -> int | 
     folded = text.casefold()
     if not all(token in folded for token in tokens):
         return None
-    exact = re.search(re.escape(query), text, flags=re.IGNORECASE)
-    if exact is not None:
-        return exact.start()
-    first = re.search(re.escape(tokens[0]), text, flags=re.IGNORECASE)
-    return first.start() if first is not None else 0
+    folded_offset = folded.find(query.casefold())
+    if folded_offset < 0:
+        folded_offset = folded.index(tokens[0])
+    if len(folded) == len(text):
+        return folded_offset
+
+    # Casefold can expand characters (ß → ss). Map the anchor to the original
+    # character, including when it lands inside an expansion, before slicing.
+    original_offset = 0
+    for char in text:
+        folded_offset -= len(char.casefold())
+        if folded_offset < 0:
+            break
+        original_offset += 1
+    return original_offset
 
 
 def _build_quoted_excerpt(text: str, anchor: int, max_chars: int) -> tuple[str, bool]:

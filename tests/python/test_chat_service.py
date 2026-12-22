@@ -760,6 +760,32 @@ async def test_search_messages_enforces_row_excerpt_char_budget_and_scan_caps(
     assert scan_capped.scan_truncated is True
 
 
+@pytest.mark.parametrize(
+    ("query", "lead_in"),
+    [("STRASSE", ""), ("STRASSE warmup", "warmup "), ("STRASSE ENDS", "Straße warmup ")],
+)
+@pytest.mark.asyncio
+async def test_search_messages_anchors_unicode_casefolded_excerpt(query: str, lead_in: str) -> None:
+    thread_id = "00000000-0000-0000-0000-000000000025"
+    # Each ß before the hit expands to ss, so slicing at a folded offset misses the hit too.
+    text = lead_in + ("ß " * 600) + "Straße ends" + (" filler" * 100)
+    repo = SearchRepo(
+        threads=[_make_thread(thread_id, "athlete-1")],
+        messages=[
+            _make_msg("00000000-0000-0000-0000-000000000350", thread_id, "athlete-1", text),
+        ],
+    )
+    service = ChatService(repo=cast(Any, repo), r2_service=cast(Any, object()))
+
+    result = await service.search_messages("athlete-1", ChatHistorySearchRequest(query=query))
+
+    assert result.returned_count == 1
+    (match,) = result.matches
+    assert "Straße ends" in match.quoted_text
+    assert len(match.quoted_text) <= chat_service.CHAT_HISTORY_SEARCH_MAX_EXCERPT_CHARS
+    assert match.truncated is True
+
+
 @pytest.mark.asyncio
 async def test_search_messages_requires_every_query_token_even_past_twelve() -> None:
     thread_id = "00000000-0000-0000-0000-000000000030"
