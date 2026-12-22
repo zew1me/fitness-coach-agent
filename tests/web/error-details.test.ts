@@ -111,6 +111,18 @@ describe("redactCredentials", () => {
     );
   });
 
+  it("redacts userinfo through its last `@` and never past the authority", () => {
+    expect(
+      redactCredentials("GET https://user:pa@ss@example.com/path failed"),
+    ).toBe("GET https://[redacted]@example.com/path failed");
+    expect(
+      redactCredentials("https://example.com?email=user@example.net&k=1"),
+    ).toBe("https://example.com?[redacted]");
+    expect(redactCredentials("https://example.com/users/@me#a@b")).toBe(
+      "https://example.com/users/@me?[redacted]",
+    );
+  });
+
   it("leaves text without credentials unchanged", () => {
     const text =
       "MCP streamable HTTP connect failed for https://mcp.tavily.com/mcp/; risk-adjusted task-list";

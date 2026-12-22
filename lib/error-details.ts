@@ -31,8 +31,10 @@ const MAX_TEXT_LENGTH = 500;
 const MIN_SECRET_LENGTH = 6;
 
 const CREDENTIAL_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  // URL userinfo (https://user:password@host).
-  [/(\bhttps?:\/\/)[^\s/@"'<>]+@/gi, `$1${REDACTED}@`],
+  // URL userinfo (https://user:password@host), through the authority's last `@`, so a
+  // raw `@` inside the password is redacted too. `/`, `?` and `#` end the authority,
+  // so an `@` in a path, query or fragment is never mistaken for userinfo.
+  [/(\bhttps?:\/\/)[^\s/?#"'<>]+@/gi, `$1${REDACTED}@`],
   // Query strings and fragments, which can carry API keys (Tavily's MCP URL does).
   [/(\bhttps?:\/\/[^\s?#"'<>]+)[?#][^\s"'<>]*/gi, `$1?${REDACTED}`],
   [/\b(Bearer|Basic)\s+[\w.~+/=-]+/gi, `$1 ${REDACTED}`],
