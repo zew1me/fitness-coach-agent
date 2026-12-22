@@ -1,0 +1,284 @@
+"""Supabase persistence for workout reminders (#665).
+
+Every query is scoped by ``user_id`` (or a batch of them). The scheduler's batch reads are
+chunked so a long ``in.(...)`` filter never outgrows PostgREST's URL limit.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from datetime import UTC, date, datetime
+from typing import Any
+
+from postgrest import CountMethod
+from postgrest.types import ReturnMethod
+
+from backend.config import settings
+from backend.models.notifications import (
+    NotificationPreferences,
+    PushSubscriptionRecord,
+    ReminderClaim,
+    ReminderOutcome,
+)
+from backend.models.training import PlanWorkout
+from supabase import AsyncClient as SupabaseAsyncClient
+
+_IN_FILTER_CHUNK = 100
+_PREFERENCE_COLUMNS = "user_id,workout_reminders_enabled,workout_reminder_time,time_zone"
+_SUBSCRIPTION_COLUMNS = "id,user_id,endpoint,p256dh,auth,failure_count"
+
+
+class NotificationsRepositoryNotConfiguredError(RuntimeError):
+    """Raised when reminder persistence is requested without Supabase config."""
+
+
+def _chunks(values: Sequence[str]) -> Iterable[list[str]]:
+    for start in range(0, len(values), _IN_FILTER_CHUNK):
+        yield list(values[start : start + _IN_FILTER_CHUNK])
+
+
+def _rows(response: Any) -> list[dict[str, Any]]:
+    data = response.data or []
+    return [row for row in data if isinstance(row, dict)]
+
+
+class NotificationsRepository:
+    def __init__(self, client: Any | None = None) -> None:
+        self._client = client or self._build_client()
+
+    async def aclose(self) -> None:
+        """Close the PostgREST pool; unconfigured repositories have nothing to close."""
+        if self._client is not None:
+            await self._client.postgrest.aclose()
+
+    # ── Athlete-facing preferences and subscriptions ─────────────
+
+    async def get_preferences(self, user_id: str) -> NotificationPreferences:
+        response = await (
+            self._require_client()
+            .table("notification_preferences")
+            .select(_PREFERENCE_COLUMNS)
+            .eq("user_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        rows = _rows(response)
+        if not rows:
+            return NotificationPreferences(user_id=user_id)
+        return NotificationPreferences.model_validate(rows[0])
+
+    async def upsert_preferences(
+        self, user_id: str, fields: dict[str, Any]
+    ) -> NotificationPreferences:
+        """Merge only the given columns; a first write fills the rest from column defaults."""
+        response = await (
+            self._require_client()
+            .table("notification_preferences")
+            .upsert({**fields, "user_id": user_id}, on_conflict="user_id")
+            .execute()
+        )
+        rows = _rows(response)
+        if not rows:
+            raise RuntimeError("Supabase did not return the notification preferences row.")
+        return NotificationPreferences.model_validate(rows[0])
+
+    async def count_push_subscriptions(self, user_id: str) -> int:
+        response = await (
+            self._require_client()
+            .table("push_subscriptions")
+            .select("id", count=CountMethod.exact, head=True)
+            .eq("user_id", user_id)
+            .execute()
+        )
+        return int(response.count or 0)
+
+    async def upsert_push_subscription(
+        self, user_id: str, endpoint: str, p256dh: str, auth: str
+    ) -> None:
+        """Register a browser; re-registering the same endpoint moves it to this athlete."""
+        await (
+            self._require_client()
+            .table("push_subscriptions")
+            .upsert(
+                {
+                    "user_id": user_id,
+                    "endpoint": endpoint,
+                    "p256dh": p256dh,
+                    "auth": auth,
+                    "failure_count": 0,
+                },
+                on_conflict="endpoint",
+                returning=ReturnMethod.minimal,
+            )
+            .execute()
+        )
+
+    # ── Scheduler reads ───────────────────────────────────────
+
+    async def list_enabled_preferences(self, limit: int) -> list[NotificationPreferences]:
+        response = await (
+            self._require_client()
+            .table("notification_preferences")
+            .select(_PREFERENCE_COLUMNS)
+            .eq("workout_reminders_enabled", True)
+            .not_.is_("time_zone", "null")
+            .order("user_id")
+            .limit(limit)
+            .execute()
+        )
+        return [NotificationPreferences.model_validate(row) for row in _rows(response)]
+
+    async def list_claimed_days(
+        self, user_ids: Sequence[str], dates: Sequence[date]
+    ) -> set[tuple[str, date]]:
+        claimed: set[tuple[str, date]] = set()
+        iso_dates = sorted({value.isoformat() for value in dates})
+        for chunk in _chunks(user_ids):
+            response = await (
+                self._require_client()
+                .table("workout_reminder_deliveries")
+                .select("user_id,local_date")
+                .in_("user_id", chunk)
+                .in_("local_date", iso_dates)
+                .execute()
+            )
+            claimed.update(
+                (str(row["user_id"]), date.fromisoformat(str(row["local_date"])))
+                for row in _rows(response)
+            )
+        return claimed
+
+    async def list_push_subscriptions(
+        self, user_ids: Sequence[str]
+    ) -> list[PushSubscriptionRecord]:
+        records: list[PushSubscriptionRecord] = []
+        for chunk in _chunks(user_ids):
+            response = await (
+                self._require_client()
+                .table("push_subscriptions")
+                .select(_SUBSCRIPTION_COLUMNS)
+                .in_("user_id", chunk)
+                .execute()
+            )
+            records.extend(PushSubscriptionRecord.model_validate(row) for row in _rows(response))
+        return records
+
+    async def list_active_plan_ids(self, user_ids: Sequence[str]) -> dict[str, str]:
+        """Newest active plan per athlete, matching ``SupabaseRepository.get_active_plan``."""
+        active: dict[str, str] = {}
+        for chunk in _chunks(user_ids):
+            response = await (
+                self._require_client()
+                .table("training_plans")
+                .select("id,user_id")
+                .in_("user_id", chunk)
+                .eq("status", "active")
+                .order("created_at", desc=True)
+                .execute()
+            )
+            for row in _rows(response):
+                active.setdefault(str(row["user_id"]), str(row["id"]))
+        return active
+
+    async def list_plan_workouts_between(
+        self, user_ids: Sequence[str], *, start: date, end: date
+    ) -> list[PlanWorkout]:
+        workouts: list[PlanWorkout] = []
+        for chunk in _chunks(user_ids):
+            response = await (
+                self._require_client()
+                .table("plan_workouts")
+                .select("*")
+                .in_("user_id", chunk)
+                .gte("workout_date", start.isoformat())
+                .lte("workout_date", end.isoformat())
+                .order("workout_date")
+                .execute()
+            )
+            workouts.extend(PlanWorkout.model_validate(row) for row in _rows(response))
+        return workouts
+
+    # ── Scheduler writes ──────────────────────────────────────
+
+    async def claim_day(self, claim: ReminderClaim) -> bool:
+        """Insert the ledger row; ``False`` means another run already decided this day.
+
+        PostgREST turns an ignore-duplicates upsert into ``ON CONFLICT DO NOTHING``, which
+        returns no row to the loser, so exactly one concurrent caller sees ``True``.
+        """
+        response = await (
+            self._require_client()
+            .table("workout_reminder_deliveries")
+            .upsert(
+                claim.model_dump(mode="json"),
+                on_conflict="user_id,local_date",
+                ignore_duplicates=True,
+            )
+            .execute()
+        )
+        return bool(_rows(response))
+
+    async def finish_day(
+        self, user_id: str, local_date: date, outcome: ReminderOutcome, delivered_count: int
+    ) -> None:
+        await (
+            self._require_client()
+            .table("workout_reminder_deliveries")
+            .update({"outcome": outcome, "delivered_count": delivered_count})
+            .eq("user_id", user_id)
+            .eq("local_date", local_date.isoformat())
+            .execute()
+        )
+
+    async def record_push_success(self, subscription_id: str) -> None:
+        await (
+            self._require_client()
+            .table("push_subscriptions")
+            .update({"failure_count": 0, "last_success_at": datetime.now(UTC).isoformat()})
+            .eq("id", subscription_id)
+            .execute()
+        )
+
+    async def record_push_failure(self, subscription: PushSubscriptionRecord) -> None:
+        await (
+            self._require_client()
+            .table("push_subscriptions")
+            .update(
+                {
+                    "failure_count": subscription.failure_count + 1,
+                    "last_failure_at": datetime.now(UTC).isoformat(),
+                }
+            )
+            .eq("id", subscription.id)
+            .execute()
+        )
+
+    async def delete_push_subscription(self, subscription_id: str) -> None:
+        await (
+            self._require_client()
+            .table("push_subscriptions")
+            .delete()
+            .eq("id", subscription_id)
+            .execute()
+        )
+
+    async def prune_days_before(self, cutoff: date) -> None:
+        await (
+            self._require_client()
+            .table("workout_reminder_deliveries")
+            .delete()
+            .lt("local_date", cutoff.isoformat())
+            .execute()
+        )
+
+    def _build_client(self) -> SupabaseAsyncClient | None:
+        if not settings.supabase_url or not settings.supabase_service_role_key:
+            return None
+        return SupabaseAsyncClient(settings.supabase_url, settings.supabase_service_role_key)
+
+    def _require_client(self) -> SupabaseAsyncClient:
+        if self._client is None:
+            raise NotificationsRepositoryNotConfiguredError(
+                "Supabase is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY."
+            )
+        return self._client

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import io
 import logging
 import os
@@ -8,7 +9,8 @@ import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
+from functools import lru_cache
 from hashlib import sha256
 from http import HTTPStatus
 from pathlib import Path
@@ -112,6 +114,11 @@ from backend.models.chat import (
     ChatTurnLeaseReleaseRequest,
     ChatTurnLeaseRequest,
 )
+from backend.models.notifications import (
+    NotificationPreferences,
+    validate_reminder_time,
+    validate_time_zone,
+)
 from backend.models.storage import PresignUploadRequest
 from backend.models.training import (
     Activity,
@@ -122,6 +129,10 @@ from backend.models.training import (
     TrainingPlan,
 )
 from backend.repos.intervals_repo import IntervalsRepositoryNotConfiguredError
+from backend.repos.notifications_repo import (
+    NotificationsRepository,
+    NotificationsRepositoryNotConfiguredError,
+)
 from backend.repos.oauth_repo_base import OAuthRepositoryNotConfiguredError
 from backend.repos.supabase_repo import (
     ActivityUpdateConflictError,
@@ -168,6 +179,13 @@ from backend.services.intervals import (
 from backend.services.load_rebuild import rebuild_load
 from backend.services.plan_composer import PlanComposerPolicy, TrainingModel
 from backend.services.r2 import R2Service
+from backend.services.web_push import (
+    VapidKeys,
+    WebPushConfigurationError,
+    is_allowed_push_endpoint,
+    validate_receiver_keys,
+)
+from backend.services.workout_reminders import run_workout_reminders
 
 ActivityPersistenceEndpoint = Literal[
     "process_uploaded_file",
@@ -260,6 +278,8 @@ async def log_startup() -> None:
         ),
         "supabase": bool(settings.supabase_url and settings.supabase_service_role_key),
         "sentry": bool(_sentry_dsn),
+        "web_push": _vapid_keys() is not None,
+        "scheduled_reminders": bool(settings.cron_secret),
     }
     enabled = [k for k, v in features.items() if v]
     disabled = [k for k, v in features.items() if not v]
@@ -279,6 +299,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         shutdown.push_async_callback(intervals_service.aclose)
         shutdown.push_async_callback(r2_service.aclose)
         shutdown.push_async_callback(repo.aclose)
+        shutdown.push_async_callback(notifications_repo.aclose)
         yield
 
 
@@ -365,6 +386,7 @@ repo = SupabaseRepository()
 chat_service = ChatService(repo=repo)
 goal_service = GoalService()
 intervals_service = IntervalsOAuthService()
+notifications_repo = NotificationsRepository()
 r2_service = R2Service()
 
 
@@ -933,6 +955,210 @@ async def oauth_authorize_decision(  # noqa: PLR0913
         "oauth consent approved client_id=%s user_id=%s", client_id, browser_session.user_id
     )
     return RedirectResponse(redirect_target, status_code=302)
+
+
+# ── Notifications: morning workout reminders (#665) ───────────
+
+
+@lru_cache(maxsize=4)
+def _load_vapid_keys(public_key: str, private_key: str, subject: str) -> VapidKeys | None:
+    try:
+        return VapidKeys.from_config(
+            public_key=public_key, private_key=private_key, subject=subject
+        )
+    except WebPushConfigurationError as exc:
+        if public_key or private_key:
+            # Set but unusable: say why once (the message never includes key material).
+            logger.warning("web push disabled: %s", exc)
+        return None
+
+
+def _vapid_keys() -> VapidKeys | None:
+    """The configured VAPID key pair, or ``None`` when Web Push is not set up."""
+    return _load_vapid_keys(
+        settings.web_push_vapid_public_key,
+        settings.web_push_vapid_private_key,
+        settings.web_push_vapid_subject,
+    )
+
+
+class NotificationPreferencesUpdate(BaseModel):
+    """Partial update: omitted fields keep their stored value."""
+
+    workout_reminders_enabled: bool | None = None
+    workout_reminder_time: time | None = None
+    time_zone: str | None = None
+
+    @field_validator("workout_reminder_time")
+    @classmethod
+    def _minute_precision(cls, value: time | None) -> time | None:
+        return None if value is None else validate_reminder_time(value)
+
+    @field_validator("time_zone")
+    @classmethod
+    def _known_time_zone(cls, value: str | None) -> str | None:
+        return None if value is None else validate_time_zone(value)
+
+
+class PushSubscriptionKeys(BaseModel):
+    p256dh: str = Field(min_length=80, max_length=100)
+    auth: str = Field(min_length=16, max_length=32)
+
+
+class PushSubscriptionRegistration(BaseModel):
+    """The browser's ``PushSubscription.toJSON()``, plus its current time zone."""
+
+    endpoint: str = Field(min_length=9, max_length=2048)
+    keys: PushSubscriptionKeys
+    time_zone: str | None = None
+
+    @field_validator("endpoint")
+    @classmethod
+    def _known_push_service(cls, value: str) -> str:
+        if not is_allowed_push_endpoint(value):
+            raise ValueError("endpoint must belong to a supported browser push service.")
+        return value
+
+    @field_validator("time_zone")
+    @classmethod
+    def _known_time_zone(cls, value: str | None) -> str | None:
+        return None if value is None else validate_time_zone(value)
+
+
+def _notification_preferences_payload(
+    preferences: NotificationPreferences, *, push_subscription_count: int
+) -> dict[str, object]:
+    keys = _vapid_keys()
+    return {
+        "workout_reminders_enabled": preferences.workout_reminders_enabled,
+        "workout_reminder_time": preferences.workout_reminder_time.strftime("%H:%M"),
+        "time_zone": preferences.time_zone,
+        "push_available": keys is not None,
+        # Public by design: browsers need it to subscribe. The private key never leaves here.
+        "vapid_public_key": keys.public_key if keys is not None else None,
+        "push_subscription_count": push_subscription_count,
+    }
+
+
+async def _notifications_call[T](operation: Awaitable[T]) -> T:
+    try:
+        return await operation
+    except NotificationsRepositoryNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    # PostgRESTAPIError propagates to the centralized handler.
+    except httpx.HTTPError as exc:
+        logger.warning("notifications storage unavailable error_type=%s", type(exc).__name__)
+        raise HTTPException(
+            status_code=503, detail="Notification settings are temporarily unavailable."
+        ) from exc
+
+
+@app.get("/api/notifications/preferences")
+async def get_notification_preferences(
+    user_context: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    preferences, count = await _notifications_call(
+        asyncio.gather(
+            notifications_repo.get_preferences(user_context.user_id),
+            notifications_repo.count_push_subscriptions(user_context.user_id),
+        )
+    )
+    return _notification_preferences_payload(preferences, push_subscription_count=count)
+
+
+@app.put("/api/notifications/preferences")
+async def update_notification_preferences(
+    payload: NotificationPreferencesUpdate,
+    user_context: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    user_id = user_context.user_id
+    current, count = await _notifications_call(
+        asyncio.gather(
+            notifications_repo.get_preferences(user_id),
+            notifications_repo.count_push_subscriptions(user_id),
+        )
+    )
+    fields = payload.model_dump(mode="json", exclude_none=True)
+    if payload.workout_reminders_enabled:
+        if _vapid_keys() is None:
+            raise HTTPException(
+                status_code=503, detail="Workout reminders are not available right now."
+            )
+        if (payload.time_zone or current.time_zone) is None:
+            raise HTTPException(
+                status_code=422, detail="time_zone is required to turn on workout reminders."
+            )
+        if count == 0:
+            # Reminders are delivered to a registered browser, so there must be one. The
+            # settings UI registers the browser first; any other caller gets told to.
+            raise HTTPException(
+                status_code=409,
+                detail="Allow notifications in this browser before turning on workout reminders.",
+            )
+    updated = (
+        await _notifications_call(notifications_repo.upsert_preferences(user_id, fields))
+        if fields
+        else current
+    )
+    logger.info(
+        "notification preferences updated user_id=%s reminders_enabled=%s",
+        user_id,
+        updated.workout_reminders_enabled,
+    )
+    return _notification_preferences_payload(updated, push_subscription_count=count)
+
+
+@app.post("/api/notifications/push-subscriptions")
+async def register_push_subscription(
+    payload: PushSubscriptionRegistration,
+    user_context: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    user_id = user_context.user_id
+    try:
+        validate_receiver_keys(payload.keys.p256dh, payload.keys.auth)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid push subscription keys.") from exc
+    await _notifications_call(
+        notifications_repo.upsert_push_subscription(
+            user_id, payload.endpoint, payload.keys.p256dh, payload.keys.auth
+        )
+    )
+    if payload.time_zone is not None:
+        # The browser registering now is the athlete's best current clock; keep it fresh.
+        await _notifications_call(
+            notifications_repo.upsert_preferences(user_id, {"time_zone": payload.time_zone})
+        )
+    logger.info("push subscription registered user_id=%s", user_id)
+    return {"registered": True}
+
+
+@app.api_route("/api/notifications/workout-reminders/run", methods=["GET", "POST"])
+async def run_scheduled_workout_reminders(
+    authorization: str | None = Header(default=None),
+) -> Mapping[str, object]:
+    """Called by the Vercel schedule in vercel.json; see docs/workout-reminders.md."""
+    secret = settings.cron_secret
+    if not secret:
+        # No secret means no way to authenticate the scheduler, so do nothing. 200 keeps an
+        # unconfigured deployment from raising a Sentry issue on every scheduled run.
+        logger.warning("workout reminders skipped: CRON_SECRET is not configured")
+        return {"status": "disabled"}
+    presented = (authorization or "").encode()
+    if not hmac.compare_digest(presented, f"Bearer {secret}".encode()):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    keys = _vapid_keys()
+    if keys is None:
+        logger.warning("workout reminders skipped: Web Push VAPID keys are not configured")
+        return {"status": "disabled"}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10.0)) as client:
+        summary = await _notifications_call(
+            run_workout_reminders(
+                notifications_repo, keys=keys, client=client, now=datetime.now(UTC)
+            )
+        )
+    result = asdict(summary)
+    logger.info("workout reminders run %s", result)
+    return {"status": "ok", **result}
 
 
 # ── Chat ──────────────────────────────────────────────────────

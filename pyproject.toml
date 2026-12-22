@@ -159,6 +159,11 @@ reason = "OAuth redirect URI: intervals.icu sends the browser here; no in-repo c
 
 [[tool.reachability-check.allow]]
 kind = "endpoint"
+target = "/api/notifications/workout-reminders/run"
+reason = "Called by the Vercel schedule declared in vercel.json (CRON_SECRET bearer), not the UI."
+
+[[tool.reachability-check.allow]]
+kind = "endpoint"
 target = "/api/engine/compute-tss"
 reason = "Known gap: covered by tests but no client or coach tool routes to it; keep or remove."
 

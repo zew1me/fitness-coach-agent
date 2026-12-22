@@ -1,0 +1,365 @@
+"""Morning workout reminders (#665): who is due, what to say, and sending it at most once.
+
+A scheduled run (every 30 minutes) walks opted-in athletes. An athlete is *due* when their
+local clock is inside ``[reminder time, reminder time + SEND_WINDOW)``. For each due athlete
+the run makes one decision per athlete-local day and records it in the ledger before any
+push goes out:
+
+* nothing planned today on the active plan (or only rest)  -> ``nothing_scheduled``
+* every planned workout already completed, skipped or matched -> ``already_done``
+* otherwise one notification per registered browser          -> ``sent`` / ``failed``
+
+The ledger insert is the idempotency key: retries, duplicate scheduler deliveries and
+overlapping runs all lose the insert and skip. Delivery is therefore at most once: if a run
+dies after claiming, that day's reminder is dropped rather than risk a duplicate.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from collections import defaultdict
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from typing import Literal, Protocol
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import httpx
+from postgrest.exceptions import APIError as PostgRESTAPIError
+
+from backend.models.notifications import (
+    NotificationPreferences,
+    PushSubscriptionRecord,
+    ReminderClaim,
+    ReminderOutcome,
+)
+from backend.models.training import PlanWorkout
+from backend.services.web_push import (
+    PushMessage,
+    PushTarget,
+    VapidKeys,
+    push_service_host,
+    send_web_push,
+)
+
+logger = logging.getLogger(__name__)
+
+# Late runs (a delayed scheduler, a cold region) still land in the morning, but a reminder
+# never arrives in the afternoon. The push TTL is the time left in this window.
+SEND_WINDOW = timedelta(hours=3)
+LEDGER_RETENTION_DAYS = 35
+MAX_ATHLETES_PER_RUN = 1000
+# Stay well inside the function timeout; athletes not reached are still due next run.
+RUN_BUDGET_SECONDS = 45.0
+REMINDER_TOPIC = "workout-reminder"
+_MAX_TITLE_CHARS = 80
+_PROMPT = "Ready, need a change, or want to move it? Tap to tell your coach."
+
+DayDecision = Literal["sending", "nothing_scheduled", "already_done"]
+
+
+class ReminderStore(Protocol):
+    """The persistence the run needs; ``NotificationsRepository`` implements it."""
+
+    async def list_enabled_preferences(self, limit: int) -> list[NotificationPreferences]: ...
+
+    async def list_claimed_days(
+        self, user_ids: Sequence[str], dates: Sequence[date]
+    ) -> set[tuple[str, date]]: ...
+
+    async def list_push_subscriptions(
+        self, user_ids: Sequence[str]
+    ) -> list[PushSubscriptionRecord]: ...
+
+    async def list_active_plan_ids(self, user_ids: Sequence[str]) -> dict[str, str]: ...
+
+    async def list_plan_workouts_between(
+        self, user_ids: Sequence[str], *, start: date, end: date
+    ) -> list[PlanWorkout]: ...
+
+    async def claim_day(self, claim: ReminderClaim) -> bool: ...
+
+    async def finish_day(
+        self, user_id: str, local_date: date, outcome: ReminderOutcome, delivered_count: int
+    ) -> None: ...
+
+    async def record_push_success(self, subscription_id: str) -> None: ...
+
+    async def record_push_failure(self, subscription: PushSubscriptionRecord) -> None: ...
+
+    async def delete_push_subscription(self, subscription_id: str) -> None: ...
+
+    async def prune_days_before(self, cutoff: date) -> None: ...
+
+
+@dataclass(frozen=True)
+class DueReminder:
+    user_id: str
+    local_date: date
+    window_end: datetime
+
+
+@dataclass
+class ReminderRunSummary:
+    """Counts only: safe to log and to return to the scheduler."""
+
+    considered: int = 0
+    due: int = 0
+    sent: int = 0
+    failed: int = 0
+    nothing_scheduled: int = 0
+    already_done: int = 0
+    already_claimed: int = 0
+    no_subscription: int = 0
+    expired_subscriptions: int = 0
+    deferred: int = 0
+    errors: int = 0
+
+
+def due_reminder(preferences: NotificationPreferences, now: datetime) -> DueReminder | None:
+    """The athlete-local day to remind about, if ``now`` is inside their send window."""
+    if not preferences.workout_reminders_enabled or not preferences.time_zone:
+        return None
+    try:
+        zone = ZoneInfo(preferences.time_zone)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+    local_now = now.astimezone(zone)
+    send_at = datetime.combine(local_now.date(), preferences.workout_reminder_time, tzinfo=zone)
+    window_end = send_at + SEND_WINDOW
+    if not send_at <= local_now < window_end:
+        return None
+    return DueReminder(
+        user_id=preferences.user_id,
+        local_date=local_now.date(),
+        window_end=window_end.astimezone(UTC),
+    )
+
+
+def decide_day(
+    workouts: Sequence[PlanWorkout], *, active_plan_id: str | None, local_date: date
+) -> tuple[DayDecision, list[PlanWorkout]]:
+    """Today's still-open workouts on the active plan, and what that means for the reminder.
+
+    Only the active plan counts: it is the single source of truth for the calendar, so a
+    superseded plan's leftover rows must not trigger a reminder. ``completed``, ``skipped``
+    and ``modified`` workouts, and any workout already matched to an activity, are done.
+    """
+    if active_plan_id is None:
+        return "nothing_scheduled", []
+    planned = [
+        workout
+        for workout in workouts
+        if workout.plan_id == active_plan_id
+        and workout.workout_date == local_date
+        and workout.workout_type != "rest"
+    ]
+    if not planned:
+        return "nothing_scheduled", []
+    open_workouts = [
+        workout
+        for workout in planned
+        if workout.status == "scheduled" and workout.actual_activity_id is None
+    ]
+    if not open_workouts:
+        return "already_done", []
+    return "sending", open_workouts
+
+
+def _clip(text: str, limit: int) -> str:
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= limit:
+        return collapsed
+    return f"{collapsed[: limit - 1].rstrip()}…"
+
+
+def _workout_detail(workout: PlanWorkout) -> str:
+    """``45 min cycling``; empty without a duration, since a bare sport adds little."""
+    if not workout.target_duration_minutes:
+        return ""
+    detail = f"{workout.target_duration_minutes} min"
+    sport = workout.sport.strip().replace("_", " ")
+    if sport and sport != "general" and sport.lower() not in workout.title.lower():
+        detail = f"{detail} {sport}"
+    return detail
+
+
+def build_reminder_message(workouts: Sequence[PlanWorkout], local_date: date) -> dict[str, str]:
+    """The notification shown on the device, plus where tapping it lands in the app.
+
+    The link opens the chat with today's workout ready to discuss; the chat clears the
+    query string as soon as it has read it.
+    """
+    first = workouts[0]
+    workout_title = _clip(first.title, _MAX_TITLE_CHARS) or "Your workout"
+    extra = len(workouts) - 1
+    title = f"Today: {workout_title}" + (f" + {extra} more" if extra else "")
+    detail = _workout_detail(first)
+    body = f"{detail}. {_PROMPT}" if detail else _PROMPT
+    link_title = workout_title + (f" + {extra} more" if extra else "")
+    url = "/?" + urlencode({"reminder": local_date.isoformat(), "workout": link_title})
+    return {
+        "title": title,
+        "body": body,
+        "url": url,
+        "tag": f"{REMINDER_TOPIC}-{local_date.isoformat()}",
+    }
+
+
+def _group_by_user[T](rows: Sequence[T], user_of: Callable[[T], str]) -> dict[str, list[T]]:
+    grouped: dict[str, list[T]] = defaultdict(list)
+    for row in rows:
+        grouped[user_of(row)].append(row)
+    return grouped
+
+
+@dataclass(frozen=True)
+class _RunContext:
+    store: ReminderStore
+    keys: VapidKeys
+    client: httpx.AsyncClient
+    now: datetime
+    summary: ReminderRunSummary
+
+
+async def _push_to_browsers(
+    context: _RunContext,
+    reminder: DueReminder,
+    subscriptions: Sequence[PushSubscriptionRecord],
+    message: PushMessage,
+) -> int:
+    delivered = 0
+    for subscription in subscriptions:
+        target = PushTarget(subscription.endpoint, subscription.p256dh, subscription.auth)
+        result = await send_web_push(
+            context.client, target, message, keys=context.keys, now=context.now.timestamp()
+        )
+        # The endpoint is a capability URL and is never logged; its host identifies the
+        # push service, which is what an operator needs to diagnose failures.
+        logger.info(
+            "workout reminder push user_id=%s push_host=%s outcome=%s status=%s",
+            reminder.user_id,
+            push_service_host(subscription.endpoint),
+            result.outcome,
+            result.status_code,
+        )
+        if result.outcome == "delivered":
+            delivered += 1
+            await context.store.record_push_success(subscription.id)
+        elif result.outcome == "expired":
+            context.summary.expired_subscriptions += 1
+            await context.store.delete_push_subscription(subscription.id)
+        else:
+            await context.store.record_push_failure(subscription)
+    return delivered
+
+
+async def _remind(
+    context: _RunContext,
+    reminder: DueReminder,
+    decision: tuple[DayDecision, list[PlanWorkout]],
+    subscriptions: Sequence[PushSubscriptionRecord],
+) -> None:
+    outcome, open_workouts = decision
+    claim = ReminderClaim(
+        user_id=reminder.user_id,
+        local_date=reminder.local_date,
+        outcome=outcome,
+        plan_workout_ids=[workout.id for workout in open_workouts if workout.id],
+    )
+    if not await context.store.claim_day(claim):
+        context.summary.already_claimed += 1
+        return
+    if outcome == "nothing_scheduled":
+        context.summary.nothing_scheduled += 1
+        return
+    if outcome == "already_done":
+        context.summary.already_done += 1
+        return
+
+    content = build_reminder_message(open_workouts, reminder.local_date)
+    ttl_seconds = int((reminder.window_end - context.now).total_seconds())
+    message = PushMessage(
+        payload=json.dumps(content).encode(), ttl_seconds=ttl_seconds, topic=REMINDER_TOPIC
+    )
+    delivered = await _push_to_browsers(context, reminder, subscriptions, message)
+    final: ReminderOutcome = "sent" if delivered else "failed"
+    await context.store.finish_day(reminder.user_id, reminder.local_date, final, delivered)
+    if delivered:
+        context.summary.sent += 1
+    else:
+        context.summary.failed += 1
+
+
+async def _due_with_subscriptions(
+    store: ReminderStore, due: list[DueReminder], summary: ReminderRunSummary
+) -> tuple[list[DueReminder], dict[str, list[PushSubscriptionRecord]]]:
+    claimed = await store.list_claimed_days(
+        [reminder.user_id for reminder in due], [reminder.local_date for reminder in due]
+    )
+    unclaimed = [r for r in due if (r.user_id, r.local_date) not in claimed]
+    summary.already_claimed += len(due) - len(unclaimed)
+    if not unclaimed:
+        return [], {}
+    subscriptions = _group_by_user(
+        await store.list_push_subscriptions([r.user_id for r in unclaimed]),
+        lambda subscription: subscription.user_id,
+    )
+    # Without a registered browser there is nothing to send, and nothing is claimed: the
+    # athlete stays due, so registering later in the window still gets today's reminder.
+    reachable = [r for r in unclaimed if subscriptions.get(r.user_id)]
+    summary.no_subscription += len(unclaimed) - len(reachable)
+    return reachable, subscriptions
+
+
+async def run_workout_reminders(
+    store: ReminderStore,
+    *,
+    keys: VapidKeys,
+    client: httpx.AsyncClient,
+    now: datetime,
+    clock: Callable[[], float] = time.monotonic,
+) -> ReminderRunSummary:
+    """One scheduled pass over opted-in athletes; safe to run concurrently or repeatedly."""
+    summary = ReminderRunSummary()
+    preferences = await store.list_enabled_preferences(MAX_ATHLETES_PER_RUN)
+    summary.considered = len(preferences)
+    due = [reminder for p in preferences if (reminder := due_reminder(p, now)) is not None]
+    summary.due = len(due)
+    reachable, subscriptions = (
+        await _due_with_subscriptions(store, due, summary) if due else ([], {})
+    )
+    if reachable:
+        user_ids = [reminder.user_id for reminder in reachable]
+        dates = [reminder.local_date for reminder in reachable]
+        active_plans = await store.list_active_plan_ids(user_ids)
+        workouts = _group_by_user(
+            await store.list_plan_workouts_between(user_ids, start=min(dates), end=max(dates)),
+            lambda workout: workout.user_id,
+        )
+        context = _RunContext(store=store, keys=keys, client=client, now=now, summary=summary)
+        deadline = clock() + RUN_BUDGET_SECONDS
+        for reminder in reachable:
+            if clock() > deadline:
+                summary.deferred += 1
+                continue
+            decision = decide_day(
+                workouts.get(reminder.user_id, []),
+                active_plan_id=active_plans.get(reminder.user_id),
+                local_date=reminder.local_date,
+            )
+            try:
+                await _remind(context, reminder, decision, subscriptions[reminder.user_id])
+            except (httpx.HTTPError, PostgRESTAPIError) as exc:
+                # One athlete's storage hiccup must not stop everyone else's reminder.
+                summary.errors += 1
+                logger.warning(
+                    "workout reminder failed user_id=%s error_type=%s",
+                    reminder.user_id,
+                    type(exc).__name__,
+                )
+    await store.prune_days_before(now.date() - timedelta(days=LEDGER_RETENTION_DAYS))
+    return summary
