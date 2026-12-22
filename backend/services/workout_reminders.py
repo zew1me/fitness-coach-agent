@@ -62,6 +62,7 @@ REMINDER_TOPIC = "workout-reminder"
 # subscribed under a rotated VAPID key, which push services answer with 403 forever.
 MAX_CONSECUTIVE_PUSH_FAILURES = 5
 _MAX_TITLE_CHARS = 80
+_MAX_SPORT_CHARS = 40
 _PROMPT = "Ready, need a change, or want to move it? Tap to tell your coach."
 
 DayDecision = Literal["sending", "nothing_scheduled", "already_done"]
@@ -190,9 +191,9 @@ def _workout_detail(workout: PlanWorkout) -> str:
     if not workout.target_duration_minutes:
         return ""
     detail = f"{workout.target_duration_minutes} min"
-    sport = workout.sport.strip().replace("_", " ")
-    if sport and sport != "general" and sport.lower() not in workout.title.lower():
-        detail = f"{detail} {sport}"
+    sport = " ".join(workout.sport.replace("_", " ").split())
+    if sport and sport.lower() != "general" and sport.lower() not in workout.title.lower():
+        detail = f"{detail} {_clip(sport, _MAX_SPORT_CHARS)}"
     return detail
 
 

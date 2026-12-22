@@ -23,7 +23,7 @@ from backend.models.notifications import (
 )
 from backend.models.training import PlanWorkout
 from backend.services import workout_reminders
-from backend.services.web_push import VapidKeys, b64url_decode, b64url_encode
+from backend.services.web_push import MAX_PAYLOAD_BYTES, VapidKeys, b64url_decode, b64url_encode
 from backend.services.workout_reminders import (
     build_reminder_message,
     decide_day,
@@ -242,6 +242,17 @@ def test_long_titles_are_clipped() -> None:
     message = build_reminder_message([_workout(title="Intervals " * 30)], TODAY)
     assert len(message["title"]) <= len("Today: ") + 80
     assert message["title"].endswith("…")
+
+
+def test_long_sports_are_clipped_to_keep_payload_bounded() -> None:
+    message = build_reminder_message(
+        [_workout(title="Threshold", sport="ultra_trail_" * 400)], TODAY
+    )
+    prefix = message["body"].split(". ", maxsplit=1)[0]
+    assert prefix.startswith("45 min ")
+    assert prefix.endswith("…")
+    assert len(prefix) <= len("45 min ") + 40
+    assert len(json.dumps(message).encode()) <= MAX_PAYLOAD_BYTES
 
 
 # ── Sending: once per day, per athlete ───────────────────────
