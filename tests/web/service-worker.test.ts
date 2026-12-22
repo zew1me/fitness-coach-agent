@@ -104,7 +104,7 @@ describe("service worker push", () => {
 
     expect(worker.showNotification).toHaveBeenCalledWith("Today: Tempo run", {
       body: "45 min run. Ready?",
-      data: { url: "/?reminder=2026-12-21&workout=Tempo+run" },
+      data: { url: "/?reminder=1" },
       icon: "/brand/coach-arden-logo.svg",
       renotify: true,
       tag: "workout-reminder",
@@ -148,9 +148,7 @@ describe("service worker notification click", () => {
 
     expect(close).toHaveBeenCalledTimes(1);
     expect(open.focus).toHaveBeenCalledTimes(1);
-    expect(open.navigate).toHaveBeenCalledWith(
-      `${ORIGIN}/?reminder=2026-12-21`,
-    );
+    expect(open.navigate).toHaveBeenCalledWith(`${ORIGIN}/?reminder=1`);
     expect(worker.openWindow).not.toHaveBeenCalled();
   });
 
@@ -164,9 +162,7 @@ describe("service worker notification click", () => {
       clickEvent({ url: "/?reminder=2026-12-21" }).event,
     );
 
-    expect(worker.openWindow).toHaveBeenCalledWith(
-      `${ORIGIN}/?reminder=2026-12-21`,
-    );
+    expect(worker.openWindow).toHaveBeenCalledWith(`${ORIGIN}/?reminder=1`);
   });
 
   it("opens the app when no window is open, ignoring other origins", async () => {

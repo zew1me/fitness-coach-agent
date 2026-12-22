@@ -1505,6 +1505,7 @@ async def get_calendar(
     return {
         "start": start.isoformat(),
         "end": end.isoformat(),
+        "active_plan_id": active_plan_id,
         "planned_workouts": planned_payload,
         # The calendar never shows per-lap/per-set detail; keep a 200-day range bounded.
         "activities": [

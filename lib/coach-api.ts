@@ -205,8 +205,12 @@ async function authorizedFetch<T>(
   path: string,
   init: RequestInit,
   fetchImpl: FetchLike = fetch,
+  expectedUserId?: string,
 ): Promise<T> {
   const token = await fetchBrowserToken(fetchImpl, init.signal ?? undefined);
+  if (expectedUserId !== undefined && token.user_id !== expectedUserId) {
+    throw new ApiError(401, "The signed-in athlete changed.");
+  }
   const headers = new Headers(init.headers ?? {});
   headers.set("Authorization", `Bearer ${token.access_token}`);
   if (
@@ -480,12 +484,14 @@ export async function loadCalendar(
   end: string,
   fetchImpl: FetchLike = fetch,
   signal?: AbortSignal,
+  expectedUserId?: string,
 ): Promise<CalendarResponse> {
   const params = new URLSearchParams({ start, end });
   const raw = await authorizedFetch<unknown>(
     `/api/calendar?${params.toString()}`,
     { method: "GET", signal: signal ?? null },
     fetchImpl,
+    expectedUserId,
   );
   return calendarResponseSchema.parse(raw);
 }

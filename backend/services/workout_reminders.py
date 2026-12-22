@@ -25,7 +25,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal, Protocol
-from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -202,11 +201,10 @@ def _workout_detail(workout: PlanWorkout) -> str:
     return detail
 
 
-def build_reminder_message(workouts: Sequence[PlanWorkout], local_date: date) -> dict[str, str]:
+def build_reminder_message(workouts: Sequence[PlanWorkout]) -> dict[str, str]:
     """The notification shown on the device, plus where tapping it lands in the app.
 
-    The link opens the chat with today's workout ready to discuss; the chat clears the
-    query string as soon as it has read it.
+    The link contains no athlete data; the signed-in chat reads its own calendar.
     """
     first = workouts[0]
     workout_title = _clip(first.title, _MAX_TITLE_CHARS) or "Your workout"
@@ -214,12 +212,10 @@ def build_reminder_message(workouts: Sequence[PlanWorkout], local_date: date) ->
     title = f"Today: {workout_title}" + (f" + {extra} more" if extra else "")
     detail = _workout_detail(first)
     body = f"{detail}. {_PROMPT}" if detail else _PROMPT
-    link_title = workout_title + (f" + {extra} more" if extra else "")
-    url = "/?" + urlencode({"reminder": local_date.isoformat(), "workout": link_title})
     return {
         "title": title,
         "body": body,
-        "url": url,
+        "url": "/?reminder=1",
         # One slot on the device: today's reminder replaces a stale one instead of stacking.
         "tag": REMINDER_TOPIC,
     }
@@ -336,7 +332,7 @@ async def _remind(
         await context.store.finish_day(reminder.user_id, reminder.local_date, "failed", 0)
         return
 
-    content = build_reminder_message(open_workouts, reminder.local_date)
+    content = build_reminder_message(open_workouts)
     message = PushMessage(
         payload=json.dumps(content).encode(), ttl_seconds=ttl_seconds, topic=REMINDER_TOPIC
     )

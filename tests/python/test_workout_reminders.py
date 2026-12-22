@@ -5,7 +5,6 @@ import json
 import os
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
-from urllib.parse import parse_qs, urlsplit
 
 import http_ece
 import httpx
@@ -218,36 +217,32 @@ def test_only_the_open_workouts_of_a_double_day_are_reminded() -> None:
 
 
 def test_message_names_the_workout_and_links_to_the_chat() -> None:
-    message = build_reminder_message([_workout(title="Sweet spot 3x12", sport="cycling")], TODAY)
+    message = build_reminder_message([_workout(title="Sweet spot 3x12", sport="cycling")])
     assert message["title"] == "Today: Sweet spot 3x12"
     assert message["body"] == (
         "45 min cycling. Ready, need a change, or want to move it? Tap to tell your coach."
     )
     assert message["tag"] == "workout-reminder"
-    url = urlsplit(message["url"])
-    assert url.path == "/"
-    assert parse_qs(url.query) == {"reminder": ["2026-12-21"], "workout": ["Sweet spot 3x12"]}
+    assert message["url"] == "/?reminder=1"
 
 
 def test_message_counts_extra_workouts_and_skips_a_redundant_sport() -> None:
     message = build_reminder_message(
-        [_workout(title="Easy run", minutes=None), _workout("w-2", title="Strength")], TODAY
+        [_workout(title="Easy run", minutes=None), _workout("w-2", title="Strength")]
     )
     assert message["title"] == "Today: Easy run + 1 more"
     assert message["body"].startswith("Ready, need a change")
-    assert parse_qs(urlsplit(message["url"]).query)["workout"] == ["Easy run + 1 more"]
+    assert message["url"] == "/?reminder=1"
 
 
 def test_long_titles_are_clipped() -> None:
-    message = build_reminder_message([_workout(title="Intervals " * 30)], TODAY)
+    message = build_reminder_message([_workout(title="Intervals " * 30)])
     assert len(message["title"]) <= len("Today: ") + 80
     assert message["title"].endswith("…")
 
 
 def test_long_sports_are_clipped_to_keep_payload_bounded() -> None:
-    message = build_reminder_message(
-        [_workout(title="Threshold", sport="ultra_trail_" * 400)], TODAY
-    )
+    message = build_reminder_message([_workout(title="Threshold", sport="ultra_trail_" * 400)])
     prefix = message["body"].split(". ", maxsplit=1)[0]
     assert prefix.startswith("45 min ")
     assert prefix.endswith("…")
@@ -424,7 +419,7 @@ async def test_sends_one_reminder_per_browser_and_records_the_day() -> None:
     assert summary.sent == 1
     assert len(push.requests) == 2
     assert phone.decrypt(push.bodies_for(phone)[0])["title"] == "Today: Tempo run"
-    assert laptop.decrypt(push.bodies_for(laptop)[0])["url"].startswith("/?reminder=2026-12-21")
+    assert laptop.decrypt(push.bodies_for(laptop)[0])["url"] == "/?reminder=1"
     assert store.ledger[("athlete-1", TODAY)] == ("sent", 2, ["w-1"])
     assert store.pruned_before == date(2026, 11, 16)
     # TTL = time left in the morning window (07:10 -> 10:00 local).

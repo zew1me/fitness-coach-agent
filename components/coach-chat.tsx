@@ -395,7 +395,7 @@ function CoachChatBody({
   });
   const waitingStatus = useWaitingStatus(sending);
   const draft = useChatDraft(setThreadError);
-  const workoutReminder = useWorkoutReminderLink();
+  const workoutReminder = useWorkoutReminderLink(token.user_id);
 
   useEffect(() => {
     if (releaseVersion === 0) return;

@@ -14,6 +14,14 @@ function sameOriginPath(candidate) {
       typeof candidate === "string" ? candidate : "/",
       self.location.origin,
     );
+    // Old notifications included workout details in a query string. Strip those
+    // before navigating too, including notifications already displayed by an older worker.
+    if (
+      url.origin === self.location.origin &&
+      url.searchParams.has("reminder")
+    ) {
+      return "/?reminder=1";
+    }
     // A payload can only ever send the athlete somewhere inside this app.
     return url.origin === self.location.origin
       ? `${url.pathname}${url.search}${url.hash}`

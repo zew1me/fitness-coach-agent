@@ -12,18 +12,45 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { WorkoutReminderCard } from "../../components/workout-reminder-card";
 import { athleteLocalDate } from "../../lib/agent/athlete-time";
+import type { CalendarResponse } from "../../lib/schemas";
 import { browserTimeZone } from "../../lib/web-push";
 import {
-  parseWorkoutReminderLink,
+  isWorkoutReminderLink,
   reminderQuickReplies,
   useWorkoutReminderLink,
   withoutWorkoutReminderParams,
 } from "../../lib/workout-reminder-link";
 
+const mockCalendar = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/coach-api", () => ({ loadCalendar: mockCalendar }));
+
+function calendar(today: string, title = "Long ride"): CalendarResponse {
+  return {
+    active_plan_id: "active",
+    start: today,
+    end: today,
+    activities: [],
+    planned_workouts: [
+      {
+        id: "workout-1",
+        sport: "cycling",
+        plan_id: "active",
+        workout_date: today,
+        workout_type: "tempo",
+        status: "scheduled",
+        title,
+      },
+    ],
+  };
+}
+
 beforeEach(() => {
   vi.stubGlobal("React", React);
+  mockCalendar.mockReset();
+  mockCalendar.mockImplementation((today: string) =>
+    Promise.resolve(calendar(today)),
+  );
 });
-
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -31,53 +58,32 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-describe("parseWorkoutReminderLink", () => {
-  it("reads today's reminder", () => {
+describe("reminder navigation", () => {
+  it("accepts the data-free marker and only today's legacy links", () => {
+    expect(isWorkoutReminderLink("?reminder=1", "2026-12-21")).toBe(true);
     expect(
-      parseWorkoutReminderLink(
-        "?reminder=2026-12-21&workout=Tempo+run",
+      isWorkoutReminderLink(
+        "?reminder=2026-12-21&workout=private",
         "2026-12-21",
       ),
-    ).toEqual({ date: "2026-12-21", workout: "Tempo run" });
-  });
-
-  it("ignores a stale or missing reminder date", () => {
+    ).toBe(true);
     expect(
-      parseWorkoutReminderLink("?reminder=2026-12-20&workout=x", "2026-12-21"),
-    ).toBeNull();
-    expect(parseWorkoutReminderLink("?workout=x", "2026-12-21")).toBeNull();
-    expect(parseWorkoutReminderLink("", "2026-12-21")).toBeNull();
-  });
-
-  it("normalizes and bounds the workout title", () => {
-    const long = `${"Intervals ".repeat(30)}`;
-    const parsed = parseWorkoutReminderLink(
-      `?reminder=2026-12-21&workout=${encodeURIComponent(long)}`,
-      "2026-12-21",
-    );
-    expect(parsed?.workout.length).toBeLessThanOrEqual(120);
-    expect(parsed?.workout).not.toMatch(/\s{2}/);
-    expect(
-      parseWorkoutReminderLink("?reminder=2026-12-21", "2026-12-21")?.workout,
-    ).toBe("workout");
-  });
-});
-
-describe("withoutWorkoutReminderParams", () => {
-  it("drops only the reminder parameters", () => {
+      isWorkoutReminderLink(
+        "?reminder=2026-12-20&workout=private",
+        "2026-12-21",
+      ),
+    ).toBe(false);
     expect(
       withoutWorkoutReminderParams(
-        "https://coach.test/?reminder=2026-12-21&workout=Run&keep=1#end",
+        "https://coach.test/?reminder=2026-12-21&workout=private&keep=1#end",
       ),
     ).toBe("/?keep=1#end");
-    expect(withoutWorkoutReminderParams("https://coach.test/?keep=1")).toBe(
-      null,
-    );
+    expect(
+      withoutWorkoutReminderParams("https://coach.test/?keep=1&reminder=1"),
+    ).toBe("/?keep=1");
   });
-});
 
-describe("reminderQuickReplies", () => {
-  it("offers the four replies from the issue, naming the workout", () => {
+  it("offers the four prefilling replies", () => {
     const replies = reminderQuickReplies("Tempo run");
     expect(replies.map((reply) => reply.label)).toEqual([
       "I'm in",
@@ -85,14 +91,17 @@ describe("reminderQuickReplies", () => {
       "Can we do more?",
       "Move it",
     ]);
-    for (const reply of replies) {
+    for (const reply of replies)
       expect(reply.prompt).toContain("today's Tempo run");
-    }
   });
 });
 
-function LinkProbe(): React.ReactNode {
-  const { reminder, dismiss } = useWorkoutReminderLink();
+function LinkProbe({
+  userId = "athlete-a",
+}: {
+  userId?: string;
+}): React.ReactNode {
+  const { reminder, dismiss } = useWorkoutReminderLink(userId);
   return (
     <button onClick={dismiss} type="button">
       {reminder === null ? "none" : reminder.workout}
@@ -101,96 +110,115 @@ function LinkProbe(): React.ReactNode {
 }
 
 describe("useWorkoutReminderLink", () => {
-  it("reads the link once and clears it from the address bar", () => {
-    const today = athleteLocalDate(browserTimeZone());
-    window.history.replaceState(
-      null,
-      "",
-      `/?reminder=${today}&workout=Long+ride&tab=chat`,
-    );
-
-    render(<LinkProbe />);
-
+  it("loads the signed-in athlete's active workout and clears the marker", async () => {
+    window.history.replaceState(null, "", "/?tab=chat&reminder=1");
+    await act(async () => {
+      render(<LinkProbe />);
+      await Promise.resolve();
+    });
     expect(screen.getByRole("button").textContent).toBe("Long ride");
     expect(window.location.search).toBe("?tab=chat");
+    expect(window.location.hash).toBe("");
+    expect(mockCalendar).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(String),
+      fetch,
+      expect.any(AbortSignal),
+      "athlete-a",
+    );
     fireEvent.click(screen.getByRole("button"));
     expect(screen.getByRole("button").textContent).toBe("none");
   });
 
-  it("expires a retained reminder when local midnight passes", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 11, 21, 23, 59, 0));
-    const today = athleteLocalDate(browserTimeZone());
-    window.history.replaceState(
-      null,
-      "",
-      `/?reminder=${today}&workout=Tempo+run`,
+  it("does not show a workout from a different athlete after an account switch", async () => {
+    let resolveA!: (value: ReturnType<typeof calendar>) => void;
+    mockCalendar.mockImplementation(
+      (
+        today: string,
+        _end: string,
+        _fetch: unknown,
+        _signal: unknown,
+        user: string,
+      ) =>
+        user === "athlete-a"
+          ? new Promise((resolve) => {
+              resolveA = resolve;
+            })
+          : Promise.resolve(calendar(today, "B workout")),
     );
-
-    render(<LinkProbe />);
-
-    expect(screen.getByRole("button").textContent).toBe("Tempo run");
-    expect(window.location.search).toBe("");
-
-    // Same day: still visible.
-    act(() => {
-      vi.advanceTimersByTime(30_000);
+    window.history.replaceState(null, "", "/?reminder=1");
+    const view = render(<LinkProbe userId="athlete-a" />);
+    await act(async () => {
+      view.rerender(<LinkProbe userId="athlete-b" />);
+      await Promise.resolve();
     });
-    expect(screen.getByRole("button").textContent).toBe("Tempo run");
+    expect(screen.getByRole("button").textContent).toBe("B workout");
+    await act(async () => {
+      resolveA(
+        calendar(athleteLocalDate(browserTimeZone()), "A private workout"),
+      );
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button").textContent).toBe("B workout");
+  });
 
-    // Cross local midnight + buffer: clears automatically.
-    act(() => {
-      vi.advanceTimersByTime(35_000);
+  it("ignores stale or superseded workouts", async () => {
+    mockCalendar.mockImplementation((today: string) =>
+      Promise.resolve({
+        ...calendar(today),
+        active_plan_id: "new-plan",
+      }),
+    );
+    window.history.replaceState(null, "", "/?reminder=1");
+    await act(async () => {
+      render(<LinkProbe />);
+      await Promise.resolve();
     });
     expect(screen.getByRole("button").textContent).toBe("none");
   });
 
-  it("expires a retained reminder when the tab resumes on a later day", () => {
+  it("expires on focus after sleep or a visible clock change", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 11, 21, 8, 0, 0));
-    const today = athleteLocalDate(browserTimeZone());
-    window.history.replaceState(
-      null,
-      "",
-      `/?reminder=${today}&workout=Easy+spin`,
-    );
-
-    render(<LinkProbe />);
-
-    expect(screen.getByRole("button").textContent).toBe("Easy spin");
-
-    // Same-day tab resume keeps the reminder available.
+    window.history.replaceState(null, "", "/?reminder=1");
+    await act(async () => {
+      render(<LinkProbe />);
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button").textContent).toBe("Long ride");
+    vi.setSystemTime(new Date(2026, 11, 22, 8, 0, 0));
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
-    expect(screen.getByRole("button").textContent).toBe("Easy spin");
+    expect(screen.getByRole("button").textContent).toBe("none");
+  });
 
-    // Simulate sleeping past midnight without timers firing, then resuming the tab.
-    vi.setSystemTime(new Date(2026, 11, 22, 7, 30, 0));
+  it("expires on the periodic check when the clock moves forward", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 8, 0, 0));
+    window.history.replaceState(null, "", "/?reminder=1");
+    await act(async () => {
+      render(<LinkProbe />);
+      await Promise.resolve();
+    });
+    vi.setSystemTime(new Date(2026, 11, 22, 8, 0, 0));
     act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
+      vi.advanceTimersByTime(60_000);
     });
     expect(screen.getByRole("button").textContent).toBe("none");
   });
 
-  it("expires a retained reminder on the periodic check if the wall clock changes while visible", () => {
+  it("expires a retained reminder when the local day changes", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 11, 21, 9, 0, 0));
-    const today = athleteLocalDate(browserTimeZone());
-    window.history.replaceState(
-      null,
-      "",
-      `/?reminder=${today}&workout=Track+session`,
-    );
-
-    render(<LinkProbe />);
-
-    expect(screen.getByRole("button").textContent).toBe("Track session");
-
-    // Wall clock jumps to the next day while the tab stays visible (hours before the armed rollover).
-    vi.setSystemTime(new Date(2026, 11, 22, 9, 0, 0));
+    vi.setSystemTime(new Date(2026, 11, 21, 23, 59, 0));
+    window.history.replaceState(null, "", "/?reminder=1");
+    await act(async () => {
+      render(<LinkProbe />);
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button").textContent).toBe("Long ride");
     act(() => {
-      vi.advanceTimersByTime(60_000);
+      vi.advanceTimersByTime(65_000);
     });
     expect(screen.getByRole("button").textContent).toBe("none");
   });

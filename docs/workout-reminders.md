@@ -85,7 +85,10 @@ still controls only coach-reply notifications; reminders have their own switch.
   scheduler at other hosts.
 - The run endpoint requires `Authorization: Bearer $CRON_SECRET` (constant-time compare). With
   no secret configured it does nothing.
-- The service worker only opens same-origin URLs.
+- The service worker only opens same-origin URLs. A reminder click carries no workout title
+  or date in the navigation; chat loads today's active-plan workout for the signed-in athlete.
+  Legacy reminder links are stripped by the worker before navigation. If the calendar cannot
+  be loaded or the session changes, the card is not populated from the old link.
 
 ## Setup
 

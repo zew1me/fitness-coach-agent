@@ -291,6 +291,7 @@ export const resolvePlanWorkoutResponseSchema = z.object({
 });
 
 export const calendarResponseSchema = z.object({
+  active_plan_id: z.string().nullable().optional(),
   start: isoDateSchema,
   end: isoDateSchema,
   planned_workouts: z.array(calendarPlannedWorkoutSchema),

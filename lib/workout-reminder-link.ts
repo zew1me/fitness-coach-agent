@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { athleteLocalDate } from "./agent/athlete-time";
+import { loadCalendar } from "./coach-api";
 import { browserTimeZone } from "./web-push";
 
-/**
- * Tapping a workout reminder (#665) opens `/?reminder=<date>&workout=<title>`. The chat
- * reads those parameters once, shows today's workout with quick replies, and clears them
- * from the address bar so a reload or a copied link does not bring the card back.
- */
+/** A reminder click carries no athlete data; the signed-in calendar supplies the title. */
 export type WorkoutReminderLink = {
   date: string;
   workout: string;
@@ -37,22 +34,15 @@ function msUntilNextLocalDay(now: Date): number {
   );
 }
 
-/** Only a link for the athlete's local today counts: yesterday's reminder is stale. */
-export function parseWorkoutReminderLink(
-  search: string,
-  today: string,
-): WorkoutReminderLink | null {
-  const params = new URLSearchParams(search);
-  const date = params.get(REMINDER_PARAM);
-  if (date !== today) return null;
-  const workout = (params.get(WORKOUT_PARAM) ?? "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, MAX_WORKOUT_CHARS);
-  return { date, workout: workout.length > 0 ? workout : "workout" };
+/** The marker contains no date or title. Legacy links may be consumed only today. */
+export function isWorkoutReminderLink(search: string, today: string): boolean {
+  return (
+    new URLSearchParams(search).get(REMINDER_PARAM) === "1" ||
+    new URLSearchParams(search).get(REMINDER_PARAM) === today
+  );
 }
 
-/** The same URL without the reminder parameters, or `null` when it has none. */
+/** Strip both the marker and old reminder parameters, retaining unrelated URL state. */
 export function withoutWorkoutReminderParams(href: string): string | null {
   const url = new URL(href);
   if (
@@ -88,27 +78,70 @@ export function reminderQuickReplies(workout: string): QuickReply[] {
   ];
 }
 
-export function useWorkoutReminderLink(): {
+export function useWorkoutReminderLink(userId: string): {
   dismiss: () => void;
   reminder: WorkoutReminderLink | null;
 } {
-  // The chat body renders only in the browser (after the session loads), so the URL is
-  // available on first render and the card never flashes in after mount.
-  const [reminder, setReminder] = useState<WorkoutReminderLink | null>(() =>
-    typeof window === "undefined"
-      ? null
-      : parseWorkoutReminderLink(
-          window.location.search,
-          athleteLocalDate(browserTimeZone()),
-        ),
+  const [requested, setRequested] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      isWorkoutReminderLink(
+        window.location.search,
+        athleteLocalDate(browserTimeZone()),
+      ),
   );
+  const [owned, setOwned] = useState<{
+    userId: string;
+    reminder: WorkoutReminderLink;
+  } | null>(null);
+  // Never render a previous athlete's result while the new session is loading.
+  const reminder = owned?.userId === userId ? owned.reminder : null;
 
   useEffect(() => {
     const cleaned = withoutWorkoutReminderParams(window.location.href);
-    if (cleaned !== null) {
-      window.history.replaceState(null, "", cleaned);
-    }
+    if (cleaned !== null) window.history.replaceState(null, "", cleaned);
   }, []);
+
+  useEffect(() => {
+    if (!requested) return;
+    const controller = new AbortController();
+    const today = athleteLocalDate(browserTimeZone());
+    void loadCalendar(today, today, fetch, controller.signal, userId)
+      .then((calendar) => {
+        if (
+          controller.signal.aborted ||
+          today !== athleteLocalDate(browserTimeZone())
+        )
+          return;
+        const open = calendar.planned_workouts.filter(
+          (workout) =>
+            calendar.active_plan_id != null &&
+            workout.plan_id === calendar.active_plan_id &&
+            workout.workout_date === today &&
+            workout.workout_type !== "rest" &&
+            workout.status === "scheduled" &&
+            !workout.actual_activity_id,
+        );
+        const first = open[0];
+        if (first === undefined) return;
+        const title = first.title
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, MAX_WORKOUT_CHARS);
+        const extra = open.length - 1;
+        setOwned({
+          userId,
+          reminder: {
+            date: today,
+            workout: `${title || "workout"}${extra ? ` + ${extra} more` : ""}`,
+          },
+        });
+      })
+      .catch(() => {
+        // A failed or changed session must not fall back to data from the link.
+      });
+    return (): void => controller.abort();
+  }, [requested, userId]);
 
   useEffect(() => {
     if (reminder === null) return;
@@ -117,7 +150,7 @@ export function useWorkoutReminderLink(): {
 
     const expireIfStale = (): boolean => {
       if (athleteLocalDate(browserTimeZone()) !== reminderDate) {
-        setReminder(null);
+        setOwned(null);
         return true;
       }
       return false;
@@ -154,7 +187,8 @@ export function useWorkoutReminderLink(): {
   }, [reminder]);
 
   const dismiss = useCallback((): void => {
-    setReminder(null);
+    setOwned(null);
+    setRequested(false);
   }, []);
 
   return { dismiss, reminder };
