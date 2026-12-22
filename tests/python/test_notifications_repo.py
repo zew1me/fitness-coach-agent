@@ -6,11 +6,13 @@ method, URL, ``Prefer`` header and body PostgREST would receive.
 
 import json
 from collections.abc import Callable
+from datetime import date, time
 from typing import Any
 
 import httpx
+import pytest
 
-from backend.models.notifications import MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE
+from backend.models.notifications import MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE, ReminderClaim
 from backend.repos.notifications_repo import NotificationsRepository
 from supabase import AsyncClient as SupabaseAsyncClient
 
@@ -88,3 +90,88 @@ async def test_ensuring_a_profile_never_overwrites_an_existing_one() -> None:
     assert request.url.params["on_conflict"] == "user_id"
     assert "resolution=ignore-duplicates" in request.headers["prefer"]
     assert _json(request) == {"user_id": "athlete-1"}
+
+
+@pytest.mark.parametrize(("returned", "claimed"), [([{"user_id": "athlete-1"}], True), ([], False)])
+async def test_claiming_a_day_is_an_insert_that_ignores_duplicates(
+    returned: list[dict[str, str]], claimed: bool
+) -> None:
+    """The idempotency key: the loser of ON CONFLICT DO NOTHING gets no row back."""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(201, json=returned)
+
+    result = await _repo(handler).claim_day(
+        ReminderClaim(
+            user_id="athlete-1",
+            local_date=date(2026, 12, 21),
+            outcome="sending",
+            plan_workout_ids=["0b7f0c2e-0000-4000-8000-000000000001"],
+        )
+    )
+
+    assert result is claimed
+    (request,) = requests
+    assert request.method == "POST"
+    assert request.url.path == "/rest/v1/workout_reminder_deliveries"
+    assert request.url.params["on_conflict"] == "user_id,local_date"
+    assert request.headers["prefer"] == "return=representation,resolution=ignore-duplicates"
+    assert _json(request) == {
+        "user_id": "athlete-1",
+        "local_date": "2026-12-21",
+        "outcome": "sending",
+        "plan_workout_ids": ["0b7f0c2e-0000-4000-8000-000000000001"],
+    }
+
+
+async def test_preferences_merge_only_the_given_columns() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            201,
+            json=[
+                {
+                    "user_id": "athlete-1",
+                    "workout_reminders_enabled": False,
+                    "workout_reminder_time": "06:30:00",
+                    "time_zone": "UTC",
+                    "created_at": "2026-12-21T00:00:00+00:00",
+                }
+            ],
+        )
+
+    saved = await _repo(handler).upsert_preferences(
+        "athlete-1", {"workout_reminder_time": "06:30:00"}
+    )
+
+    (request,) = requests
+    assert request.url.params["on_conflict"] == "user_id"
+    assert "resolution=merge-duplicates" in request.headers["prefer"]
+    assert _json(request) == {"workout_reminder_time": "06:30:00", "user_id": "athlete-1"}
+    assert saved.workout_reminder_time == time(6, 30)
+
+
+async def test_missing_preferences_read_as_the_defaults() -> None:
+    prefs = await _repo(lambda _request: httpx.Response(200, json=[])).get_preferences("a-1")
+    assert prefs.workout_reminders_enabled is False
+    assert prefs.workout_reminder_time == time(7, 0)
+    assert prefs.time_zone is None
+
+
+async def test_the_scheduler_reads_only_opted_in_athletes_with_a_zone() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=[])
+
+    await _repo(handler).list_enabled_preferences(500)
+
+    params = requests[0].url.params
+    assert params["workout_reminders_enabled"] == "eq.true"
+    assert params["time_zone"] == "not.is.null"
+    assert params["limit"] == "500"
