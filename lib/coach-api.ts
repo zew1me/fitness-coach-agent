@@ -12,9 +12,14 @@ import {
   intervalsConnectionStatusSchema,
   intervalsSyncRequestSchema,
   intervalsSyncResponseSchema,
+  type NotificationPreferences,
+  notificationPreferencesSchema,
+  type NotificationPreferencesUpdate,
+  notificationPreferencesUpdateSchema,
   type ParsedChatMessagePage,
   type ParsedChatThreadResponse,
   type ParsedChatTurnLeaseStatus,
+  pushSubscriptionRegistrationSchema,
   resolvePlanWorkoutResponseSchema,
   uploadRequestSchema,
 } from "./schemas";
@@ -27,6 +32,7 @@ import type {
   PresignUploadRequest,
   PresignUploadResponse,
 } from "./types";
+import type { PushSubscriptionPayload } from "./web-push";
 
 type FetchLike = typeof fetch;
 
@@ -308,6 +314,46 @@ export async function syncIntervals(
     fetchImpl,
   );
   return intervalsSyncResponseSchema.parse(raw);
+}
+
+export async function loadNotificationPreferences(
+  fetchImpl: FetchLike = fetch,
+): Promise<NotificationPreferences> {
+  const raw = await authorizedFetch<unknown>(
+    "/api/notifications/preferences",
+    { cache: "no-store", method: "GET" },
+    fetchImpl,
+  );
+  return notificationPreferencesSchema.parse(raw);
+}
+
+export async function saveNotificationPreferences(
+  update: NotificationPreferencesUpdate,
+  fetchImpl: FetchLike = fetch,
+): Promise<NotificationPreferences> {
+  const body = notificationPreferencesUpdateSchema.parse(update);
+  const raw = await authorizedFetch<unknown>(
+    "/api/notifications/preferences",
+    { method: "PUT", body: JSON.stringify(body) },
+    fetchImpl,
+  );
+  return notificationPreferencesSchema.parse(raw);
+}
+
+export async function registerPushSubscription(
+  subscription: PushSubscriptionPayload,
+  timeZone: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<void> {
+  const body = pushSubscriptionRegistrationSchema.parse({
+    ...subscription,
+    time_zone: timeZone,
+  });
+  await authorizedFetch<unknown>(
+    "/api/notifications/push-subscriptions",
+    { method: "POST", body: JSON.stringify(body) },
+    fetchImpl,
+  );
 }
 
 export async function confirmSportThreshold(

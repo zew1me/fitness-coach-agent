@@ -179,6 +179,40 @@ export const intervalsSyncResponseSchema = z
   })
   .transform((response): IntervalsSyncResponse => response);
 
+const reminderTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+
+export const notificationPreferencesSchema = z.object({
+  workout_reminders_enabled: z.boolean(),
+  workout_reminder_time: reminderTimeSchema,
+  time_zone: z.string().nullable(),
+  push_available: z.boolean(),
+  vapid_public_key: z.string().min(1).nullable(),
+  push_subscription_count: z.number().int().nonnegative(),
+});
+
+export type NotificationPreferences = z.infer<
+  typeof notificationPreferencesSchema
+>;
+
+export const notificationPreferencesUpdateSchema = z.object({
+  workout_reminders_enabled: z.boolean(),
+  workout_reminder_time: reminderTimeSchema,
+  time_zone: z.string().min(1).max(64),
+});
+
+export type NotificationPreferencesUpdate = z.infer<
+  typeof notificationPreferencesUpdateSchema
+>;
+
+export const pushSubscriptionRegistrationSchema = z.object({
+  endpoint: z.string().url().startsWith("https://").max(2048),
+  keys: z.object({
+    auth: z.string().min(16).max(32),
+    p256dh: z.string().min(80).max(100),
+  }),
+  time_zone: z.string().min(1).max(64),
+});
+
 export const modelStateSchema = z.object({
   thread_id: z.string().min(1),
   version: z.number().int().nonnegative(),
