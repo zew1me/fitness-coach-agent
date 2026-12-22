@@ -54,6 +54,10 @@ import {
   renewChatTurnLease,
   type ChatTurnLeaseState,
 } from "./lease-client";
+import {
+  createMcpTransportDiagnostics,
+  type McpTransportDiagnostics,
+} from "./mcp-transport-diagnostics";
 import { annotateMemoryExpiry } from "./memory-context";
 import { nonImageFilePart, selectMessagesForModel } from "./message-context";
 import {
@@ -456,21 +460,33 @@ function latestUserTurnMessages(messages: UIMessage[]): UIMessage[] {
   return [];
 }
 
-function createTavilyServer(url: string | undefined): MCPServer | null {
+type TavilyServer = {
+  diagnostics: McpTransportDiagnostics;
+  server: MCPServer;
+};
+
+function createTavilyServer(url: string | undefined): TavilyServer | null {
   if (url === undefined) return null;
+  const diagnostics = createMcpTransportDiagnostics(url);
   // No cacheToolsList: the tools are listed once per turn by listBudgetedMcpTools,
   // and the SDK's module-wide list cache is exactly what must not decide them.
-  return new MCPServerStreamableHttp({ name: "tavily", url });
+  const server = new MCPServerStreamableHttp({
+    fetch: diagnostics.fetch,
+    name: "tavily",
+    url,
+  });
+  return { diagnostics, server };
 }
 
 // Web search enriches a reply but is never the reply: a Tavily outage degrades the
 // turn to one without its tools instead of failing it. Listing now happens every
 // turn (no module-wide cache), so this guard covers more than connect alone.
 async function connectTavilyTools(
-  server: MCPServer,
+  { diagnostics, server }: TavilyServer,
   signal: AbortSignal,
   logger: Logger,
 ): Promise<Tool<CoachAgentRunContext>[]> {
+  const started = performance.now();
   try {
     await server.connect();
     return await listBudgetedMcpTools<CoachAgentRunContext>(server);
@@ -479,8 +495,10 @@ async function connectTavilyTools(
     Sentry.captureException(error, {
       tags: { subsystem: "tavily-setup", degrading: "true" },
     });
+    // The SDK logs this failure as `object`; this line carries its cause.
     logger.warn("coach: Tavily setup failed; continuing without it", {
-      error: error instanceof Error ? error.message : String(error),
+      elapsedMs: Math.round(performance.now() - started),
+      error: diagnostics.describe(error),
     });
     return [];
   }
@@ -489,14 +507,14 @@ async function connectTavilyTools(
 // Runs in the turn's finally block, where a throw would replace the turn's own
 // outcome — including after a degraded setup that never connected.
 async function closeTavilyServer(
-  server: MCPServer,
+  { diagnostics, server }: TavilyServer,
   logger: Logger,
 ): Promise<void> {
   try {
     await server.close();
   } catch (error) {
     logger.warn("coach: Tavily close failed", {
-      error: error instanceof Error ? error.message : String(error),
+      error: diagnostics.describe(error),
     });
   }
 }

@@ -35,6 +35,13 @@ nothing else in it (Supabase URL, Sentry DSN, R2 or Intervals keys) may reach an
 run. A linked worktree has no `.env.local`, so point `EVAL_ENV_FILE` at the main
 checkout's.
 
+Agents SDK trace export is off in eval runs (#674). Eval traces would copy seeded, and
+sometimes private, athlete data into the OpenAI traces dashboard, the harness records
+its own trajectory, and a key without trace permission turns every export into retried
+stderr noise. To see a slow turn's spans, set `OPENAI_AGENTS_DISABLE_TRACING=0`. The SDK
+exports from a 5-second background timer, and a turn only waits on an export once 800
+spans are queued, so trace export should not explain a slow turn.
+
 ### Safety
 
 - The Supabase target is always loopback. `EVAL_SUPABASE_URL` may override the port, but a
@@ -197,9 +204,12 @@ fixture. Never set `user_id`; the harness supplies it.
 
 **Status.** A scenario fails if it errors (including a turn that runs past five minutes),
 the coach's stream reports an error, any check fails, or any rubric item is graded
-`fail`; `partial` does not fail it. A `known_gap` scenario still runs and is reported in
-its own section, but it is left out of the pass rate and axis scores; the summary calls
-it out when a known gap starts passing.
+`fail`; `partial` does not fail it. A failed Tavily setup is not a stream error: as in
+production, the turn continues without web search. Its warning, with the underlying
+cause, is kept in the turn's `logs` (and listed with a failed scenario's reasons), and a
+scenario that needs search fails its `tool_called` check. A `known_gap` scenario still
+runs and is reported in its own section, but it is left out of the pass rate and axis
+scores; the summary calls it out when a known gap starts passing.
 
 **Judge.** The rubric is graded by a fixed model (`JUDGE_MODEL` in
 `evals/harness/judge.ts`) with a fixed, versioned prompt (`JUDGE_PROMPT_VERSION`) and

@@ -96,6 +96,20 @@ export async function loadAllowedEnvFile(file: string): Promise<string[]> {
   return loaded;
 }
 
+/**
+ * Whether an eval run keeps the Agents SDK's trace export off (#674). It is off unless
+ * `OPENAI_AGENTS_DISABLE_TRACING` is explicitly `0` or `false`: eval traces would copy
+ * seeded, and sometimes private, athlete data into the OpenAI traces dashboard, the
+ * harness records its own trajectory, and a key without trace permission turns every
+ * export into retried, unreadable stderr noise. Opt in to see a slow turn's spans.
+ */
+export function evalTraceExportDisabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const value = env["OPENAI_AGENTS_DISABLE_TRACING"]?.trim().toLowerCase();
+  return value !== "0" && value !== "false";
+}
+
 export type EvalBackendEnv = {
   appBaseUrl: string;
   jwtSecret: string;

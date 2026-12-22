@@ -53,6 +53,13 @@ const tavilyMocks = vi.hoisted(() => ({
   close: vi.fn(() => Promise.resolve()),
   connect: vi.fn(() => Promise.resolve()),
   listTools: vi.fn(() => Promise.resolve([])),
+  // Options the orchestrator constructed the latest Tavily server with.
+  options: undefined as
+    | undefined
+    | {
+        fetch?: (url: string, init?: RequestInit) => Promise<Response>;
+        url: string;
+      },
 }));
 
 const orchestratorMocks = vi.hoisted(() => {
@@ -141,6 +148,9 @@ vi.mock("@openai/agents", async (importOriginal) => {
       close = tavilyMocks.close;
       connect = tavilyMocks.connect;
       listTools = tavilyMocks.listTools;
+      constructor(options: NonNullable<typeof tavilyMocks.options>) {
+        tavilyMocks.options = options;
+      }
     },
     Runner: orchestratorMocks.Runner,
     tool: vi.fn((definition: Record<string, unknown>) => ({
@@ -1715,10 +1725,13 @@ describe("streamCoachTurn durable rollback, max turns and cold seeding", () => {
 
     expect(logger.warn).toHaveBeenCalledWith(
       "coach: Tavily setup failed; continuing without it",
-      { error: "tavily unreachable" },
+      {
+        elapsedMs: expect.any(Number) as number,
+        error: { message: "tavily unreachable", name: "Error" },
+      },
     );
     expect(logger.warn).toHaveBeenCalledWith("coach: Tavily close failed", {
-      error: "never connected",
+      error: { message: "never connected", name: "Error" },
     });
     expect(logger.info).toHaveBeenCalledWith("coach turn complete", {
       textStarted: true,
@@ -1731,6 +1744,76 @@ describe("streamCoachTurn durable rollback, max turns and cold seeding", () => {
       "coach turn complete",
       expect.anything(),
     );
+  });
+
+  it("logs the transport cause the SDK drops from a Tavily setup failure, key redacted", async () => {
+    const apiKey = "tvly-test-secret-674";
+    const tavilyUrl = `https://mcp.tavily.com/mcp/?tavilyApiKey=${apiKey}`;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL) =>
+      String(input).startsWith("https://mcp.tavily.com/")
+        ? Promise.reject(
+            new TypeError(`fetch failed for ${String(input)}`, {
+              cause: Object.assign(
+                new Error("getaddrinfo ENOTFOUND mcp.tavily.com"),
+                { code: "ENOTFOUND" },
+              ),
+            }),
+          )
+        : Promise.resolve(new Response("{}", { status: 200 })),
+    ) as unknown as typeof fetch;
+    // As the SDK does for a URL with a query string: the transport error is
+    // replaced by a summary that has no cause.
+    tavilyMocks.connect.mockImplementationOnce(async () => {
+      const options = tavilyMocks.options;
+      try {
+        await options?.fetch?.(options.url, { method: "POST" });
+      } catch {
+        const sanitized = new Error(
+          "MCP streamable HTTP connect failed for https://mcp.tavily.com/mcp/; configured endpoint credentials were redacted.",
+        );
+        sanitized.name = "MCPTransportError";
+        throw sanitized;
+      }
+    });
+    const logger = {
+      debug: vi.fn(),
+      error: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+    };
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      logger,
+      messages: messages(),
+      tavilyMcpUrl: tavilyUrl,
+    });
+    await response.text();
+
+    expect(tavilyMocks.options?.url).toBe(tavilyUrl);
+    expect(logger.warn).toHaveBeenCalledWith(
+      "coach: Tavily setup failed; continuing without it",
+      {
+        elapsedMs: expect.any(Number) as number,
+        error: {
+          cause: {
+            cause: {
+              code: "ENOTFOUND",
+              message: "getaddrinfo ENOTFOUND mcp.tavily.com",
+              name: "Error",
+            },
+            message: "fetch failed for https://mcp.tavily.com/mcp/?[redacted]",
+            name: "TypeError",
+          },
+          message:
+            "MCP streamable HTTP connect failed for https://mcp.tavily.com/mcp/; configured endpoint credentials were redacted.",
+          name: "MCPTransportError",
+        },
+      },
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(apiKey);
   });
 
   it("bounds a partial cold seed to the compaction token threshold", async () => {

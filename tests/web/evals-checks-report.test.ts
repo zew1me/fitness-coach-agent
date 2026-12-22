@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { OpenAITracingExporter } from "@openai/agents";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -483,6 +484,136 @@ describe("eval trajectory", () => {
     expect(globalThis.fetch).toBe(realFetch);
   });
 
+  it("reports a transport failure with its real cause and no credentials", async () => {
+    const failure = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ETIMEDOUT"), {
+        code: "UND_ERR_CONNECT_TIMEOUT",
+      }),
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(failure)),
+    );
+    const reportFailure = vi.fn();
+    const recorder = installFetchRecorder(
+      () => "http://127.0.0.1:9999",
+      reportFailure,
+    );
+    try {
+      await expect(
+        fetch("https://mcp.tavily.com/mcp/?tavilyApiKey=tvly-recorder-secret", {
+          method: "POST",
+        }),
+      ).rejects.toBe(failure);
+      const aborted = AbortSignal.abort();
+      await expect(
+        fetch("https://api.openai.com/v1/responses", { signal: aborted }),
+      ).rejects.toBe(failure);
+      // An expired AbortSignal.timeout() is aborted too, but it is a failure.
+      const deadline = AbortSignal.timeout(1);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(deadline.aborted).toBe(true);
+      await expect(
+        fetch("http://127.0.0.1:9999/api/chat/messages", {
+          method: "POST",
+          signal: deadline,
+        }),
+      ).rejects.toBe(failure);
+      await expect(
+        fetch("http://127.0.0.1:9999/api/engine/update-goals"),
+      ).rejects.toBe(failure);
+    } finally {
+      recorder.uninstall();
+    }
+
+    // The cancelled request was the caller's choice, so only three are reported.
+    expect(reportFailure.mock.calls).toEqual([
+      [
+        "POST https://mcp.tavily.com/mcp/",
+        {
+          cause: {
+            code: "UND_ERR_CONNECT_TIMEOUT",
+            message: "connect ETIMEDOUT",
+            name: "Error",
+          },
+          message: "fetch failed",
+          name: "TypeError",
+        },
+      ],
+      [
+        "POST http://127.0.0.1:9999/api/chat/messages",
+        expect.objectContaining({ name: "TypeError" }),
+      ],
+      [
+        "GET http://127.0.0.1:9999/api/engine/update-goals",
+        expect.objectContaining({ name: "TypeError" }),
+      ],
+    ]);
+    expect(JSON.stringify(reportFailure.mock.calls)).not.toContain(
+      "tvly-recorder-secret",
+    );
+  });
+
+  it("explains the trace export failure the SDK logs as `object`", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.reject(
+          new TypeError("fetch failed", {
+            cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), {
+              code: "ENOTFOUND",
+            }),
+          }),
+        ),
+      ),
+    );
+    const sdkErrors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const reportFailure = vi.fn();
+    const recorder = installFetchRecorder(
+      () => "http://127.0.0.1:9999",
+      reportFailure,
+    );
+    let sdkLog: unknown[][] = [];
+    try {
+      const exporter = new OpenAITracingExporter({
+        apiKey: "sk-trace-export-secret",
+        maxRetries: 1,
+      });
+      await exporter.export([
+        {
+          toJSON: (): Record<string, string> => ({
+            id: "trace_1",
+            object: "trace",
+          }),
+        },
+      ] as unknown as Parameters<OpenAITracingExporter["export"]>[0]);
+      sdkLog = [...sdkErrors.mock.calls];
+    } finally {
+      recorder.uninstall();
+      sdkErrors.mockRestore();
+    }
+
+    expect(sdkLog).toContainEqual([
+      "[non-fatal] Tracing: request failed:",
+      "object",
+    ]);
+    expect(reportFailure).toHaveBeenCalledWith(
+      "POST https://api.openai.com/v1/traces/ingest",
+      {
+        cause: {
+          code: "ENOTFOUND",
+          message: "getaddrinfo ENOTFOUND",
+          name: "Error",
+        },
+        message: "fetch failed",
+        name: "TypeError",
+      },
+    );
+    expect(JSON.stringify(reportFailure.mock.calls)).not.toContain(
+      "sk-trace-export-secret",
+    );
+  });
+
   it("redacts inline base64 data URLs in tool calls and engine bodies", () => {
     const dataUrl = `data:image/png;base64,${"A".repeat(40)}`;
     const urlSafeAndParams =
@@ -637,6 +768,58 @@ describe("eval reporting", () => {
     expect(renderSummary(current, null)).toContain(
       "_No previous run to compare with._",
     );
+  });
+
+  function summaryWithLogs(logs: string[]): string {
+    const turn = {
+      athlete: "hi",
+      date: "2026-12-04",
+      durationMs: 1,
+      engineCalls: [],
+      logs,
+      models: [],
+      reply: "",
+      searchCalls: 0,
+      streamErrors: [],
+      toolCalls: [],
+      toolsOffered: [],
+    };
+    return renderSummary(
+      run("2026-12-04", [
+        scenarioResult({ id: "logged", status: "failed", turns: [turn] }),
+      ]),
+      null,
+    );
+  }
+
+  it("renders turn logs as literal text, not Markdown", () => {
+    const summary = summaryWithLogs([
+      'warn: coach: Tavily setup failed {"statusText":"[click](https://x.example) <b>hi</b> a|b"}',
+      "`tick` and ``double``",
+      "multi\n  line",
+    ]);
+
+    expect(summary).toContain(
+      '- turn 1 log: `warn: coach: Tavily setup failed {"statusText":"[click](https://x.example) <b>hi</b> a|b"}`',
+    );
+    expect(summary).toContain("- turn 1 log: ``` `tick` and ``double`` ```");
+    expect(summary).toContain("- turn 1 log: `multi line`");
+  });
+
+  it("flattens a lone carriage return, which CommonMark also ends a line on", () => {
+    // Under Node (not Bun), a JSON SyntaxError echoes the body, so an error page can
+    // put a bare \r\r in a log. Left in, it ends the paragraph inside the code span
+    // and GitHub renders the link that follows.
+    const summary = summaryWithLogs([
+      "warn: x\r\r[x](https://e.example) y",
+      "cr \r lf\r\ncrlf",
+    ]);
+
+    expect(summary).toContain(
+      "- turn 1 log: `warn: x [x](https://e.example) y`",
+    );
+    expect(summary).toContain("- turn 1 log: `cr lf crlf`");
+    expect(summary).not.toContain("\r");
   });
 
   it("finds the newest earlier run with a readable results file", async () => {
