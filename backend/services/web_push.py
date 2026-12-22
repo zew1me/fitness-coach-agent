@@ -20,8 +20,10 @@ from urllib.parse import urlsplit
 import http_ece
 import httpx
 import jwt
+import sentry_sdk
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from sentry_sdk.client import NonRecordingClient
 
 # RFC 8292 §2 caps the token lifetime at 24 hours; half of that leaves room for clock skew.
 VAPID_TOKEN_LIFETIME_SECONDS = 12 * 60 * 60
@@ -49,6 +51,21 @@ _PUSH_SERVICE_HOST_SUFFIXES = (
 )
 
 PushOutcome = Literal["delivered", "expired", "failed"]
+
+
+class _NoHttpxTracingClient(NonRecordingClient):
+    """Active client with no integrations so Sentry's HttpxIntegration skips push POSTs.
+
+    ``Scope.get_client()`` falls back to the global client whenever a scope's client reports
+    ``is_active() == False``, so returning ``True`` here keeps the push capability URL out of
+    Sentry HTTPX spans and trace-propagation headers while leaving sibling spans intact.
+    """
+
+    def is_active(self) -> bool:
+        return True
+
+
+_NO_HTTPX_TRACING_CLIENT = _NoHttpxTracingClient()
 
 
 class WebPushConfigurationError(ValueError):
@@ -238,7 +255,9 @@ async def send_web_push(
         "Urgency": "normal",
     }
     try:
-        response = await client.post(target.endpoint, content=body, headers=headers)
+        with sentry_sdk.new_scope() as scope:
+            scope.set_client(_NO_HTTPX_TRACING_CLIENT)
+            response = await client.post(target.endpoint, content=body, headers=headers)
     except (httpx.HTTPError, httpx.InvalidURL):
         # InvalidURL is not an HTTPError; neither may abort the other athletes' reminders.
         return PushResult(outcome="failed", status_code=None)

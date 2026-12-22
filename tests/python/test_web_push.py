@@ -1,11 +1,13 @@
 """Web Push encryption, VAPID and delivery classification (#665)."""
 
 import os
+from typing import Any
 
 import http_ece
 import httpx
 import jwt
 import pytest
+import sentry_sdk
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -271,3 +273,56 @@ async def test_oversized_payload_is_refused() -> None:
                 keys=_vapid_keys(),
                 now=NOW,
             )
+
+
+async def test_push_endpoint_is_excluded_from_sentry_httpx_spans() -> None:
+    """Push endpoints are capability URLs and must never appear in Sentry trace spans."""
+    _, target = _receiver()
+    secret_endpoint = "https://fcm.googleapis.com/fcm/send/secret-capability-token?k=1"
+    secret_target = PushTarget(secret_endpoint, target.p256dh, target.auth)
+    captured_transactions: list[object] = []
+    seen_requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append(request)
+        return httpx.Response(201)
+
+    class _NoopTransport(sentry_sdk.transport.Transport):
+        def capture_envelope(self, envelope: Any) -> None:
+            del envelope
+
+    def capture_transaction(event: Any, _hint: Any) -> Any:
+        captured_transactions.append(event)
+        return event
+
+    sentry_sdk.init(
+        dsn="https://public@example.ingest.sentry.io/1",
+        traces_sample_rate=1.0,
+        before_send_transaction=capture_transaction,
+        transport=_NoopTransport(),
+    )
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with sentry_sdk.start_transaction(name="workout-reminders-run"):
+                await client.get("https://example.test/health")
+                result = await send_web_push(
+                    client,
+                    secret_target,
+                    PushMessage(payload=b"{}", ttl_seconds=60, topic="t"),
+                    keys=_vapid_keys(),
+                    now=NOW,
+                )
+                await client.get("https://example.test/after")
+    finally:
+        sentry_sdk.init(dsn=None)
+
+    assert result.outcome == "delivered"
+    assert len(captured_transactions) == 1
+    serialized = str(captured_transactions[0])
+    assert "secret-capability-token" not in serialized
+    assert "fcm.googleapis.com" not in serialized
+    assert "https://example.test/health" in serialized
+    assert "https://example.test/after" in serialized
+    push_request = seen_requests[1]
+    assert "sentry-trace" not in push_request.headers
+    assert "baggage" not in push_request.headers
