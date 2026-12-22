@@ -234,25 +234,34 @@ class NotificationsRepository:
     ) -> list[PlanWorkout]:
         workouts: list[PlanWorkout] = []
         for chunk in _chunks(user_ids):
-            offset = 0
+            cursor: tuple[str, str] | None = None
             while True:
-                response = await (
+                query = (
                     self._require_client()
                     .table("plan_workouts")
                     .select("*")
                     .in_("user_id", chunk)
                     .gte("workout_date", start.isoformat())
                     .lte("workout_date", end.isoformat())
-                    .order("workout_date")
-                    .order("id")
-                    .range(offset, offset + _WORKOUT_PAGE_SIZE - 1)
-                    .execute()
+                )
+                if cursor is not None:
+                    last_date, last_id = cursor
+                    query = query.or_(
+                        f"workout_date.gt.{last_date},"
+                        f"and(workout_date.eq.{last_date},id.gt.{last_id})"
+                    )
+                response = await (
+                    query.order("workout_date").order("id").limit(_WORKOUT_PAGE_SIZE).execute()
                 )
                 page = _rows(response)
-                workouts.extend(PlanWorkout.model_validate(row) for row in page)
+                parsed = [PlanWorkout.model_validate(row) for row in page]
+                workouts.extend(parsed)
                 if len(page) < _WORKOUT_PAGE_SIZE:
                     break
-                offset += _WORKOUT_PAGE_SIZE
+                last = parsed[-1]
+                if not last.id:
+                    break
+                cursor = (last.workout_date.isoformat(), last.id)
         return workouts
 
     # ── Scheduler writes ──────────────────────────────────────

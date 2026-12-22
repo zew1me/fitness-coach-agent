@@ -212,12 +212,12 @@ async def test_workout_window_query_paginates_past_postgrest_row_cap(
     monkeypatch.setattr(notifications_repo, "_WORKOUT_PAGE_SIZE", 2)
     requests: list[httpx.Request] = []
 
-    def row(workout_id: str) -> dict[str, Any]:
+    def row(workout_id: str, workout_date: str = "2026-12-21") -> dict[str, Any]:
         return {
             "id": workout_id,
             "plan_id": "plan-1",
             "user_id": "athlete-1",
-            "workout_date": "2026-12-21",
+            "workout_date": workout_date,
             "day_of_week": 0,
             "week_number": 1,
             "sport": "running",
@@ -226,7 +226,10 @@ async def test_workout_window_query_paginates_past_postgrest_row_cap(
             "status": "scheduled",
         }
 
-    pages = [[row("w-1"), row("w-2")], [row("w-3")]]
+    pages = [
+        [row("w-1", "2026-12-20"), row("w-2", "2026-12-21")],
+        [row("w-3", "2026-12-21")],
+    ]
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
@@ -239,7 +242,13 @@ async def test_workout_window_query_paginates_past_postgrest_row_cap(
     assert [workout.id for workout in workouts] == ["w-1", "w-2", "w-3"]
     assert len(requests) == 2
     assert requests[0].url.params["order"] == "workout_date.asc,id.asc"
-    assert requests[0].url.params["offset"] == "0"
     assert requests[0].url.params["limit"] == "2"
-    assert requests[1].url.params["offset"] == "2"
+    assert "or" not in requests[0].url.params
+    assert "offset" not in requests[0].url.params
+    assert requests[1].url.params["order"] == "workout_date.asc,id.asc"
     assert requests[1].url.params["limit"] == "2"
+    assert (
+        requests[1].url.params["or"]
+        == "(workout_date.gt.2026-12-21,and(workout_date.eq.2026-12-21,id.gt.w-2))"
+    )
+    assert "offset" not in requests[1].url.params
