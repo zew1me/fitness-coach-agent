@@ -233,6 +233,21 @@ describe("WorkoutReminderSettings", () => {
     ).toBeTruthy();
   });
 
+  it("asks to re-register when reminders are on but no browser is left", async () => {
+    mocks.loadNotificationPreferences.mockResolvedValue(
+      preferences({
+        push_subscription_count: 0,
+        time_zone: "Europe/Berlin",
+        workout_reminders_enabled: true,
+      }),
+    );
+    await renderLoaded();
+
+    expect(
+      screen.getByText(/No browser is registered for reminders right now/),
+    ).toBeTruthy();
+  });
+
   it("stays hidden when the server has no Web Push keys", async () => {
     mocks.loadNotificationPreferences.mockResolvedValue(
       preferences({ push_available: false, vapid_public_key: null }),

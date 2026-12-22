@@ -39,6 +39,11 @@ function ReminderForm({
     preferences.workout_reminders_enabled &&
     preferences.time_zone !== null &&
     preferences.time_zone !== zone;
+  // A push service can expire every registered browser (404/410), which leaves reminders
+  // on but undeliverable; saving here registers this browser again.
+  const unreachable =
+    preferences.workout_reminders_enabled &&
+    preferences.push_subscription_count === 0;
 
   return (
     <form
@@ -72,6 +77,12 @@ function ReminderForm({
           value={draft.time}
         />
       </label>
+      {unreachable ? (
+        <p className={reminderStyles.hint}>
+          No browser is registered for reminders right now. Save to register
+          this one.
+        </p>
+      ) : null}
       <p className={reminderStyles.hint}>
         {zoneChanged
           ? `Reminders currently follow ${preferences.time_zone}. Save to switch to ${zone}.`
