@@ -58,6 +58,9 @@ MAX_ATHLETES_PER_RUN = 1000
 # Stay well inside the function timeout; athletes not reached are still due next run.
 RUN_BUDGET_SECONDS = 45.0
 REMINDER_TOPIC = "workout-reminder"
+# A browser that fails this many sends in a row (roughly one a day) is retired, e.g. one
+# subscribed under a rotated VAPID key, which push services answer with 403 forever.
+MAX_CONSECUTIVE_PUSH_FAILURES = 5
 _MAX_TITLE_CHARS = 80
 _PROMPT = "Ready, need a change, or want to move it? Tap to tell your coach."
 
@@ -118,6 +121,7 @@ class ReminderRunSummary:
     already_claimed: int = 0
     no_subscription: int = 0
     expired_subscriptions: int = 0
+    retired_subscriptions: int = 0
     deferred: int = 0
     errors: int = 0
 
@@ -266,6 +270,9 @@ async def _push_to_browsers(
             await context.store.record_push_success(subscription.id)
         elif result.outcome == "expired":
             context.summary.expired_subscriptions += 1
+            await context.store.delete_push_subscription(subscription.id)
+        elif subscription.failure_count + 1 >= MAX_CONSECUTIVE_PUSH_FAILURES:
+            context.summary.retired_subscriptions += 1
             await context.store.delete_push_subscription(subscription.id)
         else:
             await context.store.record_push_failure(subscription)

@@ -37,7 +37,8 @@ Vercel schedule (*/30) ──POST + CRON_SECRET──▶ /api/notifications/work
                                                           │ won the insert
                                                           ▼
                               Web Push to each browser (RFC 8030/8291/8292)
-                              404/410 → delete subscription; ledger → sent | failed
+                              404/410 or 5 failures in a row → delete subscription
+                              ledger → sent | failed
 ```
 
 | Piece                                | Where                                                                      |
@@ -110,8 +111,9 @@ Nothing sends until these are in place. Until then the run endpoint answers
    EOF
    ```
 
-   Rotating a key pair invalidates every existing subscription (push services answer 403). The
-   settings UI resubscribes when the athlete next saves, but reminders stop until then.
+   Rotating a key pair invalidates every existing subscription (push services answer 403).
+   The settings UI resubscribes when the athlete next saves, but reminders stop until then,
+   and after five failed sends in a row the old subscription is deleted.
 
 3. **Add the environment variables** in Vercel (Project → Settings → Environment Variables, or
    `vercel env add <NAME> <environment>`):

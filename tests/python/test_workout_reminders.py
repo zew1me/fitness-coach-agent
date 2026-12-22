@@ -542,6 +542,20 @@ async def test_failed_push_is_recorded_and_not_retried() -> None:
     assert len(push.requests) == 1
 
 
+async def test_a_browser_that_keeps_failing_is_retired() -> None:
+    flaky = Browser("athlete-1", "flaky")
+    flaky.record = flaky.record.model_copy(
+        update={"failure_count": workout_reminders.MAX_CONSECUTIVE_PUSH_FAILURES - 1}
+    )
+    store = FakeStore([_prefs()], [flaky], [_workout()], {"athlete-1": "plan-1"})
+
+    summary = await _run(store, PushService({flaky.record.endpoint: 403}))
+
+    assert summary.retired_subscriptions == 1
+    assert store.subscriptions == {}
+    assert store.failures == []
+
+
 async def test_one_athletes_storage_error_does_not_block_the_rest() -> None:
     ana, ben = Browser("ana", "ana-phone"), Browser("ben", "ben-phone")
     store = FakeStore(
