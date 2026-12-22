@@ -1184,3 +1184,14 @@ instead of `updated_at` to evict the least recently registered browser.
 application change. No new grants or RLS policies (inherits `push_subscriptions` table
 permissions). Local transactional tests apply the file inside a rolled-back transaction when
 the column is absent.
+
+## 20261222173644 — snapshot reminder workouts (2026-12-22)
+
+**File:** `supabase/migrations/20261222173644_reminder_workout_snapshot.sql`
+
+**Change:** Adds a service-role-only, security-invoker function that returns each scheduler
+chunk's workouts as a single JSON value. The query uses one database snapshot and is not
+truncated by PostgREST's table row limit, even while workout dates change.
+
+**All environments:** Additive; apply before deploying the scheduler change. A deployment
+that precedes this migration cannot read reminder workouts and must retry after migration.

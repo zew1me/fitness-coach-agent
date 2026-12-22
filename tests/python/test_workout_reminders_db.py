@@ -25,6 +25,7 @@ pytestmark = [
 MIGRATIONS_DIR = Path(__file__).parents[2] / "supabase/migrations"
 MIGRATION = MIGRATIONS_DIR / "20261221120000_workout_reminders.sql"
 REGISTERED_AT_MIGRATION = MIGRATIONS_DIR / "20261222120000_push_subscription_registered_at.sql"
+SNAPSHOT_MIGRATION = MIGRATIONS_DIR / "20261222173644_reminder_workout_snapshot.sql"
 P256DH = "B" + "A" * 86
 AUTH = "A" * 22
 
@@ -45,6 +46,11 @@ def db() -> Iterator[psycopg.Cursor]:
         )
         if cursor.fetchone() is None:
             cursor.execute(cast(LiteralString, REGISTERED_AT_MIGRATION.read_text()))
+        cursor.execute(
+            "select to_regprocedure('public.reminder_workout_snapshot(text[],date,date)')"
+        )
+        if cursor.fetchone() == (None,):
+            cursor.execute(cast(LiteralString, SNAPSHOT_MIGRATION.read_text()))
         yield cursor
 
 
@@ -292,3 +298,40 @@ def test_browser_roles_hold_no_privileges(db: psycopg.Cursor, table: str, role: 
         (role, f"public.{table}"),
     )
     assert db.fetchone() == (False,)
+
+
+def test_workout_snapshot_is_complete_scoped_and_server_only(db: psycopg.Cursor) -> None:
+    user = _athlete(db)
+    other = _athlete(db)
+    db.execute(
+        "insert into public.training_plans (user_id, title, plan_type, start_date, end_date)"
+        " values (%s, 'Plan', 'weekly', '2026-12-01', '2026-12-31') returning id",
+        (user,),
+    )
+    plan_id = db.fetchone()[0]
+    db.execute(
+        "insert into public.plan_workouts"
+        " (plan_id, user_id, workout_date, day_of_week, week_number, sport, title, workout_type)"
+        " select %s, %s, '2026-12-21', 0, 1, 'running', 'Run', 'tempo'"
+        " from generate_series(1, 1001)",
+        (plan_id, user),
+    )
+    db.execute(
+        "select jsonb_array_length(public.reminder_workout_snapshot(%s, %s, %s))",
+        ([user], "2026-12-20", "2026-12-22"),
+    )
+    assert db.fetchone() == (1001,)
+    db.execute(
+        "select public.reminder_workout_snapshot(%s, %s, %s)",
+        ([other], "2026-12-20", "2026-12-22"),
+    )
+    assert db.fetchone() == ([],)
+    db.execute(
+        "select has_function_privilege('anon',"
+        " 'public.reminder_workout_snapshot(text[],date,date)', 'execute'),"
+        " has_function_privilege('authenticated',"
+        " 'public.reminder_workout_snapshot(text[],date,date)', 'execute'),"
+        " has_function_privilege('service_role',"
+        " 'public.reminder_workout_snapshot(text[],date,date)', 'execute')"
+    )
+    assert db.fetchone() == (False, False, True)

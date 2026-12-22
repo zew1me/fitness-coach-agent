@@ -26,7 +26,6 @@ from backend.models.training import PlanWorkout
 from supabase import AsyncClient as SupabaseAsyncClient
 
 _IN_FILTER_CHUNK = 100
-_WORKOUT_PAGE_SIZE = 1000
 _PREFERENCE_COLUMNS = "user_id,workout_reminders_enabled,workout_reminder_time,time_zone"
 _SUBSCRIPTION_COLUMNS = "id,user_id,endpoint,p256dh,auth,failure_count"
 
@@ -234,34 +233,17 @@ class NotificationsRepository:
     ) -> list[PlanWorkout]:
         workouts: list[PlanWorkout] = []
         for chunk in _chunks(user_ids):
-            cursor: tuple[str, str] | None = None
-            while True:
-                query = (
-                    self._require_client()
-                    .table("plan_workouts")
-                    .select("*")
-                    .in_("user_id", chunk)
-                    .gte("workout_date", start.isoformat())
-                    .lte("workout_date", end.isoformat())
+            # A scalar JSON result is one PostgREST row, not a paginated table result.
+            # Each chunk is read in one SQL statement and therefore one snapshot.
+            response = (
+                await self._require_client()
+                .rpc(
+                    "reminder_workout_snapshot",
+                    {"p_user_ids": chunk, "p_start": start.isoformat(), "p_end": end.isoformat()},
                 )
-                if cursor is not None:
-                    last_date, last_id = cursor
-                    query = query.or_(
-                        f"workout_date.gt.{last_date},"
-                        f"and(workout_date.eq.{last_date},id.gt.{last_id})"
-                    )
-                response = await (
-                    query.order("workout_date").order("id").limit(_WORKOUT_PAGE_SIZE).execute()
-                )
-                page = _rows(response)
-                parsed = [PlanWorkout.model_validate(row) for row in page]
-                workouts.extend(parsed)
-                if len(page) < _WORKOUT_PAGE_SIZE:
-                    break
-                last = parsed[-1]
-                if not last.id:
-                    break
-                cursor = (last.workout_date.isoformat(), last.id)
+                .execute()
+            )
+            workouts.extend(PlanWorkout.model_validate(row) for row in _rows(response))
         return workouts
 
     # ── Scheduler writes ──────────────────────────────────────
