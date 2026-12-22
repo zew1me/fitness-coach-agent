@@ -22,6 +22,7 @@ const REMINDER_PARAM = "reminder";
 const WORKOUT_PARAM = "workout";
 const MAX_WORKOUT_CHARS = 120;
 const ROLLOVER_BUFFER_MS = 1_000;
+const STALE_CHECK_INTERVAL_MS = 60_000;
 
 /** Milliseconds until the next local midnight, plus a small buffer so the date has flipped. */
 function msUntilNextLocalDay(now: Date): number {
@@ -136,12 +137,16 @@ export function useWorkoutReminderLink(): {
     };
 
     scheduleRolloverCheck();
+    const intervalId = window.setInterval(() => {
+      expireIfStale();
+    }, STALE_CHECK_INTERVAL_MS);
     document.addEventListener("visibilitychange", handleResume);
     window.addEventListener("focus", handleResume);
     window.addEventListener("pageshow", handleResume);
 
     return (): void => {
       if (timerId !== undefined) window.clearTimeout(timerId);
+      window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", handleResume);
       window.removeEventListener("focus", handleResume);
       window.removeEventListener("pageshow", handleResume);

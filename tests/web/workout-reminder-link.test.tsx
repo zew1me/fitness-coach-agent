@@ -172,6 +172,28 @@ describe("useWorkoutReminderLink", () => {
     });
     expect(screen.getByRole("button").textContent).toBe("none");
   });
+
+  it("expires a retained reminder on the periodic check if the wall clock changes while visible", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 9, 0, 0));
+    const today = athleteLocalDate(browserTimeZone());
+    window.history.replaceState(
+      null,
+      "",
+      `/?reminder=${today}&workout=Track+session`,
+    );
+
+    render(<LinkProbe />);
+
+    expect(screen.getByRole("button").textContent).toBe("Track session");
+
+    // Wall clock jumps to the next day while the tab stays visible (hours before the armed rollover).
+    vi.setSystemTime(new Date(2026, 11, 22, 9, 0, 0));
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(screen.getByRole("button").textContent).toBe("none");
+  });
 });
 
 describe("WorkoutReminderCard", () => {
