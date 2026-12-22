@@ -509,6 +509,16 @@ describe("eval trajectory", () => {
       await expect(
         fetch("https://api.openai.com/v1/responses", { signal: aborted }),
       ).rejects.toBe(failure);
+      // An expired AbortSignal.timeout() is aborted too, but it is a failure.
+      const deadline = AbortSignal.timeout(1);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(deadline.aborted).toBe(true);
+      await expect(
+        fetch("http://127.0.0.1:9999/api/chat/messages", {
+          method: "POST",
+          signal: deadline,
+        }),
+      ).rejects.toBe(failure);
       await expect(
         fetch("http://127.0.0.1:9999/api/engine/update-goals"),
       ).rejects.toBe(failure);
@@ -516,7 +526,7 @@ describe("eval trajectory", () => {
       recorder.uninstall();
     }
 
-    // The aborted request was the caller's choice, so only two are reported.
+    // The cancelled request was the caller's choice, so only three are reported.
     expect(reportFailure.mock.calls).toEqual([
       [
         "POST https://mcp.tavily.com/mcp/",
@@ -529,6 +539,10 @@ describe("eval trajectory", () => {
           message: "fetch failed",
           name: "TypeError",
         },
+      ],
+      [
+        "POST http://127.0.0.1:9999/api/chat/messages",
+        expect.objectContaining({ name: "TypeError" }),
       ],
       [
         "GET http://127.0.0.1:9999/api/engine/update-goals",

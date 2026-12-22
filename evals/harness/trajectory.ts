@@ -191,11 +191,21 @@ const reportToStderr: TransportFailureReporter = (request, details) => {
   console.error(`[eval] ${request} failed:`, JSON.stringify(details));
 };
 
-function requestSignal(
+/**
+ * Whether the caller deliberately cancelled the request. An `AbortSignal.timeout()`
+ * deadline also aborts the signal, but with a `TimeoutError` reason, and a timeout is
+ * a failure worth reporting.
+ */
+function cancelledByCaller(
   input: Parameters<typeof fetch>[0],
   init: Parameters<typeof fetch>[1],
-): AbortSignal | null | undefined {
-  return init?.signal ?? (input instanceof Request ? input.signal : undefined);
+): boolean {
+  const signal =
+    init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  if (!signal?.aborted) return false;
+  // Any value can be an abort reason; only a TimeoutError marks an expired deadline.
+  const reason = signal.reason as { name?: unknown } | null | undefined;
+  return reason?.name !== "TimeoutError";
 }
 
 function offeredToolNames(tools: unknown): string[] {
@@ -241,7 +251,7 @@ function noteThirdPartyCall(
  * A request that fails in transport is reported with its real error, redacted (#674).
  * The Agents SDK logs a failed trace export or MCP connect only as `object`, and the
  * recorder sees the request before the SDK swallows the error. A request the caller
- * aborted is not a failure and is not reported.
+ * cancelled is not a failure and is not reported; one that timed out is.
  */
 export function installFetchRecorder(
   backendOrigin: () => string,
@@ -252,7 +262,7 @@ export function installFetchRecorder(
     try {
       return await realFetch(input, init);
     } catch (error) {
-      if (!requestSignal(input, init)?.aborted) {
+      if (!cancelledByCaller(input, init)) {
         const url = requestUrl(input);
         reportFailure(
           `${requestMethod(input, init)} ${url.origin}${url.pathname}`,
