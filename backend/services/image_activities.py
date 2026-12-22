@@ -13,9 +13,10 @@ better evidence than a row read off a picture, so a row is skipped when the trai
 already holds a compatible workout on the same date. The row is saved only when every
 metric both sides carry shows it is clearly a different session, or when the athlete has
 confirmed it is a separate workout. An exact replay of a confirmed row is still skipped.
-When one save lacks an image key, an equal confirmed row is ambiguous, not an exact
-replay. A changed transcription on the same image with the same core measurements
-is also ambiguous. Defer those writes until the athlete clarifies.
+When one save lacks an image key, an equal row is ambiguous, not an exact replay, if
+both are confirmed or the earlier save's date has since been corrected. A changed
+transcription on the same image with the same core measurements is also ambiguous.
+Defer those writes until the athlete clarifies.
 """
 
 from __future__ import annotations
