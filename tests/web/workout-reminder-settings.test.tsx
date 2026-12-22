@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
   permission: "default" as NotificationPermission,
   pushSupported: true,
   registerPushSubscription: vi.fn(),
-  requestEnable: vi.fn(),
+  requestPermission: vi.fn(),
   saveNotificationPreferences: vi.fn(),
   subscribeToPush: vi.fn(),
 }));
@@ -39,8 +39,11 @@ vi.mock("../../lib/web-push", () => ({
 vi.mock("../../components/notifications-provider", () => ({
   useNotifications: (): {
     permission: NotificationPermission;
-    requestEnable: typeof mocks.requestEnable;
-  } => ({ permission: mocks.permission, requestEnable: mocks.requestEnable }),
+    requestPermission: typeof mocks.requestPermission;
+  } => ({
+    permission: mocks.permission,
+    requestPermission: mocks.requestPermission,
+  }),
 }));
 
 const SUBSCRIPTION = {
@@ -93,7 +96,7 @@ beforeEach(() => {
         }),
       ),
   );
-  mocks.requestEnable.mockImplementation(() => {
+  mocks.requestPermission.mockImplementation(() => {
     mocks.permission = "granted";
     return Promise.resolve("granted");
   });
@@ -133,7 +136,7 @@ describe("WorkoutReminderSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save reminders" }));
 
     await screen.findByText(/At most one reminder a day, around 06:30/);
-    expect(mocks.requestEnable).toHaveBeenCalledTimes(1);
+    expect(mocks.requestPermission).toHaveBeenCalledTimes(1);
     expect(mocks.subscribeToPush).toHaveBeenCalledWith("BVapidPublicKey");
     expect(mocks.registerPushSubscription).toHaveBeenCalledWith(
       SUBSCRIPTION,
@@ -159,12 +162,12 @@ describe("WorkoutReminderSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save reminders" }));
 
     await screen.findByText(/At most one reminder a day/);
-    expect(mocks.requestEnable).not.toHaveBeenCalled();
+    expect(mocks.requestPermission).not.toHaveBeenCalled();
     expect(mocks.subscribeToPush).toHaveBeenCalledTimes(1);
   });
 
   it("keeps reminders off when permission is refused", async () => {
-    mocks.requestEnable.mockImplementation(() => {
+    mocks.requestPermission.mockImplementation(() => {
       mocks.permission = "denied";
       return Promise.resolve("denied");
     });
@@ -193,7 +196,7 @@ describe("WorkoutReminderSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save reminders" }));
 
     await screen.findByText("Workout reminders are off.");
-    expect(mocks.requestEnable).not.toHaveBeenCalled();
+    expect(mocks.requestPermission).not.toHaveBeenCalled();
     expect(mocks.subscribeToPush).not.toHaveBeenCalled();
     expect(mocks.saveNotificationPreferences).toHaveBeenCalledWith({
       time_zone: "Europe/Berlin",
@@ -334,7 +337,7 @@ describe("WorkoutReminderSettings", () => {
     fireEvent.click(turnOff);
 
     await screen.findByText("Workout reminders are off.");
-    expect(mocks.requestEnable).not.toHaveBeenCalled();
+    expect(mocks.requestPermission).not.toHaveBeenCalled();
     expect(mocks.subscribeToPush).not.toHaveBeenCalled();
     expect(mocks.saveNotificationPreferences).toHaveBeenCalledWith({
       time_zone: "Europe/Berlin",

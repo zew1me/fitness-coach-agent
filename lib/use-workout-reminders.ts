@@ -40,13 +40,13 @@ export function savedMessage(preferences: NotificationPreferences): string {
 /**
  * Load and save the athlete's morning workout reminder (#665).
  *
- * Turning reminders on asks for notification permission through `requestEnable` (the shared
- * notifications provider's, so the account menu's coach-reply toggle stays in sync),
- * subscribes this browser for Web Push, registers it, and only then saves the preference.
- * Turning them off only saves.
+ * Turning reminders on asks for notification permission through `requestPermission` (the shared
+ * notifications provider's permission-only action, so permission state stays in sync without
+ * overriding an independent coach-reply opt-out), subscribes this browser for Web Push,
+ * registers it, and only then saves the preference. Turning them off only saves.
  */
 export function useWorkoutReminders(
-  requestEnable: () => Promise<NotificationPermissionState>,
+  requestPermission: () => Promise<NotificationPermissionState>,
 ): WorkoutRemindersHook {
   const [preferences, setPreferences] =
     useState<NotificationPreferences | null>(null);
@@ -82,7 +82,7 @@ export function useWorkoutReminders(
         if (draft.enabled) {
           const permission =
             Notification.permission === "default"
-              ? await requestEnable()
+              ? await requestPermission()
               : Notification.permission;
           if (permission !== "granted") {
             setStatus(blockedMessage(permission));
@@ -110,7 +110,7 @@ export function useWorkoutReminders(
         setSaving(false);
       }
     },
-    [preferences, requestEnable],
+    [preferences, requestPermission],
   );
 
   return { loadError, preferences, save, saving, status };

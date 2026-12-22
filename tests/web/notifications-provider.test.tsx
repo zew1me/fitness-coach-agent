@@ -91,7 +91,7 @@ function setVisibility(state: DocumentVisibilityState): void {
 }
 
 function Harness(): ReactNode {
-  const { notifyCoachReply } = useNotifications();
+  const { notifyCoachReply, requestPermission } = useNotifications();
   return (
     <div>
       <NotificationPromptBanner />
@@ -103,6 +103,14 @@ function Harness(): ReactNode {
         type="button"
       >
         Trigger reply
+      </button>
+      <button
+        onClick={() => {
+          void requestPermission();
+        }}
+        type="button"
+      >
+        Request permission only
       </button>
     </div>
   );
@@ -391,5 +399,40 @@ describe("NotificationsProvider", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     expect(screen.queryByTestId("notification-prompt")).toBeNull();
+  });
+
+  it("preserves an existing coach-reply opt-out when permission is requested for reminders", async () => {
+    localStorage.setItem(NOTIFICATION_PREFERENCE_STORAGE_KEY, "disabled");
+    setVisibility("hidden");
+    requestPermissionMock.mockImplementation(() => {
+      mockPermission = "granted";
+      return Promise.resolve("granted");
+    });
+
+    render(
+      <NotificationsProvider>
+        <Harness />
+      </NotificationsProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Request permission only" }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(requestPermissionMock).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(NOTIFICATION_PREFERENCE_STORAGE_KEY)).toBe(
+      "disabled",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Notifications: Off" }),
+    ).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Trigger reply" }));
+    expect(createdNotifications).toHaveLength(0);
   });
 });

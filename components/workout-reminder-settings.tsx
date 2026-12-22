@@ -232,8 +232,8 @@ function ReminderBody({
 function LoadedReminderSettings({
   pushSupported,
 }: Readonly<{ pushSupported: boolean }>): ReactNode {
-  const { permission, requestEnable } = useNotifications();
-  const hook = useWorkoutReminders(requestEnable);
+  const { permission, requestPermission } = useNotifications();
+  const hook = useWorkoutReminders(requestPermission);
   const titleId = useId();
   // When the server has no VAPID keys and reminders are already off, stay out of the way.
   // Keep the section visible if reminders are enabled (or just turned off) so opting out
