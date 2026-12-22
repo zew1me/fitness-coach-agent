@@ -9,6 +9,7 @@ dependencies = [
   "fastapi>=0.115.12,<0.116.0",
   "fitparse>=1.2.0",
   "gpxpy>=1.6.2",
+  "http-ece>=1.2.3,<2",
   "httpx>=0.28.1,<0.29.0",
   "httpx-retries>=0.6.0,<0.7.0",
   "openai>=2.0.0,<3.0.0",
@@ -18,6 +19,7 @@ dependencies = [
   "python-multipart>=0.0.20,<0.0.21",
   "sentry-sdk>=2.63.0",
   "supabase>=2.33.0,<2.34.0",
+  "tzdata>=2026.5",
   "uvicorn>=0.34.0,<0.35.0",
 ]
 
