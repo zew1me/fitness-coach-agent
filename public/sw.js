@@ -51,7 +51,13 @@ self.addEventListener("push", (event) => {
       body: typeof data.body === "string" ? data.body : "",
       data: { url: sameOriginPath(data.url) },
       icon: ICON_URL,
-      tag: typeof data.tag === "string" ? data.tag : "coach",
+      // A same-tag replacement is silent by default; today's reminder should still alert
+      // even if yesterday's was never opened. Requires the non-empty tag below.
+      renotify: true,
+      tag:
+        typeof data.tag === "string" && data.tag.length > 0
+          ? data.tag
+          : "coach",
     }),
   );
 });

@@ -106,6 +106,7 @@ describe("service worker push", () => {
       body: "45 min run. Ready?",
       data: { url: "/?reminder=2026-12-21&workout=Tempo+run" },
       icon: "/brand/coach-arden-logo.svg",
+      renotify: true,
       tag: "workout-reminder",
     });
   });
@@ -127,7 +128,12 @@ describe("service worker push", () => {
 
     expect(worker.showNotification).toHaveBeenCalledWith(
       "Coach Arden",
-      expect.objectContaining({ body: "", data: { url: "/" }, tag: "coach" }),
+      expect.objectContaining({
+        body: "",
+        data: { url: "/" },
+        renotify: true,
+        tag: "coach",
+      }),
     );
   });
 });
