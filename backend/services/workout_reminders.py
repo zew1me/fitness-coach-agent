@@ -342,6 +342,10 @@ async def run_workout_reminders(
     summary = ReminderRunSummary()
     preferences = await store.list_enabled_preferences(MAX_ATHLETES_PER_RUN)
     summary.considered = len(preferences)
+    if len(preferences) >= MAX_ATHLETES_PER_RUN:
+        # Athletes past the cap (ordered by user_id) are not considered at all; say so
+        # rather than starve them silently. Paging the read is the fix when this fires.
+        logger.warning("workout reminders hit the per-run athlete cap of %d", MAX_ATHLETES_PER_RUN)
     due = [reminder for p in preferences if (reminder := due_reminder(p, now)) is not None]
     summary.due = len(due)
     reachable, subscriptions = (

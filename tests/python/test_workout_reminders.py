@@ -561,6 +561,19 @@ async def test_one_athletes_storage_error_does_not_block_the_rest() -> None:
     assert len(push.bodies_for(ben)) == 1
 
 
+async def test_reaching_the_athlete_cap_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(workout_reminders, "MAX_ATHLETES_PER_RUN", 2)
+    store = FakeStore([_prefs("ana"), _prefs("ben"), _prefs("cy")], [], [], {})
+
+    with caplog.at_level("WARNING", logger=workout_reminders.__name__):
+        summary = await _run(store, PushService())
+
+    assert summary.considered == 2
+    assert "per-run athlete cap of 2" in caplog.text
+
+
 async def test_athletes_left_when_the_time_budget_runs_out_are_deferred_unclaimed() -> None:
     ana, ben = Browser("ana", "ana-phone"), Browser("ben", "ben-phone")
     store = FakeStore(
