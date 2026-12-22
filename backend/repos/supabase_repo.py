@@ -1513,12 +1513,20 @@ class SupabaseRepository:
         return response.data
 
     async def get_chat_thread(self, user_id: str) -> ChatThread | None:
+        threads = await self.list_chat_threads(user_id)
+        return threads[0] if threads else None
+
+    async def list_chat_threads(self, user_id: str) -> list[ChatThread]:
         client = self._require_client()
-        response = await client.table("chat_threads").select("*").eq("user_id", user_id).execute()
-        rows = response.data or []
-        if not rows:
-            return None
-        return self._parse_chat_thread(rows[0])
+        response = await (
+            client.table("chat_threads")
+            .select("*")
+            .eq("user_id", user_id)
+            .order("updated_at", desc=True)
+            .order("id", desc=True)
+            .execute()
+        )
+        return [self._parse_chat_thread(row) for row in (response.data or [])]
 
     async def update_chat_thread_state(self, thread_id: str, state: dict[str, Any]) -> ChatThread:
         client = self._require_client()
@@ -1559,6 +1567,49 @@ class SupabaseRepository:
         )
         rows = response.data or []
         return list(reversed([self._parse_chat_message(row) for row in rows]))
+
+    # Keyword-only query filters mirror the parameterized chat_messages columns
+    # so callers compose scoped, paginated reads without constructing raw SQL.
+    async def list_chat_messages_for_search(  # noqa: PLR0913
+        self,
+        *,
+        user_id: str,
+        thread_ids: list[str],
+        role: str | None = None,
+        date_bounds: tuple[datetime | None, datetime | None] = (None, None),
+        before_cursor: tuple[datetime, str] | None = None,
+        limit: int = 200,
+    ) -> list[ChatMessage]:
+        """Return newest-first chat messages strictly scoped to ``user_id`` and ``thread_ids``."""
+        if not thread_ids:
+            return []
+        client = self._require_client()
+        query = client.table("chat_messages").select("*").eq("user_id", user_id)
+        if len(thread_ids) == 1:
+            query = query.eq("thread_id", thread_ids[0])
+        else:
+            query = query.in_("thread_id", thread_ids)
+        if role is not None:
+            query = query.eq("role", role)
+        after_at, before_at = date_bounds
+        if after_at is not None:
+            query = query.gte("created_at", after_at.isoformat())
+        if before_at is not None:
+            query = query.lte("created_at", before_at.isoformat())
+        if before_cursor is not None:
+            created_at, message_id = before_cursor
+            try:
+                UUID(message_id)
+            except ValueError as exc:
+                raise ValueError("Invalid chat message cursor.") from exc
+            timestamp = created_at.isoformat()
+            query = query.or_(
+                f"created_at.lt.{timestamp},and(created_at.eq.{timestamp},id.lt.{message_id})"
+            )
+        response = (
+            await query.order("created_at", desc=True).order("id", desc=True).limit(limit).execute()
+        )
+        return [self._parse_chat_message(row) for row in (response.data or [])]
 
     async def list_user_chat_message_snapshot(
         self, thread_id: str, *, limit: int

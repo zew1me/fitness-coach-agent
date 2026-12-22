@@ -106,6 +106,7 @@ from backend.models.auth import (
     WhoAmIResponse,
 )
 from backend.models.chat import (
+    ChatHistorySearchRequest,
     ChatModelState,
     ChatModelStateReplaceRequest,
     ChatPersistRequest,
@@ -1021,6 +1022,32 @@ async def get_chat_user_message_snapshot(
     if not snapshot.complete:
         logger.info("chat user message snapshot incomplete user_id=%s", user_context.user_id)
     return snapshot.model_dump(mode="json")
+
+
+@app.post("/api/engine/search-chat-history")
+async def search_chat_history(
+    payload: ChatHistorySearchRequest,
+    user_context: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    """Read-only, parameterized search over the authenticated athlete's own chat history (#637)."""
+    try:
+        result = await chat_service.search_messages(user_context.user_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RepositoryNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:  # PostgREST → centralized _handle_postgrest_error
+        logger.exception("chat history search failed error_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Chat history search unavailable") from exc
+    logger.debug(
+        "chat history search user_id=%s persona=%s returned=%d has_more=%s scan_truncated=%s",
+        user_context.user_id,
+        result.persona,
+        result.returned_count,
+        result.has_more,
+        result.scan_truncated,
+    )
+    return result.model_dump(mode="json")
 
 
 @app.get("/api/chat/model-state")

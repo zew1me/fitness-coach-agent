@@ -371,6 +371,67 @@ async def test_user_chat_message_snapshot_counts_live_rows_with_the_same_request
 
 
 @pytest.mark.asyncio
+async def test_chat_history_search_isolates_athletes_and_applies_live_filters(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    """Live PostgREST search enforces athlete isolation, role/date filters, and read-only reads."""
+    from backend.models.chat import ChatHistorySearchRequest
+    from backend.services.chat import ChatService
+
+    other_user = f"test-other-{uuid.uuid4()}"
+    brand_new_user = f"test-empty-{uuid.uuid4()}"
+    service = ChatService(repo=repo, r2_service=cast(Any, object()))
+
+    owner_thread = await repo.get_or_create_chat_thread(unique_user, include_messages=False)
+    other_thread = await repo.get_or_create_chat_thread(other_user, include_messages=False)
+    saved_user_msg = await repo.create_chat_message(
+        thread_id=owner_thread.id,
+        user_id=unique_user,
+        role="user",
+        parts=[{"type": "text", "text": "Swapped Tuesday intervals for Z2 due to travel."}],
+    )
+    await repo.create_chat_message(
+        thread_id=owner_thread.id,
+        user_id=unique_user,
+        role="assistant",
+        parts=[{"type": "text", "text": "Good call keeping Tuesday Z2 easy during travel."}],
+    )
+    await repo.create_chat_message(
+        thread_id=other_thread.id,
+        user_id=other_user,
+        role="user",
+        parts=[{"type": "text", "text": "Other athlete travel swap secret."}],
+    )
+
+    saved_date_utc = saved_user_msg.created_at.astimezone(UTC).date()
+    result = await service.search_messages(
+        unique_user,
+        ChatHistorySearchRequest(
+            query="travel",
+            role="user",
+            after=saved_date_utc,
+            before=saved_date_utc,
+            limit=5,
+        ),
+    )
+    assert [match.message_id for match in result.matches] == [saved_user_msg.id]
+    assert all(match.thread_id == owner_thread.id for match in result.matches)
+
+    cross_thread = await service.search_messages(
+        unique_user,
+        ChatHistorySearchRequest(query="secret", thread_id=uuid.UUID(other_thread.id)),
+    )
+    assert cross_thread.matches == []
+
+    # Searching an athlete with no thread must stay read-only and create nothing.
+    empty = await service.search_messages(
+        brand_new_user, ChatHistorySearchRequest(query="anything")
+    )
+    assert empty.matches == []
+    assert await repo.get_chat_thread(brand_new_user) is None
+
+
+@pytest.mark.asyncio
 async def test_create_training_plan_atomic_rpc_returns_persisted_plan(
     repo: SupabaseRepository, unique_user: str
 ) -> None:

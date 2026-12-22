@@ -21,6 +21,7 @@ export type CoachToolContext = {
   extraHeaders?: Record<string, string>;
   fetchImpl?: typeof fetch;
   modelSession?: SupabaseAgentSession;
+  persona?: "lead_coach" | "intake" | "nutrition" | "recovery" | "workout";
   timeZone?: string;
 };
 
@@ -345,6 +346,14 @@ function executeDeterministicEngineTool(
       ...payload,
       effective_from:
         payload["effective_from"] ?? athleteLocalDate(context.timeZone),
+    });
+  }
+
+  if (name === "search_chat_history") {
+    // Persona is bound server-side to the calling agent; ignore any model-supplied override.
+    return postEngine(context, "/api/engine/search-chat-history", {
+      ...engineInput(input),
+      persona: context.persona ?? "lead_coach",
     });
   }
 

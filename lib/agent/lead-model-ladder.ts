@@ -169,6 +169,14 @@ const toolAcknowledgements = new Map<string, (result: ToolResult) => string>([
     (): string => "I couldn't confirm whether your cycling FTP was saved.",
   ],
   [
+    "search_chat_history",
+    (result): string =>
+      Array.isArray(result?.["matches"]) &&
+      typeof result["returned_count"] === "number"
+        ? "I searched your conversation history, but couldn't finish replying with the details."
+        : "I couldn't confirm whether your conversation history search completed.",
+  ],
+  [
     "update_activity",
     (): string =>
       "I couldn't finish reporting the result of your activity correction.",
@@ -315,6 +323,7 @@ function createLeadAgent(
       ...createAgentCoachTools({
         accessToken: turn.accessToken,
         baseUrl: turn.baseUrl,
+        persona: "lead_coach",
         ...(turn.timeZone ? { timeZone: turn.timeZone } : {}),
         ...(turn.extraHeaders ? { extraHeaders: turn.extraHeaders } : {}),
         ...(turn.underlyingSession

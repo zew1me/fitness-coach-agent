@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, cast
 from uuid import UUID
 
@@ -7,6 +7,8 @@ from pydantic import ValidationError
 
 from backend.models.athlete import AthleteProfile
 from backend.models.chat import (
+    CHAT_HISTORY_QUOTED_NOTICE,
+    ChatHistorySearchRequest,
     ChatMessage,
     ChatModelState,
     ChatModelStateReplaceRequest,
@@ -478,3 +480,358 @@ def test_chat_persist_request_rejects_invalid_message_id() -> None:
         ChatPersistRequest.model_validate(
             {"id": "not-a-uuid", "role": "user", "parts": [{"type": "text", "text": "Bad id"}]}
         )
+
+
+class SearchRepo:
+    def __init__(self, threads: list[ChatThread], messages: list[ChatMessage]) -> None:
+        self._threads = threads
+        self._messages = messages
+        self.created_threads: list[str] = []
+        self.search_calls: list[dict[str, Any]] = []
+
+    async def list_chat_threads(self, user_id: str) -> list[ChatThread]:
+        return [thread for thread in self._threads if thread.user_id == user_id]
+
+    async def get_or_create_chat_thread(
+        self, user_id: str, *, include_messages: bool = True
+    ) -> ChatThread:
+        del include_messages
+        self.created_threads.append(user_id)
+        raise AssertionError("search_messages must stay read-only and never create a thread")
+
+    async def list_chat_messages_for_search(
+        self,
+        *,
+        user_id: str,
+        thread_ids: list[str],
+        role: str | None = None,
+        date_bounds: tuple[datetime | None, datetime | None] = (None, None),
+        before_cursor: tuple[datetime, str] | None = None,
+        limit: int = 200,
+    ) -> list[ChatMessage]:
+        self.search_calls.append(
+            {
+                "user_id": user_id,
+                "thread_ids": list(thread_ids),
+                "role": role,
+                "date_bounds": date_bounds,
+                "before_cursor": before_cursor,
+                "limit": limit,
+            }
+        )
+        after_at, before_at = date_bounds
+        filtered = [
+            msg
+            for msg in self._messages
+            if msg.user_id == user_id
+            and msg.thread_id in thread_ids
+            and (role is None or msg.role == role)
+            and (after_at is None or msg.created_at >= after_at)
+            and (before_at is None or msg.created_at <= before_at)
+            and (
+                before_cursor is None
+                or (msg.created_at, msg.id) < (before_cursor[0], before_cursor[1])
+            )
+        ]
+        filtered.sort(key=lambda msg: (msg.created_at, msg.id), reverse=True)
+        return filtered[:limit]
+
+
+def _make_thread(thread_id: str, user_id: str, *, persona: str | None = None) -> ChatThread:
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    return ChatThread(
+        created_at=now,
+        id=thread_id,
+        state={"persona": persona} if persona else {},
+        updated_at=now,
+        user_id=user_id,
+    )
+
+
+def _make_msg(
+    message_id: str,
+    thread_id: str,
+    user_id: str,
+    text: str,
+    *,
+    role: Literal["user", "assistant"] = "user",
+    created_at: datetime | None = None,
+    extra_parts: list[dict[str, Any]] | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> ChatMessage:
+    parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
+    if extra_parts:
+        parts.extend(extra_parts)
+    return ChatMessage(
+        created_at=created_at or datetime(2026, 6, 1, 12, tzinfo=UTC),
+        id=message_id,
+        metadata=metadata or {},
+        parts=parts,
+        role=role,
+        thread_id=thread_id,
+        user_id=user_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_search_messages_scopes_by_athlete_and_persona_and_labels_quoted_history() -> None:
+    lead_thread = "00000000-0000-0000-0000-000000000001"
+    recovery_thread = "00000000-0000-0000-0000-000000000002"
+    other_thread = "00000000-0000-0000-0000-000000000003"
+    t0 = datetime(2026, 5, 10, 9, tzinfo=UTC)
+    repo = SearchRepo(
+        threads=[
+            _make_thread(lead_thread, "athlete-1"),
+            _make_thread(recovery_thread, "athlete-1", persona="recovery"),
+            _make_thread(other_thread, "athlete-2"),
+        ],
+        messages=[
+            _make_msg(
+                "00000000-0000-0000-0000-000000000101",
+                lead_thread,
+                "athlete-1",
+                "My cycling FTP was 265W in May.",
+                created_at=t0,
+            ),
+            _make_msg(
+                "00000000-0000-0000-0000-000000000102",
+                lead_thread,
+                "athlete-1",
+                "Logged your FTP update.",
+                role="assistant",
+                created_at=t0 + timedelta(minutes=5),
+            ),
+            _make_msg(
+                "00000000-0000-0000-0000-000000000103",
+                recovery_thread,
+                "athlete-1",
+                "Recovery persona mentioned FTP fatigue.",
+                created_at=t0 + timedelta(minutes=10),
+            ),
+            _make_msg(
+                "00000000-0000-0000-0000-000000000104",
+                other_thread,
+                "athlete-2",
+                "Other athlete FTP is 340W.",
+                created_at=t0 + timedelta(minutes=15),
+            ),
+        ],
+    )
+    service = ChatService(repo=cast(Any, repo), r2_service=cast(Any, object()))
+
+    lead_result = await service.search_messages(
+        "athlete-1", ChatHistorySearchRequest(query="May FTP")
+    )
+    assert lead_result.content_notice == CHAT_HISTORY_QUOTED_NOTICE
+    assert lead_result.persona == "lead_coach"
+    assert [m.message_id for m in lead_result.matches] == ["00000000-0000-0000-0000-000000000101"]
+    assert lead_result.matches[0].created_at == t0
+    assert lead_result.matches[0].quoted_text == "My cycling FTP was 265W in May."
+    assert lead_result.returned_count == 1
+    assert lead_result.has_more is False
+
+    recovery_result = await service.search_messages(
+        "athlete-1", ChatHistorySearchRequest(query="FTP", persona="recovery")
+    )
+    assert [m.message_id for m in recovery_result.matches] == [
+        "00000000-0000-0000-0000-000000000103"
+    ]
+
+    # Passing another athlete's thread_id returns empty without leaking existence.
+    cross_thread = await service.search_messages(
+        "athlete-1",
+        ChatHistorySearchRequest(query="FTP", thread_id=UUID(other_thread)),
+    )
+    assert cross_thread.matches == []
+    assert cross_thread.returned_count == 0
+    assert repo.created_threads == []
+
+
+@pytest.mark.asyncio
+async def test_search_messages_ignores_non_text_parts_and_filters_by_role_and_dates() -> None:
+    thread_id = "00000000-0000-0000-0000-000000000010"
+    repo = SearchRepo(
+        threads=[_make_thread(thread_id, "athlete-1")],
+        messages=[
+            ChatMessage(
+                created_at=datetime(2026, 5, 1, 10, tzinfo=UTC),
+                id="00000000-0000-0000-0000-000000000201",
+                metadata={},
+                parts=[
+                    {
+                        "type": "tool-get_recent_activities",
+                        "output": {"notes": "secret-tool-only-keyword"},
+                    },
+                    {"type": "reasoning", "text": "secret-tool-only-keyword"},
+                ],
+                role="assistant",
+                thread_id=thread_id,
+                user_id="athlete-1",
+            ),
+            _make_msg(
+                "00000000-0000-0000-0000-000000000202",
+                thread_id,
+                "athlete-1",
+                "Left knee felt tight after tempo.",
+                role="user",
+                created_at=datetime(2026, 5, 2, 10, tzinfo=UTC),
+            ),
+            _make_msg(
+                "00000000-0000-0000-0000-000000000203",
+                thread_id,
+                "athlete-1",
+                "Let's back off tempo until your knee settles.",
+                role="assistant",
+                created_at=datetime(2026, 5, 5, 10, tzinfo=UTC),
+            ),
+        ],
+    )
+    service = ChatService(repo=cast(Any, repo), r2_service=cast(Any, object()))
+
+    tool_only = await service.search_messages(
+        "athlete-1", ChatHistorySearchRequest(query="secret-tool-only-keyword")
+    )
+    assert tool_only.matches == []
+
+    role_and_date = await service.search_messages(
+        "athlete-1",
+        ChatHistorySearchRequest(
+            query="knee",
+            role="user",
+            after=date(2026, 5, 1),
+            before=date(2026, 5, 3),
+        ),
+    )
+    assert [m.message_id for m in role_and_date.matches] == ["00000000-0000-0000-0000-000000000202"]
+
+
+@pytest.mark.asyncio
+async def test_search_messages_enforces_row_excerpt_char_budget_and_scan_caps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    thread_id = "00000000-0000-0000-0000-000000000020"
+    base = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    long_text = ("prefix filler " * 40) + "Limber 11 target phrase" + (" suffix filler" * 40)
+    messages = [
+        _make_msg(
+            f"00000000-0000-0000-0000-0000000003{i:02d}",
+            thread_id,
+            "athlete-1",
+            long_text,
+            created_at=base + timedelta(minutes=i),
+        )
+        for i in range(12)
+    ]
+    repo = SearchRepo(threads=[_make_thread(thread_id, "athlete-1")], messages=messages)
+    service = ChatService(repo=cast(Any, repo), r2_service=cast(Any, object()))
+
+    # Row cap (limit=3) returns newest 3 and flags has_more.
+    row_capped = await service.search_messages(
+        "athlete-1", ChatHistorySearchRequest(query="Limber 11", limit=3)
+    )
+    assert row_capped.returned_count == 3
+    assert row_capped.has_more is True
+    assert row_capped.truncated_by_char_budget is False
+    assert row_capped.matches[0].message_id == "00000000-0000-0000-0000-000000000311"
+    for match in row_capped.matches:
+        assert len(match.quoted_text) <= chat_service.CHAT_HISTORY_SEARCH_MAX_EXCERPT_CHARS
+        assert match.truncated is True
+        assert "Limber 11 target phrase" in match.quoted_text
+
+    # Total character budget cap stops cleanly without exceeding 4,000 chars.
+    char_capped = await service.search_messages(
+        "athlete-1", ChatHistorySearchRequest(query="Limber 11", limit=20)
+    )
+    assert char_capped.truncated_by_char_budget is True
+    assert char_capped.has_more is True
+    assert (
+        sum(len(m.quoted_text) for m in char_capped.matches)
+        <= chat_service.CHAT_HISTORY_SEARCH_MAX_TOTAL_CHARS
+    )
+    assert char_capped.returned_count < 12
+
+    # Scan cap reports scan_truncated when older non-matching rows remain past the cap.
+    monkeypatch.setattr(chat_service, "CHAT_HISTORY_SEARCH_PAGE_SIZE", 3)
+    monkeypatch.setattr(chat_service, "CHAT_HISTORY_SEARCH_MAX_SCANNED_MESSAGES", 5)
+    scan_capped = await service.search_messages(
+        "athlete-1", ChatHistorySearchRequest(query="unmatched-term", limit=10)
+    )
+    assert scan_capped.matches == []
+    assert scan_capped.scan_truncated is True
+
+
+@pytest.mark.parametrize(
+    ("query", "lead_in"),
+    [("STRASSE", ""), ("STRASSE warmup", "warmup "), ("STRASSE ENDS", "Straße warmup ")],
+)
+@pytest.mark.asyncio
+async def test_search_messages_anchors_unicode_casefolded_excerpt(query: str, lead_in: str) -> None:
+    thread_id = "00000000-0000-0000-0000-000000000025"
+    # Each ß before the hit expands to ss, so slicing at a folded offset misses the hit too.
+    text = lead_in + ("ß " * 600) + "Straße ends" + (" filler" * 100)
+    repo = SearchRepo(
+        threads=[_make_thread(thread_id, "athlete-1")],
+        messages=[
+            _make_msg("00000000-0000-0000-0000-000000000350", thread_id, "athlete-1", text),
+        ],
+    )
+    service = ChatService(repo=cast(Any, repo), r2_service=cast(Any, object()))
+
+    result = await service.search_messages("athlete-1", ChatHistorySearchRequest(query=query))
+
+    assert result.returned_count == 1
+    (match,) = result.matches
+    assert "Straße ends" in match.quoted_text
+    assert len(match.quoted_text) <= chat_service.CHAT_HISTORY_SEARCH_MAX_EXCERPT_CHARS
+    assert match.truncated is True
+
+
+@pytest.mark.asyncio
+async def test_search_messages_requires_every_query_token_even_past_twelve() -> None:
+    thread_id = "00000000-0000-0000-0000-000000000030"
+    words = [f"w{i}" for i in range(13)]
+    repo = SearchRepo(
+        threads=[_make_thread(thread_id, "athlete-1")],
+        messages=[
+            _make_msg(
+                "00000000-0000-0000-0000-000000000401",
+                thread_id,
+                "athlete-1",
+                " ".join(words[:12]),
+            ),
+            _make_msg(
+                "00000000-0000-0000-0000-000000000402",
+                thread_id,
+                "athlete-1",
+                " ".join(words),
+                created_at=datetime(2026, 6, 1, 13, tzinfo=UTC),
+            ),
+        ],
+    )
+    service = ChatService(repo=cast(Any, repo), r2_service=cast(Any, object()))
+
+    result = await service.search_messages(
+        "athlete-1", ChatHistorySearchRequest(query=" ".join(words))
+    )
+
+    # The thirteenth token is matched too, so the message missing it is excluded.
+    assert [m.message_id for m in result.matches] == ["00000000-0000-0000-0000-000000000402"]
+
+
+def test_chat_history_search_request_validation() -> None:
+    req = ChatHistorySearchRequest(query="  threshold pace  ")
+    assert req.query == "threshold pace"
+    assert req.persona == "lead_coach"
+    assert req.limit is None
+
+    with pytest.raises(ValidationError):
+        ChatHistorySearchRequest(query="   ")
+
+    with pytest.raises(ValidationError):
+        ChatHistorySearchRequest(query="ftp", limit=21)
+
+    with pytest.raises(ValidationError):
+        ChatHistorySearchRequest(query="ftp", after=date(2026, 6, 10), before=date(2026, 6, 1))
+
+    with pytest.raises(ValidationError):
+        ChatHistorySearchRequest.model_validate({"query": "ftp", "user_id": "other-athlete"})

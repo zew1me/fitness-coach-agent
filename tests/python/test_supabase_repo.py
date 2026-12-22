@@ -2193,6 +2193,95 @@ async def test_get_chat_thread_reads_existing_thread_without_creating_one() -> N
 
 
 @pytest.mark.asyncio
+async def test_list_chat_messages_for_search_enforces_user_thread_role_date_and_cursor() -> None:
+    msg_ids = (
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000002",
+        "00000000-0000-0000-0000-000000000003",
+        "00000000-0000-0000-0000-000000000004",
+    )
+    rows: list[dict[str, object]] = [
+        {
+            "id": msg_ids[0],
+            "thread_id": "thread-1",
+            "user_id": "athlete-1",
+            "role": "user",
+            "parts": [{"type": "text", "text": "Older note"}],
+            "attachments": [],
+            "metadata": {},
+            "created_at": "2026-06-18T10:00:00+00:00",
+        },
+        {
+            "id": msg_ids[1],
+            "thread_id": "thread-1",
+            "user_id": "athlete-1",
+            "role": "assistant",
+            "parts": [{"type": "text", "text": "Coach reply"}],
+            "attachments": [],
+            "metadata": {},
+            "created_at": "2026-06-19T10:00:00+00:00",
+        },
+        {
+            "id": msg_ids[2],
+            "thread_id": "thread-1",
+            "user_id": "athlete-1",
+            "role": "user",
+            "parts": [{"type": "text", "text": "Newer note"}],
+            "attachments": [],
+            "metadata": {},
+            "created_at": "2026-06-20T10:00:00+00:00",
+        },
+        {
+            "id": msg_ids[3],
+            "thread_id": "thread-1",
+            "user_id": "athlete-2",
+            "role": "user",
+            "parts": [{"type": "text", "text": "Other athlete row"}],
+            "attachments": [],
+            "metadata": {},
+            "created_at": "2026-06-20T11:00:00+00:00",
+        },
+    ]
+    repo = SupabaseRepository(client=FakeSupabaseClient(chat_message_rows=rows))
+
+    first_page = await repo.list_chat_messages_for_search(
+        user_id="athlete-1",
+        thread_ids=["thread-1"],
+        role="user",
+        limit=1,
+    )
+    assert [m.id for m in first_page] == [msg_ids[2]]
+
+    second_page = await repo.list_chat_messages_for_search(
+        user_id="athlete-1",
+        thread_ids=["thread-1"],
+        role="user",
+        before_cursor=(first_page[0].created_at, first_page[0].id),
+        limit=5,
+    )
+    assert [m.id for m in second_page] == [msg_ids[0]]
+
+    bounded = await repo.list_chat_messages_for_search(
+        user_id="athlete-1",
+        thread_ids=["thread-1"],
+        date_bounds=(
+            datetime(2026, 6, 19, 0, 0, 0, tzinfo=UTC),
+            datetime(2026, 6, 19, 23, 59, 59, 999999, tzinfo=UTC),
+        ),
+    )
+    assert [m.id for m in bounded] == [msg_ids[1]]
+
+    assert await repo.list_chat_messages_for_search(user_id="athlete-1", thread_ids=[]) == []
+
+    with pytest.raises(ValueError, match="Invalid chat message cursor"):
+        await repo.list_chat_messages_for_search(
+            user_id="athlete-1",
+            thread_ids=["thread-1"],
+            before_cursor=(datetime(2026, 6, 20, 12, tzinfo=UTC), "bad-cursor"),
+        )
+
+
+@pytest.mark.asyncio
 async def test_chat_model_state_compare_and_swap_preserves_transcript() -> None:
     now = datetime.now(UTC)
     state_row: dict[str, object] = {
