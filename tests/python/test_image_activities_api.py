@@ -407,6 +407,50 @@ async def test_a_sibling_duplicate_does_not_hide_a_corrected_keyless_save(image_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("held_by", ["date_correction", "reread"])
+async def test_a_same_day_duplicate_is_reported_before_an_image_replay_hold(
+    image_repo, held_by: str
+) -> None:
+    row = image_row(sport="Run", duration_seconds=1800, title="Easy run")
+    if held_by == "date_correction":
+        save_key, retry_row = None, row
+    else:
+        save_key, retry_row = IMAGE_KEY, {**row, "title": "Morning run"}
+    assert (await save({"image_url": save_key, "activities": [row]})).json()["saved_count"] == 1
+    earlier = image_repo.created[0]
+    if held_by == "date_correction":
+        earlier = earlier.model_copy(update={"activity_date": DAY - timedelta(days=5)})
+    # A watch recording of a run on the same day syncs after the image save.
+    recording = Activity(
+        id="synced-run",
+        user_id=USER,
+        sport="running",
+        activity_date=DAY,
+        duration_seconds=1790,
+        source="intervals_sync",
+        source_file_key="intervals:i2",
+    )
+    image_repo.activities += [earlier, recording]
+
+    payload = {"image_url": IMAGE_KEY, "activities": [retry_row]}
+    [duplicate] = (await save(payload)).json()["results"]
+    # Either reading means the workout is already logged. The recording is stronger
+    # evidence, so it is reported first and nothing is written.
+    assert duplicate["status"] == "duplicate"
+    assert duplicate["existing_activity"]["id"] == recording.id
+
+    # Ruling out the recording does not skip the earlier image save: it is held next.
+    distinct = {**retry_row, "confirmed_distinct": True}
+    [held] = (await save({**payload, "activities": [distinct]})).json()["results"]
+    assert held["status"] == "needs_confirmation"
+    assert held["possible_existing_activity"]["id"] == earlier.id
+    assert len(image_repo.created) == 1
+
+    confirmed = {**distinct, "key_change_confirmation": held["confirmation_token"]}
+    assert (await save({**payload, "activities": [confirmed]})).json()["saved_count"] == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("save_with_key", [False, True])
 @pytest.mark.parametrize("date_corrected", [False, True])
 async def test_confirmed_row_key_change_requires_fresh_confirmation(

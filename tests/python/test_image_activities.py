@@ -512,31 +512,29 @@ def test_corrected_keyless_replay_is_held_even_if_sibling_claims_activity() -> N
     assert all(d.existing is saved for d in decisions)
 
 
-def test_ambiguity_takes_precedence_over_an_unrelated_heuristic_match() -> None:
-    original = row(sport="Run", duration_seconds=1800)
-    saved = build_image_activity(
-        original, user_id=USER, source_app=None, image_object_key=None
-    ).model_copy(update={"id": "saved", "activity_date": date(2026, 12, 7)})
-    device = synced("device", sport="running", duration_seconds=1800)
-
-    [decision] = plan_image_rows(
-        [original], [saved, device], today=TODAY, image_object_key="users/athlete-1/image.png"
-    )
-
-    assert decision.status == "needs_confirmation"
-    assert decision.existing is saved
-
-
-def test_changed_same_key_reread_is_held_before_other_heuristic_match() -> None:
+def test_a_possible_replay_does_not_take_a_siblings_only_same_day_match() -> None:
     key = "users/athlete-1/image.png"
     original = row(sport="Run", title="Morning", duration_seconds=1800)
     saved = build_image_activity(
         original, user_id=USER, source_app=None, image_object_key=key
     ).model_copy(update={"id": "saved"})
-    device = synced("device", sport="running", duration_seconds=1800)
-    retry = original.model_copy(update={"title": "Evening"})
+    device = synced("device", sport="running", duration_seconds=1790)
+    reread = original.model_copy(update={"title": "Evening"})
+    other_run = row(sport="Run", duration_seconds=1750)
 
-    [decision] = plan_image_rows([retry], [saved, device], today=TODAY, image_object_key=key)
+    decisions = plan_image_rows(
+        [reread, other_run], [saved, device], today=TODAY, image_object_key=key
+    )
 
-    assert decision.status == "needs_confirmation"
-    assert decision.existing is saved
+    # The recording is the sibling's only match; the reread is held on the earlier save.
+    assert [d.status for d in decisions] == ["needs_confirmation", "duplicate"]
+    assert decisions[0].existing is saved
+    assert decisions[1].existing is device
+
+    # With a second same-day recording, both rows report duplicates before any hold.
+    second_device = synced("device-2", sport="running", duration_seconds=1760)
+    both = plan_image_rows(
+        [reread, other_run], [saved, device, second_device], today=TODAY, image_object_key=key
+    )
+    assert [d.status for d in both] == ["duplicate", "duplicate"]
+    assert {d.existing.id for d in both if d.existing} == {"device", "device-2"}

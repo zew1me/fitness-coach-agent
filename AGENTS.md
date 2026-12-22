@@ -433,9 +433,13 @@ object key when it is the athlete's own upload. Every row gets its own `saved`,
 earlier image save with an image key on only one side, when both are confirmed or that
 save's date has since been corrected (confirmed or not), or for an unclaimed row from the
 same image with equal core measurements but changed transcription, the engine holds the
-write and returns `needs_confirmation`, not `duplicate`. If the athlete says it is another
-workout, the coach can resend the row with `confirmed_distinct: true` and the returned
-token as `key_change_confirmation`, keeping the same image reference.
+write and returns `needs_confirmation`, not `duplicate`. A row that also matches a
+different same-day activity is first reported as its duplicate (neither outcome writes,
+and rows without a replay hold get first pick of same-day matches so a held row cannot
+take a sibling's only match); once the athlete rules that out, the `confirmed_distinct`
+resend is held. If the athlete says it is another workout, the coach can resend the row
+with `confirmed_distinct: true` and the returned token as `key_change_confirmation`,
+keeping the same image reference.
 The token scopes the confirmation to the row, incoming key and current candidates; it
 is not row identity. Retries are not universally safe (for example, a partial keyless
 batch has no stable row IDs). Neither confirmation field proves what the athlete said:

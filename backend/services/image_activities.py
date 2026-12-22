@@ -351,9 +351,21 @@ def plan_image_rows(
         and index not in matches
         and (ambiguity := _ambiguous_replay(row, remaining_candidates, image_object_key))
     }
+    # Match rows without a replay hold first so a held row cannot take a sibling's only
+    # same-day match, while still reporting an uncontested same-day duplicate before
+    # asking to confirm an earlier image save (avoiding a confirmed_distinct bypass).
+    heuristic_indices = [
+        index
+        for in_ambiguities in (False, True)
+        for index, row in enumerate(rows)
+        if index not in invalid
+        and index not in matches
+        and not row.confirmed_distinct
+        and (index in ambiguities) is in_ambiguities
+    ]
     heuristic_options = {
         index: _heuristic_candidates(
-            row,
+            rows[index],
             [
                 a
                 for a in remaining_candidates
@@ -364,15 +376,11 @@ def plan_image_rows(
                     and a.source == IMAGE_ACTIVITY_SOURCE
                     and a.source_file_key == image_object_key
                     and isinstance((a.raw_extraction or {}).get("image_row"), dict)
-                    and not _same_image_row(row, (a.raw_extraction or {}).get("image_row"))
+                    and not _same_image_row(rows[index], (a.raw_extraction or {}).get("image_row"))
                 )
             ],
         )
-        for index, row in enumerate(rows)
-        if index not in invalid
-        and index not in matches
-        and index not in ambiguities
-        and not row.confirmed_distinct
+        for index in heuristic_indices
     }
     matches.update(_assign_one_to_one(heuristic_options))
 
