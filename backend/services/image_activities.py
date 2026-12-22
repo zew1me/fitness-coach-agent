@@ -281,12 +281,7 @@ def _ambiguous_replay(
         return None
     possible_ids = {str(a.id) for a in possible}
     other_same_day = [a for a in same_day_candidates if str(a.id) not in possible_ids]
-    if (
-        row.confirmed_distinct
-        and other_same_day
-        and row.key_change_confirmation
-        == _confirmation_token(image_object_key, values, possible, ())
-    ):
+    if row.confirmed_distinct and other_same_day and row.key_change_confirmation is not None:
         return ImageRowDecision(
             "needs_confirmation",
             reason=(

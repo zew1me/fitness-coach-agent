@@ -514,6 +514,37 @@ async def test_a_recording_arriving_before_confirmation_resend_invalidates_the_t
 
 
 @pytest.mark.asyncio
+async def test_second_recording_refreshes_stale_confirmation_context(image_repo) -> None:
+    row = image_row(sport="Run", duration_seconds=1800, title="Easy run")
+    assert (await save({"image_url": IMAGE_KEY, "activities": [row]})).json()["saved_count"] == 1
+    image_repo.activities.append(image_repo.created[0])
+    retry_row = {**row, "title": "Morning run"}
+    payload = {"image_url": IMAGE_KEY, "activities": [retry_row]}
+    [held] = (await save(payload)).json()["results"]
+    for identifier in ("first-recording", "second-recording"):
+        image_repo.activities.append(
+            Activity(
+                id=identifier,
+                user_id=USER,
+                sport="running",
+                activity_date=DAY,
+                duration_seconds=1790,
+                source="intervals_sync",
+            )
+        )
+        confirmed = {
+            **retry_row,
+            "confirmed_distinct": True,
+            "key_change_confirmation": held["confirmation_token"],
+        }
+        [held] = (await save({**payload, "activities": [confirmed]})).json()["results"]
+        assert held["status"] == "needs_confirmation"
+        assert "matching workout on this date" in held["reason"]
+        assert held["possible_existing_activity"]["id"] == "first-recording"
+        assert len(image_repo.created) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("save_with_key", [False, True])
 @pytest.mark.parametrize("date_corrected", [False, True])
 async def test_confirmed_row_key_change_requires_fresh_confirmation(
