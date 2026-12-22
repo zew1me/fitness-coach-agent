@@ -75,6 +75,33 @@ def test_enabling_requires_a_time_zone(db: psycopg.Cursor) -> None:
     )
 
 
+def test_enabling_upsert_must_carry_the_time_zone(db: psycopg.Cursor) -> None:
+    """Constraints are checked on the proposed row before ON CONFLICT merges it (#665).
+
+    This is why the API sends the stored zone with every enabling upsert.
+    """
+    user = _athlete(db)
+    db.execute(
+        "insert into public.notification_preferences (user_id, time_zone) values (%s, 'UTC')",
+        (user,),
+    )
+    merge = (
+        " on conflict (user_id) do update set"
+        " workout_reminders_enabled = excluded.workout_reminders_enabled"
+    )
+    assert _rejects(
+        db,
+        "insert into public.notification_preferences (user_id, workout_reminders_enabled)"
+        " values (%s, true)" + merge,
+        (user,),
+    )
+    db.execute(
+        "insert into public.notification_preferences"
+        " (user_id, workout_reminders_enabled, time_zone) values (%s, true, 'UTC')" + merge,
+        (user,),
+    )
+
+
 def test_second_claim_for_the_same_local_day_inserts_nothing(db: psycopg.Cursor) -> None:
     """PostgREST's ignore-duplicates upsert is ON CONFLICT DO NOTHING: the loser gets no row."""
     user = _athlete(db)

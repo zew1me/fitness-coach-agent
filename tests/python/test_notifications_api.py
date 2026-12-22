@@ -167,6 +167,26 @@ async def test_enabling_saves_time_and_zone_for_this_athlete(
 
 
 @pytest.mark.usefixtures("signed_in", "vapid")
+async def test_enabling_carries_the_stored_time_zone_into_the_upsert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The upsert's proposed row must satisfy the enabled-needs-zone check on its own."""
+    repo = NotificationsRepo(
+        NotificationPreferences(user_id="athlete-1", time_zone="Asia/Tokyo"), subscriptions=1
+    )
+    monkeypatch.setattr(api_index, "notifications_repo", repo)
+
+    response = await _call(
+        "PUT", "/api/notifications/preferences", json={"workout_reminders_enabled": True}
+    )
+
+    assert response.status_code == 200
+    assert repo.upserts == [
+        ("athlete-1", {"workout_reminders_enabled": True, "time_zone": "Asia/Tokyo"})
+    ]
+
+
+@pytest.mark.usefixtures("signed_in", "vapid")
 async def test_enabling_without_a_registered_browser_is_a_conflict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

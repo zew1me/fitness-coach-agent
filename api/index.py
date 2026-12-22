@@ -1084,10 +1084,15 @@ async def update_notification_preferences(
             raise HTTPException(
                 status_code=503, detail="Workout reminders are not available right now."
             )
-        if (payload.time_zone or current.time_zone) is None:
+        time_zone = payload.time_zone or current.time_zone
+        if time_zone is None:
             raise HTTPException(
                 status_code=422, detail="time_zone is required to turn on workout reminders."
             )
+        # Postgres checks constraints on the proposed insert row before ON CONFLICT merges
+        # it, so an upsert of only `enabled=true` fails the enabled-needs-zone check even
+        # when the stored row has a zone. Always send the zone along with enabling.
+        fields["time_zone"] = time_zone
         if count == 0:
             # Reminders are delivered to a registered browser, so there must be one. The
             # settings UI registers the browser first; any other caller gets told to.
