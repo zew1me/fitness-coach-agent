@@ -183,6 +183,33 @@ async def test_preferences_merge_only_the_given_columns() -> None:
     assert saved.workout_reminder_time == time(6, 30)
 
 
+async def test_existing_preferences_update_leaves_omitted_zone_untouched() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "user_id": "athlete-1",
+                    "workout_reminders_enabled": True,
+                    "workout_reminder_time": "07:00:00",
+                    "time_zone": "Europe/Paris",
+                }
+            ],
+        )
+
+    saved = await _repo(handler).update_existing_preferences(
+        "athlete-1", {"workout_reminders_enabled": True}
+    )
+    (request,) = requests
+    assert request.method == "PATCH"
+    assert request.url.params["user_id"] == "eq.athlete-1"
+    assert _json(request) == {"workout_reminders_enabled": True}
+    assert saved.time_zone == "Europe/Paris"
+
+
 async def test_missing_preferences_read_as_the_defaults() -> None:
     prefs = await _repo(lambda _request: httpx.Response(200, json=[])).get_preferences("a-1")
     assert prefs.workout_reminders_enabled is False

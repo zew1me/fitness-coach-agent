@@ -1089,10 +1089,6 @@ async def update_notification_preferences(
             raise HTTPException(
                 status_code=422, detail="time_zone is required to turn on workout reminders."
             )
-        # Postgres checks constraints on the proposed insert row before ON CONFLICT merges
-        # it, so an upsert of only `enabled=true` fails the enabled-needs-zone check even
-        # when the stored row has a zone. Always send the zone along with enabling.
-        fields["time_zone"] = time_zone
         if count == 0:
             # Reminders are delivered to a registered browser, so there must be one. The
             # settings UI registers the browser first; any other caller gets told to.
@@ -1102,11 +1098,16 @@ async def update_notification_preferences(
             )
     if fields:
         await _notifications_call(notifications_repo.ensure_athlete_profile(user_id))
-    updated = (
-        await _notifications_call(notifications_repo.upsert_preferences(user_id, fields))
-        if fields
-        else current
-    )
+    if payload.workout_reminders_enabled and payload.time_zone is None:
+        # A stored zone means this row already exists. UPDATE avoids copying a stale zone
+        # into an UPSERT, whose proposed insert would otherwise violate the zone constraint.
+        updated = await _notifications_call(
+            notifications_repo.update_existing_preferences(user_id, fields)
+        )
+    elif fields:
+        updated = await _notifications_call(notifications_repo.upsert_preferences(user_id, fields))
+    else:
+        updated = current
     logger.info(
         "notification preferences updated user_id=%s reminders_enabled=%s",
         user_id,

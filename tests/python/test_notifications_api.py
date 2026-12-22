@@ -63,6 +63,11 @@ class NotificationsRepo:
         )
         return self.preferences
 
+    async def update_existing_preferences(
+        self, user_id: str, fields: dict[str, Any]
+    ) -> NotificationPreferences:
+        return await self.upsert_preferences(user_id, fields)
+
     async def upsert_push_subscription(
         self, user_id: str, endpoint: str, p256dh: str, auth: str
     ) -> None:
@@ -171,23 +176,26 @@ async def test_enabling_saves_time_and_zone_for_this_athlete(
 
 
 @pytest.mark.usefixtures("signed_in", "vapid")
-async def test_enabling_carries_the_stored_time_zone_into_the_upsert(
+async def test_enabling_without_zone_preserves_a_concurrently_refreshed_zone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The upsert's proposed row must satisfy the enabled-needs-zone check on its own."""
-    repo = NotificationsRepo(
+    class ConcurrentRegistrationRepo(NotificationsRepo):
+        async def update_existing_preferences(
+            self, user_id: str, fields: dict[str, Any]
+        ) -> NotificationPreferences:
+            self.preferences = self.preferences.model_copy(update={"time_zone": "Europe/Paris"})
+            return await super().update_existing_preferences(user_id, fields)
+
+    repo = ConcurrentRegistrationRepo(
         NotificationPreferences(user_id="athlete-1", time_zone="Asia/Tokyo"), subscriptions=1
     )
     monkeypatch.setattr(api_index, "notifications_repo", repo)
-
     response = await _call(
         "PUT", "/api/notifications/preferences", json={"workout_reminders_enabled": True}
     )
-
     assert response.status_code == 200
-    assert repo.upserts == [
-        ("athlete-1", {"workout_reminders_enabled": True, "time_zone": "Asia/Tokyo"})
-    ]
+    assert response.json()["time_zone"] == "Europe/Paris"
+    assert repo.upserts == [("athlete-1", {"workout_reminders_enabled": True})]
 
 
 @pytest.mark.usefixtures("signed_in", "vapid")

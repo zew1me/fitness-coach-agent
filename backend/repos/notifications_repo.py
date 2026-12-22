@@ -84,6 +84,22 @@ class NotificationsRepository:
             raise RuntimeError("Supabase did not return the notification preferences row.")
         return NotificationPreferences.model_validate(rows[0])
 
+    async def update_existing_preferences(
+        self, user_id: str, fields: dict[str, Any]
+    ) -> NotificationPreferences:
+        """Update an existing row without copying omitted columns from a stale read."""
+        response = await (
+            self._require_client()
+            .table("notification_preferences")
+            .update(fields)
+            .eq("user_id", user_id)
+            .execute()
+        )
+        rows = _rows(response)
+        if not rows:
+            raise RuntimeError("Supabase did not return the notification preferences row.")
+        return NotificationPreferences.model_validate(rows[0])
+
     async def ensure_athlete_profile(self, user_id: str) -> None:
         """Create the stub profile row the reminder tables reference, if it is missing.
 
