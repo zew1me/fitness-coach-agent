@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from postgrest import CountMethod
@@ -84,21 +84,37 @@ class NotificationsRepository:
             raise RuntimeError("Supabase did not return the notification preferences row.")
         return NotificationPreferences.model_validate(rows[0])
 
-    async def update_existing_preferences(
+    async def enable_reminders(
         self, user_id: str, fields: dict[str, Any]
-    ) -> NotificationPreferences:
-        """Update an existing row without copying omitted columns from a stale read."""
-        response = await (
-            self._require_client()
-            .table("notification_preferences")
-            .update(fields)
-            .eq("user_id", user_id)
+    ) -> tuple[str, NotificationPreferences | None]:
+        """Lock an owned browser and enable in one transaction, or report why not."""
+        response = (
+            await self._require_client()
+            .rpc(
+                "enable_workout_reminders",
+                {
+                    "p_user_id": user_id,
+                    "p_time_zone": fields.get("time_zone"),
+                    "p_reminder_time": fields.get("workout_reminder_time"),
+                },
+            )
             .execute()
         )
-        rows = _rows(response)
-        if not rows:
-            raise RuntimeError("Supabase did not return the notification preferences row.")
-        return NotificationPreferences.model_validate(rows[0])
+        # PostgREST returns a JSON object for this scalar RPC, despite its list annotation.
+        data = cast(dict[str, Any], cast(object, response.data))
+        if not isinstance(data, dict) or data.get("status") not in {
+            "enabled",
+            "no_subscription",
+            "missing_zone",
+        }:
+            raise RuntimeError("Supabase did not return a reminder opt-in result.")
+        status = str(data["status"])
+        preferences = (
+            NotificationPreferences.model_validate(data["preferences"])
+            if status == "enabled"
+            else None
+        )
+        return status, preferences
 
     async def ensure_athlete_profile(self, user_id: str) -> None:
         """Create the stub profile row the reminder tables reference, if it is missing.

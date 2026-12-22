@@ -1066,6 +1066,24 @@ async def get_notification_preferences(
     return _notification_preferences_payload(preferences, push_subscription_count=count)
 
 
+async def _enable_workout_reminders(
+    user_id: str, fields: dict[str, object]
+) -> NotificationPreferences:
+    status, saved = await _notifications_call(notifications_repo.enable_reminders(user_id, fields))
+    if status == "no_subscription":
+        raise HTTPException(
+            status_code=409,
+            detail="Allow notifications in this browser before turning on workout reminders.",
+        )
+    if status == "missing_zone":
+        raise HTTPException(
+            status_code=422, detail="time_zone is required to turn on workout reminders."
+        )
+    if saved is None:
+        raise RuntimeError("Reminder opt-in returned no preferences.")
+    return saved
+
+
 @app.put("/api/notifications/preferences")
 async def update_notification_preferences(
     payload: NotificationPreferencesUpdate,
@@ -1098,12 +1116,8 @@ async def update_notification_preferences(
             )
     if fields:
         await _notifications_call(notifications_repo.ensure_athlete_profile(user_id))
-    if payload.workout_reminders_enabled and payload.time_zone is None:
-        # A stored zone means this row already exists. UPDATE avoids copying a stale zone
-        # into an UPSERT, whose proposed insert would otherwise violate the zone constraint.
-        updated = await _notifications_call(
-            notifications_repo.update_existing_preferences(user_id, fields)
-        )
+    if payload.workout_reminders_enabled:
+        updated = await _enable_workout_reminders(user_id, fields)
     elif fields:
         updated = await _notifications_call(notifications_repo.upsert_preferences(user_id, fields))
     else:

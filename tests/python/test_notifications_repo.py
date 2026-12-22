@@ -183,31 +183,36 @@ async def test_preferences_merge_only_the_given_columns() -> None:
     assert saved.workout_reminder_time == time(6, 30)
 
 
-async def test_existing_preferences_update_leaves_omitted_zone_untouched() -> None:
+async def test_reminder_enable_uses_atomic_rpc_and_omits_unselected_zone() -> None:
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         return httpx.Response(
             200,
-            json=[
-                {
+            json={
+                "status": "enabled",
+                "preferences": {
                     "user_id": "athlete-1",
                     "workout_reminders_enabled": True,
                     "workout_reminder_time": "07:00:00",
                     "time_zone": "Europe/Paris",
-                }
-            ],
+                },
+            },
         )
 
-    saved = await _repo(handler).update_existing_preferences(
+    status, saved = await _repo(handler).enable_reminders(
         "athlete-1", {"workout_reminders_enabled": True}
     )
     (request,) = requests
-    assert request.method == "PATCH"
-    assert request.url.params["user_id"] == "eq.athlete-1"
-    assert _json(request) == {"workout_reminders_enabled": True}
-    assert saved.time_zone == "Europe/Paris"
+    assert request.url.path.endswith("/rpc/enable_workout_reminders")
+    assert _json(request) == {
+        "p_user_id": "athlete-1",
+        "p_time_zone": None,
+        "p_reminder_time": None,
+    }
+    assert status == "enabled"
+    assert saved is not None and saved.time_zone == "Europe/Paris"
 
 
 async def test_missing_preferences_read_as_the_defaults() -> None:

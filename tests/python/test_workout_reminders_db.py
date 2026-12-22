@@ -26,6 +26,7 @@ MIGRATIONS_DIR = Path(__file__).parents[2] / "supabase/migrations"
 MIGRATION = MIGRATIONS_DIR / "20261221120000_workout_reminders.sql"
 REGISTERED_AT_MIGRATION = MIGRATIONS_DIR / "20261222120000_push_subscription_registered_at.sql"
 SNAPSHOT_MIGRATION = MIGRATIONS_DIR / "20261222173644_reminder_workout_snapshot.sql"
+ATOMIC_OPT_IN_MIGRATION = MIGRATIONS_DIR / "20261222175334_atomic_reminder_opt_in.sql"
 P256DH = "B" + "A" * 86
 AUTH = "A" * 22
 
@@ -51,6 +52,9 @@ def db() -> Iterator[psycopg.Cursor]:
         )
         if cursor.fetchone() == (None,):
             cursor.execute(cast(LiteralString, SNAPSHOT_MIGRATION.read_text()))
+        cursor.execute("select to_regprocedure('public.enable_workout_reminders(text,text,time)')")
+        if cursor.fetchone() == (None,):
+            cursor.execute(cast(LiteralString, ATOMIC_OPT_IN_MIGRATION.read_text()))
         yield cursor
 
 
@@ -335,5 +339,42 @@ def test_workout_snapshot_is_complete_scoped_and_server_only(db: psycopg.Cursor)
         " 'public.reminder_workout_snapshot(text[],date,date)', 'execute'),"
         " has_function_privilege('service_role',"
         " 'public.reminder_workout_snapshot(text[],date,date)', 'execute')"
+    )
+    assert db.fetchone() == (False, False, True)
+
+
+def test_atomic_reminder_opt_in_requires_owned_subscription(db: psycopg.Cursor) -> None:
+    user = _athlete(db)
+    other = _athlete(db)
+    db.execute("select public.enable_workout_reminders(%s, 'UTC', null)", (user,))
+    assert db.fetchone() == ({"status": "no_subscription"},)
+    db.execute(
+        "insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)"
+        " values (%s, %s, %s, %s)",
+        (other, f"https://fcm.googleapis.com/fcm/send/{uuid4()}", P256DH, AUTH),
+    )
+    db.execute("select public.enable_workout_reminders(%s, 'UTC', null)", (user,))
+    assert db.fetchone() == ({"status": "no_subscription"},)
+    db.execute(
+        "update public.push_subscriptions set user_id = %s where user_id = %s", (user, other)
+    )
+    db.execute("select public.enable_workout_reminders(%s, 'UTC', null)->>'status'", (user,))
+    assert db.fetchone() == ("enabled",)
+    db.execute(
+        "update public.notification_preferences set time_zone = 'Europe/Paris' where user_id = %s",
+        (user,),
+    )
+    db.execute(
+        "select public.enable_workout_reminders(%s, null, null)->'preferences'->>'time_zone'",
+        (user,),
+    )
+    assert db.fetchone() == ("Europe/Paris",)
+    db.execute(
+        "select has_function_privilege('anon',"
+        " 'public.enable_workout_reminders(text,text,time)', 'execute'),"
+        " has_function_privilege('authenticated',"
+        " 'public.enable_workout_reminders(text,text,time)', 'execute'),"
+        " has_function_privilege('service_role',"
+        " 'public.enable_workout_reminders(text,text,time)', 'execute')"
     )
     assert db.fetchone() == (False, False, True)

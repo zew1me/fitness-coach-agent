@@ -1195,3 +1195,16 @@ truncated by PostgREST's table row limit, even while workout dates change.
 
 **All environments:** Additive; apply before deploying the scheduler change. A deployment
 that precedes this migration cannot read reminder workouts and must retry after migration.
+
+## 20261222175334 — atomic reminder opt-in (2026-12-22)
+
+**File:** `supabase/migrations/20261222175334_atomic_reminder_opt_in.sql`
+
+**Change:** Adds a service-role-only, security-invoker function that locks a currently owned
+push subscription through the opt-in preference write. Transfers or deletions that win first
+cause a 409 instead of acknowledging an opt-in with no browser. Omitted time zones remain
+untouched, including during concurrent registration refreshes. A later transfer can still
+remove the last device after opt-in; the scheduler never claims a day without a device.
+
+**All environments:** Additive; apply before deploying the opt-in route. Until then, enabling
+reminders cannot use the new function; opt-out remains available.

@@ -63,10 +63,14 @@ class NotificationsRepo:
         )
         return self.preferences
 
-    async def update_existing_preferences(
+    async def enable_reminders(
         self, user_id: str, fields: dict[str, Any]
-    ) -> NotificationPreferences:
-        return await self.upsert_preferences(user_id, fields)
+    ) -> tuple[str, NotificationPreferences | None]:
+        if self.subscriptions == 0:
+            return "no_subscription", None
+        if not fields.get("time_zone") and not self.preferences.time_zone:
+            return "missing_zone", None
+        return "enabled", await self.upsert_preferences(user_id, fields)
 
     async def upsert_push_subscription(
         self, user_id: str, endpoint: str, p256dh: str, auth: str
@@ -180,11 +184,11 @@ async def test_enabling_without_zone_preserves_a_concurrently_refreshed_zone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class ConcurrentRegistrationRepo(NotificationsRepo):
-        async def update_existing_preferences(
+        async def enable_reminders(
             self, user_id: str, fields: dict[str, Any]
-        ) -> NotificationPreferences:
+        ) -> tuple[str, NotificationPreferences | None]:
             self.preferences = self.preferences.model_copy(update={"time_zone": "Europe/Paris"})
-            return await super().update_existing_preferences(user_id, fields)
+            return await super().enable_reminders(user_id, fields)
 
     repo = ConcurrentRegistrationRepo(
         NotificationPreferences(user_id="athlete-1", time_zone="Asia/Tokyo"), subscriptions=1
@@ -213,6 +217,26 @@ async def test_enabling_without_a_registered_browser_is_a_conflict(
 
     assert response.status_code == 409
     assert "Allow notifications" in response.json()["detail"]
+    assert repo.upserts == []
+
+
+@pytest.mark.usefixtures("signed_in", "vapid")
+async def test_enabling_rechecks_browser_at_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    class TransferredRepo(NotificationsRepo):
+        async def enable_reminders(
+            self, user_id: str, fields: dict[str, Any]
+        ) -> tuple[str, NotificationPreferences | None]:
+            self.subscriptions = 0  # transfer happened after the earlier count
+            return await super().enable_reminders(user_id, fields)
+
+    repo = TransferredRepo(subscriptions=1)
+    monkeypatch.setattr(api_index, "notifications_repo", repo)
+    response = await _call(
+        "PUT",
+        "/api/notifications/preferences",
+        json={"workout_reminders_enabled": True, "time_zone": "UTC"},
+    )
+    assert response.status_code == 409
     assert repo.upserts == []
 
 
