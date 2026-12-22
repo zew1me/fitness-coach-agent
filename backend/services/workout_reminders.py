@@ -136,13 +136,15 @@ def due_reminder(preferences: NotificationPreferences, now: datetime) -> DueRemi
         return None
     local_now = now.astimezone(zone)
     send_at = datetime.combine(local_now.date(), preferences.workout_reminder_time, tzinfo=zone)
-    window_end = send_at + SEND_WINDOW
-    if not send_at <= local_now < window_end:
+    send_at_utc = send_at.astimezone(UTC)
+    window_end = send_at_utc + SEND_WINDOW
+    now_utc = now.astimezone(UTC)
+    if not send_at_utc <= now_utc < window_end:
         return None
     return DueReminder(
         user_id=preferences.user_id,
         local_date=local_now.date(),
-        window_end=window_end.astimezone(UTC),
+        window_end=window_end,
     )
 
 

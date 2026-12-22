@@ -129,6 +129,24 @@ def test_follows_daylight_saving_time() -> None:
     assert reminder.local_date == date(2026, 7, 14)
 
 
+def test_send_window_stays_three_elapsed_hours_across_dst_transitions() -> None:
+    early = _prefs(zone="America/New_York", at=time(0, 30))
+
+    # Fall-back night (2026-11-01): 00:30 EDT is 04:30 UTC; three elapsed hours ends at 07:30 UTC.
+    fall_inside = due_reminder(early, datetime(2026, 11, 1, 7, 29, tzinfo=UTC))
+    assert fall_inside is not None
+    assert fall_inside.local_date == date(2026, 11, 1)
+    assert fall_inside.window_end == datetime(2026, 11, 1, 7, 30, tzinfo=UTC)
+    assert due_reminder(early, datetime(2026, 11, 1, 7, 30, tzinfo=UTC)) is None
+
+    # Spring-forward night (2026-03-08): 00:30 EST is 05:30 UTC; 3 elapsed hours ends at 08:30 UTC.
+    spring_inside = due_reminder(early, datetime(2026, 3, 8, 8, 29, tzinfo=UTC))
+    assert spring_inside is not None
+    assert spring_inside.local_date == date(2026, 3, 8)
+    assert spring_inside.window_end == datetime(2026, 3, 8, 8, 30, tzinfo=UTC)
+    assert due_reminder(early, datetime(2026, 3, 8, 8, 30, tzinfo=UTC)) is None
+
+
 @pytest.mark.parametrize(
     "prefs",
     [_prefs(enabled=False), _prefs(zone=None), _prefs(zone="Mars/Olympus_Mons")],
