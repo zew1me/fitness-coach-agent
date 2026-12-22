@@ -248,7 +248,7 @@ describe("WorkoutReminderSettings", () => {
     ).toBeTruthy();
   });
 
-  it("stays hidden when the server has no Web Push keys", async () => {
+  it("stays hidden when the server has no Web Push keys and reminders are off", async () => {
     mocks.loadNotificationPreferences.mockResolvedValue(
       preferences({ push_available: false, vapid_public_key: null }),
     );
@@ -260,14 +260,87 @@ describe("WorkoutReminderSettings", () => {
     });
   });
 
-  it("explains when the browser cannot receive push", () => {
+  it("keeps opting out available when server Web Push keys are unavailable", async () => {
+    mocks.loadNotificationPreferences.mockResolvedValue(
+      preferences({
+        push_available: false,
+        push_subscription_count: 1,
+        time_zone: "Europe/Berlin",
+        vapid_public_key: null,
+        workout_reminders_enabled: true,
+      }),
+    );
+    mocks.saveNotificationPreferences.mockResolvedValue(
+      preferences({
+        push_available: false,
+        push_subscription_count: 1,
+        time_zone: "Europe/Berlin",
+        vapid_public_key: null,
+        workout_reminders_enabled: false,
+      }),
+    );
+
+    render(<WorkoutReminderSettings />);
+
+    const turnOff = await screen.findByRole("button", {
+      name: "Turn off reminders",
+    });
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    fireEvent.click(turnOff);
+
+    await screen.findByText("Workout reminders are off.");
+    expect(mocks.subscribeToPush).not.toHaveBeenCalled();
+    expect(mocks.saveNotificationPreferences).toHaveBeenCalledWith({
+      time_zone: "Europe/Berlin",
+      workout_reminder_time: "07:00",
+      workout_reminders_enabled: false,
+    });
+  });
+
+  it("explains when the browser cannot receive push and reminders are off", async () => {
     mocks.pushSupported = false;
     render(<WorkoutReminderSettings />);
 
     expect(
-      screen.getByText(/can't receive reminders while the app is closed/),
+      await screen.findByText(
+        /can't receive reminders while the app is closed/,
+      ),
     ).toBeTruthy();
-    expect(mocks.loadNotificationPreferences).not.toHaveBeenCalled();
+    expect(mocks.loadNotificationPreferences).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole("button", { name: "Turn off reminders" }),
+    ).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("lets an athlete opt out from an unsupported browser when reminders are on", async () => {
+    mocks.pushSupported = false;
+    mocks.loadNotificationPreferences.mockResolvedValue(
+      preferences({
+        push_subscription_count: 1,
+        time_zone: "Europe/Berlin",
+        workout_reminders_enabled: true,
+      }),
+    );
+
+    render(<WorkoutReminderSettings />);
+
+    const turnOff = await screen.findByRole("button", {
+      name: "Turn off reminders",
+    });
+    expect(
+      screen.getByText(/reminders are currently on for another browser/),
+    ).toBeTruthy();
+    fireEvent.click(turnOff);
+
+    await screen.findByText("Workout reminders are off.");
+    expect(mocks.requestEnable).not.toHaveBeenCalled();
+    expect(mocks.subscribeToPush).not.toHaveBeenCalled();
+    expect(mocks.saveNotificationPreferences).toHaveBeenCalledWith({
+      time_zone: "Europe/Berlin",
+      workout_reminder_time: "07:00",
+      workout_reminders_enabled: false,
+    });
   });
 
   it("disables turning on reminders when notifications are blocked", async () => {

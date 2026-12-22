@@ -101,18 +101,108 @@ function ReminderForm({
   );
 }
 
+function OptOutOnly({
+  hook,
+  preferences,
+  pushSupported,
+}: Readonly<{
+  hook: ReturnType<typeof useWorkoutReminders>;
+  preferences: NotificationPreferences;
+  pushSupported: boolean;
+}>): ReactNode {
+  const enabled = preferences.workout_reminders_enabled;
+  const message = !pushSupported
+    ? enabled
+      ? "This browser can't receive reminders while the app is closed, but reminders are currently on for another browser."
+      : "This browser can't receive reminders while the app is closed."
+    : enabled
+      ? "Workout reminders aren't available to turn on right now, but they are still turned on for your account."
+      : null;
+
+  return (
+    <>
+      {message !== null ? (
+        <p className={reminderStyles.hint}>{message}</p>
+      ) : null}
+      {enabled ? (
+        <div className={styles.actionRow}>
+          <button
+            className={styles.primaryButton}
+            disabled={hook.saving}
+            onClick={() => {
+              void hook.save({
+                enabled: false,
+                time: preferences.workout_reminder_time,
+              });
+            }}
+            type="button"
+          >
+            {hook.saving ? "Saving..." : "Turn off reminders"}
+          </button>
+        </div>
+      ) : null}
+      {hook.status !== null ? (
+        <p className={styles.drawerStatus} role="status">
+          {hook.status}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function ReminderLoadError({
+  loadError,
+  pushSupported,
+}: Readonly<{
+  loadError: string;
+  pushSupported: boolean;
+}>): ReactNode {
+  return (
+    <>
+      {!pushSupported ? (
+        <p className={reminderStyles.hint}>
+          This browser can&apos;t receive reminders while the app is closed.
+        </p>
+      ) : null}
+      <p className={styles.drawerStatus}>{loadError}</p>
+    </>
+  );
+}
+
 function ReminderBody({
   hook,
   blocked,
+  pushSupported,
 }: Readonly<{
   hook: ReturnType<typeof useWorkoutReminders>;
   blocked: boolean;
+  pushSupported: boolean;
 }>): ReactNode {
   if (hook.loadError !== null) {
-    return <p className={styles.drawerStatus}>{hook.loadError}</p>;
+    return (
+      <ReminderLoadError
+        loadError={hook.loadError}
+        pushSupported={pushSupported}
+      />
+    );
   }
   if (hook.preferences === null) {
-    return <p className={styles.drawerStatus}>Loading reminder settings…</p>;
+    return (
+      <p className={pushSupported ? styles.drawerStatus : reminderStyles.hint}>
+        {pushSupported
+          ? "Loading reminder settings…"
+          : "This browser can't receive reminders while the app is closed."}
+      </p>
+    );
+  }
+  if (!pushSupported || !hook.preferences.push_available) {
+    return (
+      <OptOutOnly
+        hook={hook}
+        preferences={hook.preferences}
+        pushSupported={pushSupported}
+      />
+    );
   }
   return (
     <>
@@ -139,26 +229,44 @@ function ReminderBody({
   );
 }
 
-function SupportedReminderSettings(): ReactNode {
+function LoadedReminderSettings({
+  pushSupported,
+}: Readonly<{ pushSupported: boolean }>): ReactNode {
   const { permission, requestEnable } = useNotifications();
   const hook = useWorkoutReminders(requestEnable);
   const titleId = useId();
-  // The server has no VAPID keys yet, so there is nothing to offer: stay out of the way.
-  if (hook.preferences !== null && !hook.preferences.push_available) {
+  // When the server has no VAPID keys and reminders are already off, stay out of the way.
+  // Keep the section visible if reminders are enabled (or just turned off) so opting out
+  // always works, even without push configuration or browser push support.
+  if (
+    hook.preferences !== null &&
+    !hook.preferences.push_available &&
+    !hook.preferences.workout_reminders_enabled &&
+    hook.status === null
+  ) {
     return null;
   }
+  const showIntro =
+    pushSupported &&
+    (hook.preferences === null || hook.preferences.push_available);
   return (
     <section aria-labelledby={titleId} className={reminderStyles.section}>
       <h3 className={reminderStyles.title} id={titleId}>
         Workout reminders
       </h3>
-      <p className={reminderStyles.hint}>
-        One quiet notification on mornings with a planned workout, so you can
-        tell your coach you&apos;re in, need a change, or want to move it.
-        Nothing on rest days, nothing once it&apos;s done, never more than once
-        a day.
-      </p>
-      <ReminderBody blocked={permission === "denied"} hook={hook} />
+      {showIntro ? (
+        <p className={reminderStyles.hint}>
+          One quiet notification on mornings with a planned workout, so you can
+          tell your coach you&apos;re in, need a change, or want to move it.
+          Nothing on rest days, nothing once it&apos;s done, never more than
+          once a day.
+        </p>
+      ) : null}
+      <ReminderBody
+        blocked={permission === "denied"}
+        hook={hook}
+        pushSupported={pushSupported}
+      />
     </section>
   );
 }
@@ -186,15 +294,5 @@ export function WorkoutReminderSettings(): ReactNode {
     serverPushSupport,
   );
   if (support === "unknown") return null;
-  if (support === "unsupported") {
-    return (
-      <section className={reminderStyles.section}>
-        <h3 className={reminderStyles.title}>Workout reminders</h3>
-        <p className={reminderStyles.hint}>
-          This browser can&apos;t receive reminders while the app is closed.
-        </p>
-      </section>
-    );
-  }
-  return <SupportedReminderSettings />;
+  return <LoadedReminderSettings pushSupported={support === "supported"} />;
 }
