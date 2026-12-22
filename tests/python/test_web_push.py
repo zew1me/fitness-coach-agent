@@ -295,6 +295,8 @@ async def test_push_endpoint_is_excluded_from_sentry_httpx_spans() -> None:
         captured_transactions.append(event)
         return event
 
+    global_scope = sentry_sdk.get_global_scope()
+    original_client = global_scope.client
     sentry_sdk.init(
         dsn="https://public@example.ingest.sentry.io/1",
         traces_sample_rate=1.0,
@@ -314,8 +316,10 @@ async def test_push_endpoint_is_excluded_from_sentry_httpx_spans() -> None:
                 )
                 await client.get("https://example.test/after")
     finally:
-        sentry_sdk.init(dsn=None)
+        sentry_sdk.get_client().close()
+        global_scope.set_client(original_client)
 
+    assert not sentry_sdk.get_client().is_active()
     assert result.outcome == "delivered"
     assert len(captured_transactions) == 1
     serialized = str(captured_transactions[0])
