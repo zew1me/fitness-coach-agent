@@ -342,6 +342,15 @@ def plan_image_rows(
 
     used_ids = {str(activity.id) for activity in matches.values()}
     remaining_candidates = [a for a in candidates if str(a.id) not in used_ids]
+    # Exact replays reserve their activity; heuristic matches do not erase evidence
+    # that another row may be a corrected replay or a changed transcription.
+    ambiguities = {
+        index: ambiguity
+        for index, row in enumerate(rows)
+        if index not in invalid
+        and index not in matches
+        and (ambiguity := _ambiguous_replay(row, remaining_candidates, image_object_key))
+    }
     heuristic_options = {
         index: _heuristic_candidates(
             row,
@@ -360,21 +369,21 @@ def plan_image_rows(
             ],
         )
         for index, row in enumerate(rows)
-        if index not in invalid and index not in matches and not row.confirmed_distinct
+        if index not in invalid
+        and index not in matches
+        and index not in ambiguities
+        and not row.confirmed_distinct
     }
     matches.update(_assign_one_to_one(heuristic_options))
-    matched_ids = {str(a.id) for a in matches.values()}
-    unclaimed = [a for a in remaining_candidates if str(a.id) not in matched_ids]
 
     decisions = []
-    for index, row in enumerate(rows):
+    for index in range(len(rows)):
         if index in invalid:
             decisions.append(ImageRowDecision("invalid", reason=invalid[index]))
         elif index in matches:
             decisions.append(ImageRowDecision("duplicate", existing=matches[index]))
         else:
-            ambiguity = _ambiguous_replay(row, unclaimed, image_object_key)
-            decisions.append(ambiguity or ImageRowDecision("save"))
+            decisions.append(ambiguities.get(index) or ImageRowDecision("save"))
     return decisions
 
 

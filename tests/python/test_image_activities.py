@@ -494,3 +494,49 @@ def test_retry_of_only_failed_row_does_not_match_different_row_from_same_image()
     )
     assert device_match.existing is not None
     assert device_match.existing.id == "similar"
+
+
+def test_corrected_keyless_replay_is_held_even_if_sibling_claims_activity() -> None:
+    original = row(sport="Run", duration_seconds=1800)
+    corrected_date = date(2026, 12, 7)
+    saved = build_image_activity(
+        original, user_id=USER, source_app=None, image_object_key=None
+    ).model_copy(update={"id": "saved", "activity_date": corrected_date})
+    sibling = original.model_copy(update={"activity_date": corrected_date})
+
+    decisions = plan_image_rows(
+        [original, sibling], [saved], today=TODAY, image_object_key="users/athlete-1/image.png"
+    )
+
+    assert [d.status for d in decisions] == ["needs_confirmation", "duplicate"]
+    assert all(d.existing is saved for d in decisions)
+
+
+def test_ambiguity_takes_precedence_over_an_unrelated_heuristic_match() -> None:
+    original = row(sport="Run", duration_seconds=1800)
+    saved = build_image_activity(
+        original, user_id=USER, source_app=None, image_object_key=None
+    ).model_copy(update={"id": "saved", "activity_date": date(2026, 12, 7)})
+    device = synced("device", sport="running", duration_seconds=1800)
+
+    [decision] = plan_image_rows(
+        [original], [saved, device], today=TODAY, image_object_key="users/athlete-1/image.png"
+    )
+
+    assert decision.status == "needs_confirmation"
+    assert decision.existing is saved
+
+
+def test_changed_same_key_reread_is_held_before_other_heuristic_match() -> None:
+    key = "users/athlete-1/image.png"
+    original = row(sport="Run", title="Morning", duration_seconds=1800)
+    saved = build_image_activity(
+        original, user_id=USER, source_app=None, image_object_key=key
+    ).model_copy(update={"id": "saved"})
+    device = synced("device", sport="running", duration_seconds=1800)
+    retry = original.model_copy(update={"title": "Evening"})
+
+    [decision] = plan_image_rows([retry], [saved, device], today=TODAY, image_object_key=key)
+
+    assert decision.status == "needs_confirmation"
+    assert decision.existing is saved
