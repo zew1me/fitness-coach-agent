@@ -83,6 +83,25 @@ class NotificationsRepository:
             raise RuntimeError("Supabase did not return the notification preferences row.")
         return NotificationPreferences.model_validate(rows[0])
 
+    async def ensure_athlete_profile(self, user_id: str) -> None:
+        """Create the stub profile row the reminder tables reference, if it is missing.
+
+        Athletes still onboarding may have no ``athlete_profiles`` row yet; without one the
+        foreign keys turn a first reminder write into an opaque 422. The stub carries only
+        column defaults (``coaching_state='onboarding'``), as ``record_cycling_ftp`` does.
+        """
+        await (
+            self._require_client()
+            .table("athlete_profiles")
+            .upsert(
+                {"user_id": user_id},
+                on_conflict="user_id",
+                ignore_duplicates=True,
+                returning=ReturnMethod.minimal,
+            )
+            .execute()
+        )
+
     async def count_push_subscriptions(self, user_id: str) -> int:
         response = await (
             self._require_client()

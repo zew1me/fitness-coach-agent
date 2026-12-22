@@ -1100,6 +1100,8 @@ async def update_notification_preferences(
                 status_code=409,
                 detail="Allow notifications in this browser before turning on workout reminders.",
             )
+    if fields:
+        await _notifications_call(notifications_repo.ensure_athlete_profile(user_id))
     updated = (
         await _notifications_call(notifications_repo.upsert_preferences(user_id, fields))
         if fields
@@ -1123,6 +1125,7 @@ async def register_push_subscription(
         validate_receiver_keys(payload.keys.p256dh, payload.keys.auth)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Invalid push subscription keys.") from exc
+    await _notifications_call(notifications_repo.ensure_athlete_profile(user_id))
     await _notifications_call(
         notifications_repo.upsert_push_subscription(
             user_id, payload.endpoint, payload.keys.p256dh, payload.keys.auth

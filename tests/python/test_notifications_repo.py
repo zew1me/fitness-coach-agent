@@ -72,3 +72,19 @@ async def test_registering_within_the_cap_deletes_nothing() -> None:
     )
 
     assert methods == ["POST", "GET"]
+
+
+async def test_ensuring_a_profile_never_overwrites_an_existing_one() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(201)
+
+    await _repo(handler).ensure_athlete_profile("athlete-1")
+
+    (request,) = requests
+    assert request.url.path == "/rest/v1/athlete_profiles"
+    assert request.url.params["on_conflict"] == "user_id"
+    assert "resolution=ignore-duplicates" in request.headers["prefer"]
+    assert _json(request) == {"user_id": "athlete-1"}

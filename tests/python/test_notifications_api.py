@@ -41,6 +41,10 @@ class NotificationsRepo:
         self.subscriptions = subscriptions
         self.upserts: list[tuple[str, dict[str, Any]]] = []
         self.registered: list[tuple[str, str, str, str]] = []
+        self.ensured_profiles: list[str] = []
+
+    async def ensure_athlete_profile(self, user_id: str) -> None:
+        self.ensured_profiles.append(user_id)
 
     async def get_preferences(self, user_id: str) -> NotificationPreferences:
         assert user_id == self.preferences.user_id
@@ -309,6 +313,8 @@ async def test_registering_a_browser_stores_it_for_the_signed_in_athlete(
         )
     ]
     assert repo.upserts == [("athlete-1", {"time_zone": "America/Denver"})]
+    # An onboarding athlete may have no profile row yet; the reminder tables reference it.
+    assert repo.ensured_profiles == ["athlete-1"]
 
 
 @pytest.mark.usefixtures("signed_in")
