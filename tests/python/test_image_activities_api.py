@@ -377,6 +377,36 @@ async def test_corrected_unconfirmed_row_with_changed_key_requires_confirmation(
 
 
 @pytest.mark.asyncio
+async def test_a_sibling_duplicate_does_not_hide_a_corrected_keyless_save(image_repo) -> None:
+    row = image_row(sport="Run", duration_seconds=1800)
+    assert (await save({"image_url": None, "activities": [row]})).json()["saved_count"] == 1
+    # The athlete moves the saved run to the previous day.
+    corrected_day = DAY - timedelta(days=1)
+    first = image_repo.created[0].model_copy(update={"activity_date": corrected_day})
+    image_repo.activities.append(first)
+
+    # A keyed retry repeats the original row and also shows a run on the corrected day.
+    sibling = {**row, "activity_date": corrected_day.isoformat()}
+    body = (await save({"image_url": IMAGE_KEY, "activities": [row, sibling]})).json()
+
+    held, duplicate = body["results"]
+    assert held["status"] == "needs_confirmation"
+    assert held["possible_existing_activity"]["id"] == first.id
+    assert duplicate["status"] == "duplicate"
+    assert duplicate["existing_activity"]["id"] == first.id
+    assert len(image_repo.created) == 1
+
+    # The token does not depend on the sibling, so the held row can be resent alone.
+    confirmed = {
+        **row,
+        "confirmed_distinct": True,
+        "key_change_confirmation": held["confirmation_token"],
+    }
+    resent = (await save({"image_url": IMAGE_KEY, "activities": [confirmed]})).json()
+    assert resent["saved_count"] == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("save_with_key", [False, True])
 @pytest.mark.parametrize("date_corrected", [False, True])
 async def test_confirmed_row_key_change_requires_fresh_confirmation(
