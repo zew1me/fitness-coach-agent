@@ -227,8 +227,9 @@ async def test_workout_window_query_paginates_past_postgrest_row_cap(
         }
 
     pages = [
-        [row("w-1", "2026-12-20"), row("w-2", "2026-12-21")],
-        [row("w-3", "2026-12-21")],
+        [row("w-1", "2026-12-20"), row("w-2", "2026-12-20")],
+        [row("w-3", "2026-12-21"), row("w-4", "2026-12-21")],
+        [row("w-5", "2026-12-21")],
     ]
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -239,16 +240,21 @@ async def test_workout_window_query_paginates_past_postgrest_row_cap(
         ["athlete-1"], start=date(2026, 12, 20), end=date(2026, 12, 22)
     )
 
-    assert [workout.id for workout in workouts] == ["w-1", "w-2", "w-3"]
-    assert len(requests) == 2
+    assert [workout.id for workout in workouts] == ["w-1", "w-2", "w-3", "w-4", "w-5"]
+    assert len(requests) == 3
     assert requests[0].url.params["order"] == "workout_date.asc,id.asc"
     assert requests[0].url.params["limit"] == "2"
     assert "or" not in requests[0].url.params
     assert "offset" not in requests[0].url.params
-    assert requests[1].url.params["order"] == "workout_date.asc,id.asc"
-    assert requests[1].url.params["limit"] == "2"
     assert (
         requests[1].url.params["or"]
-        == "(workout_date.gt.2026-12-21,and(workout_date.eq.2026-12-21,id.gt.w-2))"
+        == "(workout_date.gt.2026-12-20,and(workout_date.eq.2026-12-20,id.gt.w-2))"
     )
     assert "offset" not in requests[1].url.params
+    assert requests[2].url.params["order"] == "workout_date.asc,id.asc"
+    assert requests[2].url.params["limit"] == "2"
+    assert (
+        requests[2].url.params["or"]
+        == "(workout_date.gt.2026-12-21,and(workout_date.eq.2026-12-21,id.gt.w-4))"
+    )
+    assert "offset" not in requests[2].url.params
