@@ -1,0 +1,159 @@
+"""Workout reminder tables (#665); local-only and always rolled back.
+
+RUN_DB_TESTS=1 uv run pytest -m db tests/python/test_workout_reminders_db.py
+The fixture applies the additive migration inside the rolled-back transaction when the local
+stack does not have it yet, so it never resets local data.
+"""
+
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import LiteralString, cast
+from uuid import uuid4
+
+import psycopg
+import pytest
+from psycopg import errors as pg_errors
+from psycopg import sql
+
+from tests.python.local_db import direct_session
+
+pytestmark = [
+    pytest.mark.db,
+    pytest.mark.skipif(os.environ.get("RUN_DB_TESTS") != "1", reason="Local DB tests are opt-in"),
+]
+MIGRATION = Path(__file__).parents[2] / "supabase/migrations/20261221120000_workout_reminders.sql"
+P256DH = "B" + "A" * 86
+AUTH = "A" * 22
+
+
+@pytest.fixture()
+def db() -> Iterator[psycopg.Cursor]:
+    with direct_session() as session:
+        cursor = session.cursor
+        cursor.execute("select to_regclass('public.workout_reminder_deliveries')")
+        if cursor.fetchone() == (None,):
+            # Reviewed, checked-in SQL only; never an external or athlete-supplied string.
+            cursor.execute(cast(LiteralString, MIGRATION.read_text()))
+        yield cursor
+
+
+def _athlete(db: psycopg.Cursor) -> str:
+    user = str(uuid4())
+    db.execute("insert into public.athlete_profiles (user_id) values (%s)", (user,))
+    return user
+
+
+def _rejects(db: psycopg.Cursor, statement: LiteralString, params: tuple[object, ...]) -> bool:
+    db.execute("savepoint attempt")
+    try:
+        db.execute(statement, params)
+    except (pg_errors.CheckViolation, pg_errors.UniqueViolation):
+        db.execute("rollback to savepoint attempt")
+        return True
+    db.execute("release savepoint attempt")
+    return False
+
+
+def test_preferences_default_to_opted_out_at_seven(db: psycopg.Cursor) -> None:
+    user = _athlete(db)
+    db.execute(
+        "insert into public.notification_preferences (user_id) values (%s)"
+        " returning workout_reminders_enabled, workout_reminder_time::text, time_zone",
+        (user,),
+    )
+    assert db.fetchone() == (False, "07:00:00", None)
+
+
+def test_enabling_requires_a_time_zone(db: psycopg.Cursor) -> None:
+    user = _athlete(db)
+    assert _rejects(
+        db,
+        "insert into public.notification_preferences (user_id, workout_reminders_enabled)"
+        " values (%s, true)",
+        (user,),
+    )
+
+
+def test_second_claim_for_the_same_local_day_inserts_nothing(db: psycopg.Cursor) -> None:
+    """PostgREST's ignore-duplicates upsert is ON CONFLICT DO NOTHING: the loser gets no row."""
+    user = _athlete(db)
+    claim = (
+        "insert into public.workout_reminder_deliveries (user_id, local_date, outcome)"
+        " values (%s, '2026-12-21', 'sending')"
+        " on conflict (user_id, local_date) do nothing returning user_id"
+    )
+    db.execute(claim, (user,))
+    assert db.fetchall() == [(user,)]
+    db.execute(claim, (user,))
+    assert db.fetchall() == []
+
+    db.execute(
+        "insert into public.workout_reminder_deliveries (user_id, local_date, outcome)"
+        " values (%s, '2026-12-22', 'nothing_scheduled')"
+        " on conflict (user_id, local_date) do nothing returning user_id",
+        (user,),
+    )
+    assert db.fetchall() == [(user,)]
+
+
+def test_unknown_outcome_is_rejected(db: psycopg.Cursor) -> None:
+    user = _athlete(db)
+    assert _rejects(
+        db,
+        "insert into public.workout_reminder_deliveries (user_id, local_date, outcome)"
+        " values (%s, '2026-12-21', 'nagged')",
+        (user,),
+    )
+
+
+def test_push_endpoint_is_unique_and_https_only(db: psycopg.Cursor) -> None:
+    user, other = _athlete(db), _athlete(db)
+    insert = (
+        "insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)"
+        " values (%s, %s, %s, %s)"
+    )
+    endpoint = f"https://fcm.googleapis.com/fcm/send/{uuid4()}"
+    db.execute(insert, (user, endpoint, P256DH, AUTH))
+    assert _rejects(db, insert, (other, endpoint, P256DH, AUTH))
+    assert _rejects(db, insert, (other, "http://push.example.test/x", P256DH, AUTH))
+
+
+def test_rows_follow_the_athlete_profile_on_delete(db: psycopg.Cursor) -> None:
+    user = _athlete(db)
+    db.execute(
+        "insert into public.notification_preferences (user_id) values (%s)",
+        (user,),
+    )
+    db.execute(
+        "insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)"
+        " values (%s, %s, %s, %s)",
+        (user, f"https://fcm.googleapis.com/fcm/send/{uuid4()}", P256DH, AUTH),
+    )
+    db.execute(
+        "insert into public.workout_reminder_deliveries (user_id, local_date, outcome)"
+        " values (%s, '2026-12-21', 'sent')",
+        (user,),
+    )
+    db.execute("delete from public.athlete_profiles where user_id = %s", (user,))
+    for table in ("notification_preferences", "push_subscriptions", "workout_reminder_deliveries"):
+        db.execute(
+            sql.SQL("select count(*) from public.{} where user_id = %s").format(
+                sql.Identifier(table)
+            ),
+            (user,),
+        )
+        assert db.fetchone() == (0,)
+
+
+@pytest.mark.parametrize(
+    "table", ["notification_preferences", "push_subscriptions", "workout_reminder_deliveries"]
+)
+@pytest.mark.parametrize("role", ["anon", "authenticated"])
+def test_browser_roles_hold_no_privileges(db: psycopg.Cursor, table: str, role: str) -> None:
+    db.execute(
+        "select bool_or(has_table_privilege(%s, %s, p))"
+        " from unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE']) as p",
+        (role, f"public.{table}"),
+    )
+    assert db.fetchone() == (False,)

@@ -43,6 +43,7 @@
 - `20261214101325_guard_plan_match_activity_revision.sql` — service-only rematch RPC that checks the corrected activity revision while holding the existing link locks (#604). Apply this additive migration before deploying the correction endpoint.
 - `20261215012941_guard_unlink_activity_revision.sql` — service-only unlink wrapper rejects stale activity revisions under the link locks; apply before deploying the guarded correction endpoint.
 - `20261215013114_guard_rematch_workout_eligibility.sql` — guarded rematching rechecks workout eligibility while locked; apply before deploying activity corrections.
+- `20261221120000_workout_reminders.sql` — server-only `notification_preferences`, `push_subscriptions` and the once-per-day `workout_reminder_deliveries` ledger for opt-in morning workout reminders (#665). Additive; apply before deploying the reminder endpoints.
 
 `20261011183239` requires PostgreSQL 15+ (the local configuration uses 17). It retains the
 aggregate snapshot with the newest `created_at`, breaking ties by descending `id`, and removes
@@ -1143,3 +1144,28 @@ the direct-insert count to confirm they still match. Deploy no application code 
 inserts into `activities` directly; none exists. Rollback is to re-grant INSERT to
 `service_role` and re-create the trigger from `20261027190000`. The backfill objects are not
 needed again: shadow-written rows always have a source.
+
+## 20261221120000 — workout reminder preferences, push subscriptions and delivery ledger (2026-12-21)
+
+**File:** `supabase/migrations/20261221120000_workout_reminders.sql`
+
+**Change:** Adds three server-only tables for the first slice of #665:
+
+- `notification_preferences`: one row per athlete with `workout_reminders_enabled` (default
+  off), `workout_reminder_time` (default `07:00`, athlete-local) and the browser-reported IANA
+  `time_zone`. A check constraint refuses an enabled row without a time zone.
+- `push_subscriptions`: one row per browser Web Push subscription, unique on `endpoint`, with
+  the RFC 8291 receiver keys and success/failure bookkeeping. The backend deletes a row when
+  the push service answers 404 or 410.
+- `workout_reminder_deliveries`: the idempotency ledger, keyed by `(user_id, local_date)`. The
+  scheduler inserts the row before sending, so overlapping or retried runs cannot send twice.
+
+**Security note:** RLS is enabled with no client policies; `anon` and `authenticated` hold no
+privileges and only `service_role` can read or write. The endpoint URL and receiver keys are
+treated as secrets: the backend never logs them and never returns them to the browser.
+
+**All environments:** Additive. Apply before deploying the application change, otherwise the
+new `/api/notifications/*` endpoints return 503 (see
+[Deployments ahead of their migrations](#deployments-ahead-of-their-migrations)). No backfill:
+every athlete starts opted out. Local transactional tests apply the file inside a rolled-back
+transaction, so they do not reset local data.
