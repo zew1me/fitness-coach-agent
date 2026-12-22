@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from backend.models.notifications import MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE, ReminderClaim
+from backend.repos import notifications_repo
 from backend.repos.notifications_repo import NotificationsRepository
 from supabase import AsyncClient as SupabaseAsyncClient
 
@@ -203,3 +204,42 @@ async def test_the_scheduler_reads_only_opted_in_athletes_with_a_zone() -> None:
     assert params["workout_reminders_enabled"] == "eq.true"
     assert params["time_zone"] == "not.is.null"
     assert params["limit"] == "500"
+
+
+async def test_workout_window_query_paginates_past_postgrest_row_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(notifications_repo, "_WORKOUT_PAGE_SIZE", 2)
+    requests: list[httpx.Request] = []
+
+    def row(workout_id: str) -> dict[str, Any]:
+        return {
+            "id": workout_id,
+            "plan_id": "plan-1",
+            "user_id": "athlete-1",
+            "workout_date": "2026-12-21",
+            "day_of_week": 0,
+            "week_number": 1,
+            "sport": "running",
+            "title": f"Workout {workout_id}",
+            "workout_type": "tempo",
+            "status": "scheduled",
+        }
+
+    pages = [[row("w-1"), row("w-2")], [row("w-3")]]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=pages[len(requests) - 1])
+
+    workouts = await _repo(handler).list_plan_workouts_between(
+        ["athlete-1"], start=date(2026, 12, 20), end=date(2026, 12, 22)
+    )
+
+    assert [workout.id for workout in workouts] == ["w-1", "w-2", "w-3"]
+    assert len(requests) == 2
+    assert requests[0].url.params["order"] == "workout_date.asc,id.asc"
+    assert requests[0].url.params["offset"] == "0"
+    assert requests[0].url.params["limit"] == "2"
+    assert requests[1].url.params["offset"] == "2"
+    assert requests[1].url.params["limit"] == "2"

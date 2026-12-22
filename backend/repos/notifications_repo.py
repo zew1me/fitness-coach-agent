@@ -26,6 +26,7 @@ from backend.models.training import PlanWorkout
 from supabase import AsyncClient as SupabaseAsyncClient
 
 _IN_FILTER_CHUNK = 100
+_WORKOUT_PAGE_SIZE = 1000
 _PREFERENCE_COLUMNS = "user_id,workout_reminders_enabled,workout_reminder_time,time_zone"
 _SUBSCRIPTION_COLUMNS = "id,user_id,endpoint,p256dh,auth,failure_count"
 
@@ -233,17 +234,25 @@ class NotificationsRepository:
     ) -> list[PlanWorkout]:
         workouts: list[PlanWorkout] = []
         for chunk in _chunks(user_ids):
-            response = await (
-                self._require_client()
-                .table("plan_workouts")
-                .select("*")
-                .in_("user_id", chunk)
-                .gte("workout_date", start.isoformat())
-                .lte("workout_date", end.isoformat())
-                .order("workout_date")
-                .execute()
-            )
-            workouts.extend(PlanWorkout.model_validate(row) for row in _rows(response))
+            offset = 0
+            while True:
+                response = await (
+                    self._require_client()
+                    .table("plan_workouts")
+                    .select("*")
+                    .in_("user_id", chunk)
+                    .gte("workout_date", start.isoformat())
+                    .lte("workout_date", end.isoformat())
+                    .order("workout_date")
+                    .order("id")
+                    .range(offset, offset + _WORKOUT_PAGE_SIZE - 1)
+                    .execute()
+                )
+                page = _rows(response)
+                workouts.extend(PlanWorkout.model_validate(row) for row in page)
+                if len(page) < _WORKOUT_PAGE_SIZE:
+                    break
+                offset += _WORKOUT_PAGE_SIZE
         return workouts
 
     # ── Scheduler writes ──────────────────────────────────────
