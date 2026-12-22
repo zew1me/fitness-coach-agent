@@ -70,7 +70,8 @@ still controls only coach-reply notifications; reminders have their own switch.
 
 - The three tables are server-only (RLS on, no client policies, no browser grants).
 - Push endpoints and receiver keys are capabilities. They are never logged or returned to the
-  browser; logs carry only the push service host, outcome and status code.
+  browser; per-push diagnostic logs carry only the athlete ID, push service host, outcome and
+  status code (never the endpoint, receiver keys, or workout text).
 - The backend only sends to a fixed list of browser push service hosts (`fcm.googleapis.com`,
   `updates.push.services.mozilla.com`, `*.notify.windows.com`, `*.push.apple.com`), parsed
   with the same parser that sends the request, so a crafted subscription cannot point the
