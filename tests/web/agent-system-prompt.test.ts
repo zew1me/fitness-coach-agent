@@ -237,6 +237,20 @@ describe("buildCoachSystemPrompt", () => {
     expect(prompt).toContain("confirmation_token as key_change_confirmation");
   });
 
+  it("saves only image workouts shown as done, not planned calendar sessions (#700)", () => {
+    // A calendar screenshot can show planned sessions; the engine cannot tell them
+    // from recorded ones, so the coach must leave them out.
+    const prompt = buildCoachSystemPrompt(context);
+
+    expect(prompt).toContain("Save only workouts the image shows as done");
+    expect(prompt).toContain(
+      "Leave out planned or scheduled sessions the image does not show as done, even on past dates",
+    );
+    expect(prompt).toContain(
+      "if you cannot tell whether a row was done, ask before saving it",
+    );
+  });
+
   it("routes date corrections for logged image workouts to update_activity, not a new import", () => {
     const prompt = buildCoachSystemPrompt(context);
 

@@ -437,6 +437,7 @@ export const coachToolDefinitions = {
   save_activities_from_image: defineTool(
     "Save workouts you read from an image the athlete sent (a screenshot of a training log, calendar or activity list), one row per workout, " +
       `all rows in one call unless they exceed ${IMAGE_ACTIVITY_MAX_ROWS} rows or a ${IMAGE_ACTIVITY_MAX_SPAN_DAYS}-day span, which need one call per batch. ` +
+      "Save only workouts the image shows as done; never save a planned or scheduled session it does not show as completed. " +
       "Copy only values the image shows: activity_date as the local YYYY-MM-DD, the sport label as shown, and null for anything not shown; never estimate a metric. " +
       "Each row needs a duration or a distance. Copy the extracted image_object_key into image_url when provided; otherwise pass null, and source_app when the image names the app. " +
       "No lookup is needed first: the engine skips rows already in the training log. " +

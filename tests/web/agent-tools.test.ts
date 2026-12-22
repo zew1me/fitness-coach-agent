@@ -759,6 +759,14 @@ describe("coachToolDefinitions engine routing", () => {
     ]);
   });
 
+  it("saves only image workouts shown as done (#700)", () => {
+    const description =
+      coachToolDefinitions.save_activities_from_image.description;
+    expect(description).toContain(
+      "never save a planned or scheduled session it does not show as completed",
+    );
+  });
+
   it("warns that image retries can be ambiguous", () => {
     const description =
       coachToolDefinitions.save_activities_from_image.description;
