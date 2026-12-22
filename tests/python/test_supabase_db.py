@@ -403,14 +403,14 @@ async def test_chat_history_search_isolates_athletes_and_applies_live_filters(
         parts=[{"type": "text", "text": "Other athlete travel swap secret."}],
     )
 
-    today_utc = datetime.now(UTC).date()
+    saved_date_utc = saved_user_msg.created_at.astimezone(UTC).date()
     result = await service.search_messages(
         unique_user,
         ChatHistorySearchRequest(
             query="travel",
             role="user",
-            after=today_utc,
-            before=today_utc,
+            after=saved_date_utc,
+            before=saved_date_utc,
             limit=5,
         ),
     )
