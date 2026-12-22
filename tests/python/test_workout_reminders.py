@@ -408,7 +408,7 @@ async def test_sends_one_reminder_per_browser_and_records_the_day() -> None:
     store = FakeStore([_prefs()], [phone, laptop], [_workout()], {"athlete-1": "plan-1"})
     push = PushService()
 
-    summary = await _run(store, push)
+    summary = await _run(store, push, clock=lambda: 0.0)
 
     assert summary.sent == 1
     assert len(push.requests) == 2
@@ -625,10 +625,77 @@ async def test_athletes_left_when_the_time_budget_runs_out_are_deferred_unclaime
         [_workout("a", user_id="ana"), _workout("b", user_id="ben")],
         {"ana": "plan-1", "ben": "plan-1"},
     )
-    ticks = iter([0.0, 0.0, 1_000.0])
+    push = PushService()
+    clock_now = 0.0
 
-    summary = await _run(store, PushService(), clock=lambda: next(ticks))
+    def clock() -> float:
+        return 1_000.0 if push.requests else clock_now
+
+    summary = await _run(store, push, clock=clock)
 
     assert summary.sent == 1
     assert summary.deferred == 1
     assert ("ben", TODAY) not in store.ledger
+
+
+async def test_ttl_uses_dispatch_time_and_expired_windows_are_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ana, ben = Browser("ana", "ana-phone"), Browser("ben", "ben-phone")
+    store = FakeStore(
+        [_prefs("ana"), _prefs("ben")],
+        [ana, ben],
+        [_workout("a", user_id="ana"), _workout("b", user_id="ben")],
+        {"ana": "plan-1", "ben": "plan-1"},
+    )
+    push = PushService()
+    elapsed = 0.0
+
+    original_claim = store.claim_day
+
+    async def slow_claim(claim: ReminderClaim) -> bool:
+        nonlocal elapsed
+        elapsed += 5.0
+        return await original_claim(claim)
+
+    monkeypatch.setattr(store, "claim_day", slow_claim)
+
+    def clock() -> float:
+        # Once ana's push completes, advance past ben's remaining window (still inside run budget).
+        return 25.0 if push.requests else elapsed
+
+    # 09:59:40 local (14:59:40 UTC): 20 seconds left before the 15:00:00 UTC window closes.
+    near_close = datetime(2026, 12, 21, 14, 59, 40, tzinfo=UTC)
+    summary = await _run(store, push, now=near_close, clock=clock)
+
+    assert summary.sent == 1
+    assert summary.window_expired == 1
+    assert len(push.requests) == 1
+    assert push.requests[0].headers["TTL"] == "15"
+    assert ("ben", TODAY) not in store.ledger
+
+
+async def test_window_expiring_during_claim_skips_send_and_closes_ledger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    phone = Browser("athlete-1", "phone")
+    store = FakeStore([_prefs()], [phone], [_workout()], {"athlete-1": "plan-1"})
+    push = PushService()
+    elapsed = 0.0
+    original_claim = store.claim_day
+
+    async def slow_claim(claim: ReminderClaim) -> bool:
+        nonlocal elapsed
+        won = await original_claim(claim)
+        elapsed = 15.0
+        return won
+
+    monkeypatch.setattr(store, "claim_day", slow_claim)
+
+    near_close = datetime(2026, 12, 21, 14, 59, 50, tzinfo=UTC)
+    summary = await _run(store, push, now=near_close, clock=lambda: elapsed)
+
+    assert summary.sent == 0
+    assert summary.window_expired == 1
+    assert push.requests == []
+    assert store.ledger[("athlete-1", TODAY)][:2] == ("failed", 0)

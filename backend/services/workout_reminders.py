@@ -123,6 +123,7 @@ class ReminderRunSummary:
     no_subscription: int = 0
     expired_subscriptions: int = 0
     retired_subscriptions: int = 0
+    window_expired: int = 0
     deferred: int = 0
     errors: int = 0
 
@@ -233,7 +234,14 @@ class _RunContext:
     keys: VapidKeys
     client: httpx.AsyncClient
     now: datetime
+    started_at: float
+    clock: Callable[[], float]
     summary: ReminderRunSummary
+
+    def current_now(self) -> datetime:
+        """Wall-clock UTC advanced by monotonic elapsed time since the run began."""
+        elapsed = max(0.0, self.clock() - self.started_at)
+        return self.now + timedelta(seconds=elapsed)
 
 
 async def _push_to_browsers(
@@ -241,6 +249,8 @@ async def _push_to_browsers(
     reminder: DueReminder,
     subscriptions: Sequence[PushSubscriptionRecord],
     message: PushMessage,
+    *,
+    send_now: datetime,
 ) -> int:
     browsers = list(subscriptions[:MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE])
     # One athlete's browsers are sent to concurrently, so a slow push service costs one
@@ -252,7 +262,7 @@ async def _push_to_browsers(
                 PushTarget(browser.endpoint, browser.p256dh, browser.auth),
                 message,
                 keys=context.keys,
-                now=context.now.timestamp(),
+                now=send_now.timestamp(),
             )
             for browser in browsers
         )
@@ -289,6 +299,11 @@ async def _remind(
     subscriptions: Sequence[PushSubscriptionRecord],
 ) -> None:
     outcome, open_workouts = decision
+    if outcome == "sending":
+        remaining_before_claim = int((reminder.window_end - context.current_now()).total_seconds())
+        if remaining_before_claim <= 0:
+            context.summary.window_expired += 1
+            return
     claim = ReminderClaim(
         user_id=reminder.user_id,
         local_date=reminder.local_date,
@@ -305,12 +320,20 @@ async def _remind(
         context.summary.already_done += 1
         return
 
+    send_now = context.current_now()
+    ttl_seconds = int((reminder.window_end - send_now).total_seconds())
+    if ttl_seconds <= 0:
+        await context.store.finish_day(reminder.user_id, reminder.local_date, "failed", 0)
+        context.summary.window_expired += 1
+        return
+
     content = build_reminder_message(open_workouts, reminder.local_date)
-    ttl_seconds = int((reminder.window_end - context.now).total_seconds())
     message = PushMessage(
         payload=json.dumps(content).encode(), ttl_seconds=ttl_seconds, topic=REMINDER_TOPIC
     )
-    delivered = await _push_to_browsers(context, reminder, subscriptions, message)
+    delivered = await _push_to_browsers(
+        context, reminder, subscriptions, message, send_now=send_now
+    )
     final: ReminderOutcome = "sent" if delivered else "failed"
     await context.store.finish_day(reminder.user_id, reminder.local_date, final, delivered)
     if delivered:
@@ -349,6 +372,8 @@ async def run_workout_reminders(
     clock: Callable[[], float] = time.monotonic,
 ) -> ReminderRunSummary:
     """One scheduled pass over opted-in athletes; safe to run concurrently or repeatedly."""
+    started_at = clock()
+    deadline = started_at + RUN_BUDGET_SECONDS
     summary = ReminderRunSummary()
     preferences = await store.list_enabled_preferences(MAX_ATHLETES_PER_RUN)
     summary.considered = len(preferences)
@@ -369,8 +394,15 @@ async def run_workout_reminders(
             await store.list_plan_workouts_between(user_ids, start=min(dates), end=max(dates)),
             lambda workout: workout.user_id,
         )
-        context = _RunContext(store=store, keys=keys, client=client, now=now, summary=summary)
-        deadline = clock() + RUN_BUDGET_SECONDS
+        context = _RunContext(
+            store=store,
+            keys=keys,
+            client=client,
+            now=now,
+            started_at=started_at,
+            clock=clock,
+            summary=summary,
+        )
         for reminder in reachable:
             if clock() > deadline:
                 summary.deferred += 1
