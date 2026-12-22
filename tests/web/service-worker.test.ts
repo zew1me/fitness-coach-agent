@@ -96,7 +96,7 @@ describe("service worker push", () => {
       "push",
       pushEvent({
         body: "45 min run. Ready?",
-        tag: "workout-reminder-2026-12-21",
+        tag: "workout-reminder",
         title: "Today: Tempo run",
         url: "/?reminder=2026-12-21&workout=Tempo+run",
       }),
@@ -106,7 +106,7 @@ describe("service worker push", () => {
       body: "45 min run. Ready?",
       data: { url: "/?reminder=2026-12-21&workout=Tempo+run" },
       icon: "/brand/coach-arden-logo.svg",
-      tag: "workout-reminder-2026-12-21",
+      tag: "workout-reminder",
     });
   });
 

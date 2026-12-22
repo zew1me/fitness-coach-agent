@@ -205,7 +205,8 @@ def build_reminder_message(workouts: Sequence[PlanWorkout], local_date: date) ->
         "title": title,
         "body": body,
         "url": url,
-        "tag": f"{REMINDER_TOPIC}-{local_date.isoformat()}",
+        # One slot on the device: today's reminder replaces a stale one instead of stacking.
+        "tag": REMINDER_TOPIC,
     }
 
 

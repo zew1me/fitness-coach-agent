@@ -195,7 +195,7 @@ def test_message_names_the_workout_and_links_to_the_chat() -> None:
     assert message["body"] == (
         "45 min cycling. Ready, need a change, or want to move it? Tap to tell your coach."
     )
-    assert message["tag"] == "workout-reminder-2026-12-21"
+    assert message["tag"] == "workout-reminder"
     url = urlsplit(message["url"])
     assert url.path == "/"
     assert parse_qs(url.query) == {"reminder": ["2026-12-21"], "workout": ["Sweet spot 3x12"]}
