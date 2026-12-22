@@ -124,18 +124,11 @@ export function useWorkoutReminderLink(userId: string): {
         );
         const first = open[0];
         if (first === undefined) return;
-        const title = first.title
-          .replace(/\s+/g, " ")
-          .trim()
-          .slice(0, MAX_WORKOUT_CHARS);
+        const title = first.title.replace(/\s+/g, " ").trim() || "workout";
         const extra = open.length - 1;
-        setOwned({
-          userId,
-          reminder: {
-            date: today,
-            workout: `${title || "workout"}${extra ? ` + ${extra} more` : ""}`,
-          },
-        });
+        const suffix = extra ? ` + ${extra} more` : "";
+        const workout = `${title.slice(0, MAX_WORKOUT_CHARS - suffix.length)}${suffix}`;
+        setOwned({ userId, reminder: { date: today, workout } });
       })
       .catch(() => {
         // A failed or changed session must not fall back to data from the link.

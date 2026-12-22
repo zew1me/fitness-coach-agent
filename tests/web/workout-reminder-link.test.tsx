@@ -162,6 +162,24 @@ describe("useWorkoutReminderLink", () => {
     expect(screen.getByRole("button").textContent).toBe("B workout");
   });
 
+  it("bounds the full workout title including the extra count", async () => {
+    mockCalendar.mockImplementation((today: string) => {
+      const value = calendar(today, "Long ride ".repeat(30));
+      const first = value.planned_workouts[0];
+      if (first === undefined) throw new Error("fixture missing workout");
+      value.planned_workouts.push({ ...first, id: "second" });
+      return Promise.resolve(value);
+    });
+    window.history.replaceState(null, "", "/?reminder=1");
+    await act(async () => {
+      render(<LinkProbe />);
+      await Promise.resolve();
+    });
+    const text = screen.getByRole("button").textContent;
+    expect(text.length).toBeLessThanOrEqual(120);
+    expect(text).toContain(" + 1 more");
+  });
+
   it("ignores stale or superseded workouts", async () => {
     mockCalendar.mockImplementation((today: string) =>
       Promise.resolve({
