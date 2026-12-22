@@ -63,17 +63,39 @@ def b64url_encode(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
 
+_ASCII_DELETE = 0x7F
+
+
+def _parse_endpoint(endpoint: str) -> httpx.URL | None:
+    """Parse with the same parser that sends the request, so validation and delivery agree.
+
+    ``urlsplit`` silently drops tabs and newlines, so ``https://evil\t.googleapis.com`` used
+    to validate as a Google host and then make httpx raise mid-run. Control characters and
+    spaces are never part of a push service URL, so they are refused outright.
+    """
+    if any(ord(char) <= ord(" ") or ord(char) == _ASCII_DELETE for char in endpoint):
+        return None
+    try:
+        return httpx.URL(endpoint)
+    except httpx.InvalidURL:
+        return None
+
+
 def push_service_host(endpoint: str) -> str:
     """The endpoint's host only: safe to log, unlike the full capability URL."""
-    return (urlsplit(endpoint).hostname or "").lower()
+    url = _parse_endpoint(endpoint)
+    return url.host.lower() if url is not None else ""
 
 
 def is_allowed_push_endpoint(endpoint: str) -> bool:
-    parts = urlsplit(endpoint)
-    host = (parts.hostname or "").lower()
+    url = _parse_endpoint(endpoint)
+    if url is None:
+        return False
+    host = url.host.lower()
     return (
-        parts.scheme == "https"
-        and parts.port is None
+        url.scheme == "https"
+        and url.port is None
+        and not url.userinfo
         and any(host.endswith(suffix) for suffix in _PUSH_SERVICE_HOST_SUFFIXES)
     )
 
@@ -206,7 +228,8 @@ async def send_web_push(
     }
     try:
         response = await client.post(target.endpoint, content=body, headers=headers)
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpx.InvalidURL):
+        # InvalidURL is not an HTTPError; neither may abort the other athletes' reminders.
         return PushResult(outcome="failed", status_code=None)
     status = response.status_code
     if httpx.codes.is_success(status):

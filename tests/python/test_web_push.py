@@ -118,6 +118,11 @@ def test_vapid_token_is_scoped_to_the_push_service_origin() -> None:
         ("https://evil.example.test/googleapis.com", False),
         ("https://googleapis.com.evil.test/x", False),
         ("https://169.254.169.254/latest", False),
+        ("https://evil.example.test\t.googleapis.com/fcm/send/x", False),
+        ("https://evil.example.test\n.googleapis.com/fcm/send/x", False),
+        ("https://fcm.googleapis.com/fcm/send/a b", False),
+        ("https://user:pass@fcm.googleapis.com/fcm/send/x", False),
+        ("https://[::1/fcm", False),
     ],
 )
 def test_only_known_push_services_are_allowed(endpoint: str, allowed: bool) -> None:
@@ -230,6 +235,22 @@ async def test_unknown_push_service_is_never_contacted() -> None:
         )
     assert result.outcome == "failed"
     assert calls == []
+
+
+async def test_endpoint_that_validated_but_cannot_be_requested_fails_quietly() -> None:
+    """Delivery never raises for a bad stored endpoint, even one saved before stricter checks."""
+    _, target = _receiver()
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(201))
+    ) as client:
+        result = await send_web_push(
+            client,
+            PushTarget("https://evil.test\t.googleapis.com/x", target.p256dh, target.auth),
+            PushMessage(payload=b"{}", ttl_seconds=60, topic="t"),
+            keys=_vapid_keys(),
+            now=NOW,
+        )
+    assert result.outcome == "failed"
 
 
 async def test_oversized_payload_is_refused() -> None:
