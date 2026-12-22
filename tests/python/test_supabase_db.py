@@ -1251,7 +1251,11 @@ async def test_guarded_rematch_checks_activity_revision_in_database(
         completion_source="auto_matched",
         expected_activity_updated_at=current.updated_at,
     )
-    assert workout.actual_activity_id == activity_id
+    assert (workout.status, workout.actual_activity_id, workout.completion_source) == (
+        "completed",
+        activity_id,
+        "auto_matched",
+    )
     assert (await repo.get_activity(unique_user, activity_id)).planned_workout_id == w1
 
 
@@ -1290,6 +1294,65 @@ async def test_guarded_rematch_preserves_workout_claimed_after_scoring(
         expected_activity_updated_at=second.updated_at,
     )
     assert result.actual_activity_id == second.id
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status_at_write"),
+    [
+        pytest.param("completed", "completed", id="confirmed"),
+        pytest.param("skipped", "skipped", id="skipped"),
+        pytest.param("completed", "scheduled", id="scheduled-with-link"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_guarded_rematch_preserves_a_workout_that_became_ineligible(
+    repo: SupabaseRepository, unique_user: str, outcome: str, status_at_write: str
+) -> None:
+    w1, _w2, activity_id = await _seed_two_workouts_and_activity(repo, unique_user)
+    candidate = await repo.get_plan_workout(unique_user, w1)
+    revision = (await repo.get_activity(unique_user, activity_id)).updated_at
+    assert (candidate.status, candidate.actual_activity_id) == ("scheduled", None)
+    assert revision is not None
+
+    other_id = None
+    if outcome == "completed":
+        other = await repo.create_activity(
+            Activity(user_id=unique_user, sport="cycling", activity_date=candidate.workout_date)
+        )
+        assert other.id is not None
+        other_id = other.id
+    await repo.resolve_plan_workout_atomic(
+        user_id=unique_user, workout_id=w1, outcome=outcome, activity_id=other_id, source="athlete"
+    )
+    if status_at_write != outcome:
+        # Isolate the link gate: a scheduled row must still be rejected if it already has a link.
+        await (
+            repo._require_client()
+            .table("plan_workouts")
+            .update({"status": status_at_write})
+            .eq("user_id", unique_user)
+            .eq("id", w1)
+            .execute()
+        )
+
+    with pytest.raises(PostgRESTAPIError) as exc:
+        await repo.match_plan_workout_to_activity(
+            user_id=unique_user,
+            workout_id=w1,
+            activity_id=activity_id,
+            completion_source="auto_matched",
+            expected_activity_updated_at=revision,
+        )
+    assert exc.value.code == "40001"
+    workout = await repo.get_plan_workout(unique_user, w1)
+    assert (workout.status, workout.actual_activity_id, workout.completion_source) == (
+        status_at_write,
+        other_id,
+        "athlete_confirmed",
+    )
+    assert (await repo.get_activity(unique_user, activity_id)).planned_workout_id is None
+    if other_id is not None:
+        assert (await repo.get_activity(unique_user, other_id)).planned_workout_id == w1
 
 
 @pytest.mark.asyncio
