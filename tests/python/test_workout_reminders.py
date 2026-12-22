@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from postgrest.exceptions import APIError as PostgRESTAPIError
 
 from backend.models.notifications import (
+    LATEST_REMINDER_TIME,
     NotificationPreferences,
     PushSubscriptionRecord,
     ReminderClaim,
@@ -103,6 +104,15 @@ def test_the_same_instant_is_a_different_local_morning_per_time_zone() -> None:
     assert tokyo is not None
     assert tokyo.local_date == date(2026, 12, 22)
     assert due_reminder(_prefs(zone="America/New_York"), instant) is None
+
+
+def test_the_latest_allowed_time_fires_on_the_same_local_day() -> None:
+    late = _prefs(at=LATEST_REMINDER_TIME)
+    # 23:40 New York on Dec 21 is 04:40 UTC on Dec 22.
+    reminder = due_reminder(late, datetime(2026, 12, 22, 4, 40, tzinfo=UTC))
+    assert reminder is not None
+    assert reminder.local_date == TODAY
+    assert reminder.window_end == datetime(2026, 12, 22, 5, 0, tzinfo=UTC)
 
 
 def test_window_end_bounds_the_push_ttl() -> None:

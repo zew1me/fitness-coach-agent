@@ -9,8 +9,8 @@ a change", "can we do more" or "move it". This is the first slice of #665; see
 
 - **Off by default.** The athlete turns it on in the profile drawer (account menu → Profile →
   Workout reminders). The browser permission prompt appears only after that explicit choice.
-- **At most one a day**, sent around the chosen local time (default 07:00, in the browser's
-  IANA time zone). With the 30-minute schedule and Vercel's jitter, it lands within about 45
+- **At most one a day**, sent around the chosen local time (default 07:00, latest 21:00, in
+  the browser's IANA time zone). With the 30-minute schedule and Vercel's jitter, it lands within about 45
   minutes of the chosen time.
 - **Only when relevant.** No reminder when the active plan has nothing for today (or only a rest
   day), or when every planned workout is already completed, skipped, modified or matched to an

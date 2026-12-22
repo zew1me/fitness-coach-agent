@@ -260,6 +260,7 @@ async def test_opting_out_always_works(monkeypatch: pytest.MonkeyPatch) -> None:
         {"time_zone": "Mars/Olympus_Mons"},
         {"time_zone": "x" * 65},
         {"workout_reminder_time": "25:00"},
+        {"workout_reminder_time": "21:15"},
         {"workout_reminder_time": "07:00+02:00"},
     ],
 )

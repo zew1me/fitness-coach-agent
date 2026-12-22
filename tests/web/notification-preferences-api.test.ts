@@ -78,6 +78,22 @@ describe("notification preferences API", () => {
     });
   });
 
+  it("refuses a reminder time after 21:00 before calling the server", async () => {
+    const fetchMock = fetchWith(jsonResponse(PREFERENCES));
+
+    await expect(
+      saveNotificationPreferences(
+        {
+          time_zone: "UTC",
+          workout_reminder_time: "21:30",
+          workout_reminders_enabled: true,
+        },
+        fetchMock,
+      ),
+    ).rejects.toThrow("21:00 or earlier");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("surfaces the server's reason when enabling is refused", async () => {
     const fetchMock = fetchWith(
       jsonResponse(

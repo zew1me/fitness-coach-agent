@@ -194,9 +194,16 @@ export type NotificationPreferences = z.infer<
   typeof notificationPreferencesSchema
 >;
 
+// The backend's latest allowed reminder time: its three-hour send window must end the same day.
+export const LATEST_REMINDER_TIME = "21:00";
+
 export const notificationPreferencesUpdateSchema = z.object({
   workout_reminders_enabled: z.boolean(),
-  workout_reminder_time: reminderTimeSchema,
+  // Zero-padded HH:MM strings order the same way as the times they name.
+  workout_reminder_time: reminderTimeSchema.refine(
+    (value) => value <= LATEST_REMINDER_TIME,
+    { message: `Choose ${LATEST_REMINDER_TIME} or earlier.` },
+  ),
   time_zone: z.string().min(1).max(64),
 });
 

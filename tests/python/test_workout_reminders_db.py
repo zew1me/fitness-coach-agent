@@ -65,6 +65,16 @@ def test_preferences_default_to_opted_out_at_seven(db: psycopg.Cursor) -> None:
     assert db.fetchone() == (False, "07:00:00", None)
 
 
+def test_reminder_time_is_capped_at_21_00(db: psycopg.Cursor) -> None:
+    user = _athlete(db)
+    assert _rejects(
+        db,
+        "insert into public.notification_preferences (user_id, workout_reminder_time)"
+        " values (%s, '21:01')",
+        (user,),
+    )
+
+
 def test_enabling_requires_a_time_zone(db: psycopg.Cursor) -> None:
     user = _athlete(db)
     assert _rejects(

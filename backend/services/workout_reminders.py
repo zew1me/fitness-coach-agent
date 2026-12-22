@@ -50,7 +50,8 @@ from backend.services.web_push import (
 logger = logging.getLogger(__name__)
 
 # Late runs (a delayed scheduler, a cold region) still land in the morning, but a reminder
-# never arrives in the afternoon. The push TTL is the time left in this window.
+# never arrives in the afternoon. The push TTL is the time left in this window. With reminder
+# times capped at 21:00 (LATEST_REMINDER_TIME) the window never crosses local midnight.
 SEND_WINDOW = timedelta(hours=3)
 LEDGER_RETENTION_DAYS = 35
 MAX_ATHLETES_PER_RUN = 1000

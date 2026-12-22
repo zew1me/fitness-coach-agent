@@ -6,8 +6,10 @@
 create table public.notification_preferences (
   user_id text primary key references public.athlete_profiles(user_id) on delete cascade,
   workout_reminders_enabled boolean not null default false,
-  -- Athlete-local wall-clock time; the scheduler compares it against `time_zone`.
-  workout_reminder_time time not null default '07:00',
+  -- Athlete-local wall-clock time; the scheduler compares it against `time_zone`. The send
+  -- window is three hours, so 21:00 is the latest time whose window ends the same local day.
+  workout_reminder_time time not null default '07:00'
+    check (workout_reminder_time <= '21:00'),
   -- IANA name reported by the athlete's browser, validated by the backend.
   time_zone text check (time_zone is null or char_length(time_zone) between 1 and 64),
   created_at timestamptz not null default timezone('utc', now()),

@@ -7,6 +7,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, Field, field_validator
 
 DEFAULT_REMINDER_TIME = time(7, 0)
+# The send window is three hours and belongs to one local day, so a later time would have a
+# window that runs past midnight into the next day's decision and never fire. Mirrored by a
+# check constraint in the migration and `max` on the settings input.
+LATEST_REMINDER_TIME = time(21, 0)
 MAX_TIME_ZONE_LENGTH = 64
 # Browsers per athlete (phone, laptop, work machine...). Registering another drops the least
 # recently registered, which also bounds how long one athlete's sends can take.
@@ -31,7 +35,10 @@ def validate_reminder_time(value: time) -> time:
     """Minute precision only, and wall-clock (no offset): the zone lives in ``time_zone``."""
     if value.tzinfo is not None:
         raise ValueError("workout_reminder_time must not carry a UTC offset.")
-    return value.replace(second=0, microsecond=0)
+    minute = value.replace(second=0, microsecond=0)
+    if minute > LATEST_REMINDER_TIME:
+        raise ValueError("workout_reminder_time must be 21:00 or earlier.")
+    return minute
 
 
 class NotificationPreferences(BaseModel):

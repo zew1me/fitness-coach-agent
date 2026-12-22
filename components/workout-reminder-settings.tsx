@@ -3,7 +3,10 @@
 import { useId, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 
-import type { NotificationPreferences } from "../lib/schemas";
+import {
+  LATEST_REMINDER_TIME,
+  type NotificationPreferences,
+} from "../lib/schemas";
 import {
   useWorkoutReminders,
   type WorkoutReminderDraft,
@@ -61,6 +64,7 @@ function ReminderForm({
         <input
           className={styles.fieldInput}
           id={timeId}
+          max={LATEST_REMINDER_TIME}
           onChange={(event) => setDraft({ ...draft, time: event.target.value })}
           required
           step={900}
