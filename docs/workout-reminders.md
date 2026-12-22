@@ -60,6 +60,13 @@ one gets the row back and sends. Delivery is at most once: if a run dies after c
 day's reminder is dropped instead of risking a duplicate. The push `Topic` header is a second
 guard: a push service replaces an undelivered message with the same topic.
 
+**Capacity.** Each run considers at most 1,000 enabled athletes. Above that limit it rotates
+through pages in user-ID order on each half-hour slot and shifts the page schedule each day,
+so a fixed prefix cannot permanently exclude the rest. An over-cap warning signals that the
+three-hour window may still be too short to visit every page; increase capacity or reduce the
+load before relying on timely daily delivery at that scale. Runs stopped by the time budget
+leave unclaimed athletes for another run.
+
 **Relationship to #222.** PR #702 shows in-tab notifications when the coach replies; that only
 needs the Notification API while a tab is open. Reminders arrive while the app is closed, so
 they add a service worker and Web Push. Permission is requested through the same

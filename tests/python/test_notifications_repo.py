@@ -230,6 +230,26 @@ async def test_the_scheduler_reads_only_opted_in_athletes_with_a_zone() -> None:
     assert params["workout_reminders_enabled"] == "eq.true"
     assert params["time_zone"] == "not.is.null"
     assert params["limit"] == "500"
+    assert params["offset"] == "0"
+
+
+async def test_count_and_offset_enabled_preferences() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.method == "HEAD":
+            return httpx.Response(200, headers={"content-range": "*/2001"})
+        return httpx.Response(200, json=[])
+
+    repo = _repo(handler)
+    assert await repo.count_enabled_preferences() == 2001
+    await repo.list_enabled_preferences(1000, offset=1000)
+    assert requests[0].method == "HEAD"
+    assert requests[0].url.params["workout_reminders_enabled"] == "eq.true"
+    assert requests[0].url.params["time_zone"] == "not.is.null"
+    assert requests[1].url.params["offset"] == "1000"
+    assert requests[1].url.params["limit"] == "1000"
 
 
 async def test_workout_window_uses_one_snapshot_per_chunk() -> None:

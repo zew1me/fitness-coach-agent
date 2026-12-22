@@ -71,7 +71,11 @@ DayDecision = Literal["sending", "nothing_scheduled", "already_done"]
 class ReminderStore(Protocol):
     """The persistence the run needs; ``NotificationsRepository`` implements it."""
 
-    async def list_enabled_preferences(self, limit: int) -> list[NotificationPreferences]: ...
+    async def count_enabled_preferences(self) -> int: ...
+
+    async def list_enabled_preferences(
+        self, limit: int, *, offset: int = 0
+    ) -> list[NotificationPreferences]: ...
 
     async def list_claimed_days(
         self, user_ids: Sequence[str], dates: Sequence[date]
@@ -380,11 +384,16 @@ async def run_workout_reminders(
     started_at = clock()
     deadline = started_at + RUN_BUDGET_SECONDS
     summary = ReminderRunSummary()
-    preferences = await store.list_enabled_preferences(MAX_ATHLETES_PER_RUN)
+    enabled_count = await store.count_enabled_preferences()
+    pages = max(1, (enabled_count + MAX_ATHLETES_PER_RUN - 1) // MAX_ATHLETES_PER_RUN)
+    utc_now = now.astimezone(UTC)
+    # Add the day as well as the half-hour slot: otherwise a page count dividing 48
+    # could make the same local-time window select the same pages every day.
+    slot = utc_now.date().toordinal() + utc_now.hour * 2 + utc_now.minute // 30
+    offset = (slot % pages) * MAX_ATHLETES_PER_RUN
+    preferences = await store.list_enabled_preferences(MAX_ATHLETES_PER_RUN, offset=offset)
     summary.considered = len(preferences)
-    if len(preferences) >= MAX_ATHLETES_PER_RUN:
-        # Athletes past the cap (ordered by user_id) are not considered at all; say so
-        # rather than starve them silently. Paging the read is the fix when this fires.
+    if pages > 1:
         logger.warning("workout reminders hit the per-run athlete cap of %d", MAX_ATHLETES_PER_RUN)
     due = [reminder for p in preferences if (reminder := due_reminder(p, now)) is not None]
     summary.due = len(due)

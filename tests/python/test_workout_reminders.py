@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 from collections.abc import Callable, Sequence
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import http_ece
@@ -318,8 +318,19 @@ class FakeStore:
         self.pruned_before: date | None = None
         self.fail_claim_for: set[str] = set()
 
-    async def list_enabled_preferences(self, limit: int) -> list[NotificationPreferences]:
-        return [p for p in self.preferences if p.workout_reminders_enabled][:limit]
+    async def count_enabled_preferences(self) -> int:
+        return sum(
+            p.workout_reminders_enabled and p.time_zone is not None for p in self.preferences
+        )
+
+    async def list_enabled_preferences(
+        self, limit: int, *, offset: int = 0
+    ) -> list[NotificationPreferences]:
+        enabled = sorted(
+            (p for p in self.preferences if p.workout_reminders_enabled and p.time_zone),
+            key=lambda p: p.user_id,
+        )
+        return enabled[offset : offset + limit]
 
     async def list_claimed_days(
         self, user_ids: Sequence[str], dates: Sequence[date]
@@ -613,8 +624,35 @@ async def test_reaching_the_athlete_cap_is_logged(
     with caplog.at_level("WARNING", logger=workout_reminders.__name__):
         summary = await _run(store, PushService())
 
-    assert summary.considered == 2
+    assert 1 <= summary.considered <= 2
     assert "per-run athlete cap of 2" in caplog.text
+
+
+async def test_capacity_rotation_reaches_athlete_beyond_first_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workout_reminders, "MAX_ATHLETES_PER_RUN", 2)
+    phone = Browser("cy", "phone")
+    store = FakeStore(
+        [_prefs("ana", zone="UTC"), _prefs("ben", zone="UTC"), _prefs("cy")],
+        [phone],
+        [_workout(user_id="cy")],
+        {"cy": "plan-1"},
+    )
+    push = PushService()
+    await _run(store, push, now=NOW)
+    await _run(store, push, now=NOW + timedelta(minutes=30))
+    assert len(push.bodies_for(phone)) == 1
+    assert store.ledger[("cy", TODAY)][0] == "sent"
+
+
+def test_rotation_changes_for_the_same_slot_on_successive_days() -> None:
+    # Even when there are 48 pages, a 24-hour period cannot pin a local-time
+    # window to the same pages forever.
+    today_slot = NOW.date().toordinal() + NOW.hour * 2 + NOW.minute // 30
+    tomorrow = NOW + timedelta(days=1)
+    tomorrow_slot = tomorrow.date().toordinal() + tomorrow.hour * 2 + tomorrow.minute // 30
+    assert today_slot % 48 != tomorrow_slot % 48
 
 
 async def test_athletes_left_when_the_time_budget_runs_out_are_deferred_unclaimed() -> None:

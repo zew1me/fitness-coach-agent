@@ -179,7 +179,22 @@ class NotificationsRepository:
 
     # ── Scheduler reads ───────────────────────────────────────
 
-    async def list_enabled_preferences(self, limit: int) -> list[NotificationPreferences]:
+    async def count_enabled_preferences(self) -> int:
+        response = await (
+            self._require_client()
+            .table("notification_preferences")
+            .select("user_id", count=CountMethod.exact, head=True)
+            .eq("workout_reminders_enabled", True)
+            .not_.is_("time_zone", "null")
+            .execute()
+        )
+        if response.count is None:
+            raise RuntimeError("Supabase did not return the enabled preference count.")
+        return response.count
+
+    async def list_enabled_preferences(
+        self, limit: int, *, offset: int = 0
+    ) -> list[NotificationPreferences]:
         response = await (
             self._require_client()
             .table("notification_preferences")
@@ -187,7 +202,7 @@ class NotificationsRepository:
             .eq("workout_reminders_enabled", True)
             .not_.is_("time_zone", "null")
             .order("user_id")
-            .limit(limit)
+            .range(offset, offset + limit - 1)
             .execute()
         )
         return [NotificationPreferences.model_validate(row) for row in _rows(response)]
