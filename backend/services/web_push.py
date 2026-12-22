@@ -34,13 +34,18 @@ _AUTH_SECRET_BYTES = 16
 _PRIVATE_KEY_BYTES = 32
 
 # The browser push services in use today. Subscriptions are browser-issued, but the athlete's
-# client sends the endpoint to us, so an allowlist keeps the scheduler from POSTing to an
-# arbitrary URL on someone's behalf.
+# client sends the endpoint to us, so an allowlist keeps the scheduler from POSTing to other
+# hosts on someone's behalf. Exact hosts where the service has one; suffixes only where the
+# service hands out per-region hosts.
+_PUSH_SERVICE_HOSTS = frozenset(
+    {
+        "fcm.googleapis.com",  # Chrome, Edge on Android, Samsung Internet, Opera (FCM)
+        "updates.push.services.mozilla.com",  # Firefox (autopush)
+    }
+)
 _PUSH_SERVICE_HOST_SUFFIXES = (
-    ".googleapis.com",  # Chrome, Edge on Android, Samsung Internet, Opera (FCM)
-    ".mozilla.com",  # Firefox (autopush)
-    ".notify.windows.com",  # Edge on Windows (WNS)
-    ".push.apple.com",  # Safari and iOS Home Screen web apps
+    ".notify.windows.com",  # Edge on Windows (WNS), e.g. wns2-by3p.notify.windows.com
+    ".push.apple.com",  # Safari and iOS Home Screen web apps, e.g. web.push.apple.com
 )
 
 PushOutcome = Literal["delivered", "expired", "failed"]
@@ -96,7 +101,10 @@ def is_allowed_push_endpoint(endpoint: str) -> bool:
         url.scheme == "https"
         and url.port is None
         and not url.userinfo
-        and any(host.endswith(suffix) for suffix in _PUSH_SERVICE_HOST_SUFFIXES)
+        and (
+            host in _PUSH_SERVICE_HOSTS
+            or any(host.endswith(suffix) for suffix in _PUSH_SERVICE_HOST_SUFFIXES)
+        )
     )
 
 

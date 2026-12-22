@@ -118,6 +118,8 @@ def test_vapid_token_is_scoped_to_the_push_service_origin() -> None:
         ("https://evil.example.test/googleapis.com", False),
         ("https://googleapis.com.evil.test/x", False),
         ("https://169.254.169.254/latest", False),
+        ("https://storage.googleapis.com/bucket/object", False),
+        ("https://www.mozilla.com/x", False),
         ("https://evil.example.test\t.googleapis.com/fcm/send/x", False),
         ("https://evil.example.test\n.googleapis.com/fcm/send/x", False),
         ("https://fcm.googleapis.com/fcm/send/a b", False),
