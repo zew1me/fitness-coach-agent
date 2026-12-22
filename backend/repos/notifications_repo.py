@@ -118,7 +118,7 @@ class NotificationsRepository:
         """Register a browser; re-registering the same endpoint moves it to this athlete.
 
         Keeps at most ``MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE`` per athlete, dropping the least
-        recently registered (re-registering bumps ``updated_at`` through its trigger).
+        recently registered (tracked in ``registered_at``, unaffected by send bookkeeping).
         """
         client = self._require_client()
         await (
@@ -130,6 +130,7 @@ class NotificationsRepository:
                     "p256dh": p256dh,
                     "auth": auth,
                     "failure_count": 0,
+                    "registered_at": datetime.now(UTC).isoformat(),
                 },
                 on_conflict="endpoint",
                 returning=ReturnMethod.minimal,
@@ -140,7 +141,8 @@ class NotificationsRepository:
             client.table("push_subscriptions")
             .select("id")
             .eq("user_id", user_id)
-            .order("updated_at", desc=True)
+            .order("registered_at", desc=True)
+            .order("id", desc=True)
             .execute()
         )
         stale = [str(row["id"]) for row in _rows(response)[MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE:]]

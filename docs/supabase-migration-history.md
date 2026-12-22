@@ -1169,3 +1169,18 @@ new `/api/notifications/*` endpoints return 503 (see
 [Deployments ahead of their migrations](#deployments-ahead-of-their-migrations)). No backfill:
 every athlete starts opted out. Local transactional tests apply the file inside a rolled-back
 transaction, so they do not reset local data.
+
+## 20261222120000 — track push subscription registration time separately (2026-12-22)
+
+**File:** `supabase/migrations/20261222120000_push_subscription_registered_at.sql`
+
+**Change:** Adds `registered_at timestamptz not null default timezone('utc', now())` to
+`public.push_subscriptions` and backfills any existing rows from `created_at`. Send-result
+bookkeeping (`record_push_success`, `record_push_failure`) updates `push_subscriptions` and
+bumps `updated_at` through its trigger, so browser-cap eviction orders by `registered_at`
+instead of `updated_at` to evict the least recently registered browser.
+
+**All environments:** Additive. Apply alongside `20261221120000` before deploying the
+application change. No new grants or RLS policies (inherits `push_subscriptions` table
+permissions). Local transactional tests apply the file inside a rolled-back transaction when
+the column is absent.

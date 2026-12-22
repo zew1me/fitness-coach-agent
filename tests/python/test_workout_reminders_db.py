@@ -22,7 +22,9 @@ pytestmark = [
     pytest.mark.db,
     pytest.mark.skipif(os.environ.get("RUN_DB_TESTS") != "1", reason="Local DB tests are opt-in"),
 ]
-MIGRATION = Path(__file__).parents[2] / "supabase/migrations/20261221120000_workout_reminders.sql"
+MIGRATIONS_DIR = Path(__file__).parents[2] / "supabase/migrations"
+MIGRATION = MIGRATIONS_DIR / "20261221120000_workout_reminders.sql"
+REGISTERED_AT_MIGRATION = MIGRATIONS_DIR / "20261222120000_push_subscription_registered_at.sql"
 P256DH = "B" + "A" * 86
 AUTH = "A" * 22
 
@@ -35,6 +37,14 @@ def db() -> Iterator[psycopg.Cursor]:
         if cursor.fetchone() == (None,):
             # Reviewed, checked-in SQL only; never an external or athlete-supplied string.
             cursor.execute(cast(LiteralString, MIGRATION.read_text()))
+        cursor.execute(
+            "select 1 from information_schema.columns"
+            " where table_schema = 'public'"
+            " and table_name = 'push_subscriptions'"
+            " and column_name = 'registered_at'"
+        )
+        if cursor.fetchone() is None:
+            cursor.execute(cast(LiteralString, REGISTERED_AT_MIGRATION.read_text()))
         yield cursor
 
 
@@ -154,6 +164,47 @@ def test_push_endpoint_is_unique_and_https_only(db: psycopg.Cursor) -> None:
     db.execute(insert, (user, endpoint, P256DH, AUTH))
     assert _rejects(db, insert, (other, endpoint, P256DH, AUTH))
     assert _rejects(db, insert, (other, "http://push.example.test/x", P256DH, AUTH))
+
+
+def test_send_bookkeeping_does_not_change_registered_at(db: psycopg.Cursor) -> None:
+    user = _athlete(db)
+    db.execute(
+        "insert into public.push_subscriptions"
+        " (user_id, endpoint, p256dh, auth, registered_at)"
+        " values"
+        " (%s, %s, %s, %s, '2026-12-20T06:00:00Z'),"
+        " (%s, %s, %s, %s, '2026-12-21T06:00:00Z')"
+        " returning id, registered_at",
+        (
+            user,
+            f"https://fcm.googleapis.com/fcm/send/{uuid4()}",
+            P256DH,
+            AUTH,
+            user,
+            f"https://fcm.googleapis.com/fcm/send/{uuid4()}",
+            P256DH,
+            AUTH,
+        ),
+    )
+    (older_id, older_registered_at), (newer_id, _) = db.fetchall()
+
+    # Send-result bookkeeping bumps updated_at via trigger, but must leave registered_at alone.
+    db.execute(
+        "update public.push_subscriptions"
+        " set failure_count = 1, last_failure_at = timezone('utc', now())"
+        " where id = %s"
+        " returning registered_at",
+        (older_id,),
+    )
+    assert db.fetchone() == (older_registered_at,)
+
+    db.execute(
+        "select id from public.push_subscriptions"
+        " where user_id = %s"
+        " order by registered_at desc, id desc",
+        (user,),
+    )
+    assert [row[0] for row in db.fetchall()] == [newer_id, older_id]
 
 
 def test_rows_follow_the_athlete_profile_on_delete(db: psycopg.Cursor) -> None:

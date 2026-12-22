@@ -52,9 +52,11 @@ async def test_registering_drops_the_least_recently_registered_beyond_the_cap() 
     assert upsert.method == "POST"
     assert upsert.url.params["on_conflict"] == "endpoint"
     assert "resolution=merge-duplicates" in upsert.headers["prefer"]
-    assert _json(upsert)["user_id"] == "athlete-1"
+    upsert_body = _json(upsert)
+    assert upsert_body["user_id"] == "athlete-1"
+    assert isinstance(upsert_body["registered_at"], str)
     assert listing.url.params["user_id"] == "eq.athlete-1"
-    assert listing.url.params["order"] == "updated_at.desc"
+    assert listing.url.params["order"] == "registered_at.desc,id.desc"
     assert delete.method == "DELETE"
     assert delete.url.params["user_id"] == "eq.athlete-1"
     assert delete.url.params["id"] == f"in.({','.join(ids[MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE:])})"
