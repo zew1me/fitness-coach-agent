@@ -323,8 +323,13 @@ async def _remind(
     send_now = context.current_now()
     ttl_seconds = int((reminder.window_end - send_now).total_seconds())
     if ttl_seconds <= 0:
-        await context.store.finish_day(reminder.user_id, reminder.local_date, "failed", 0)
+        logger.info(
+            "workout reminder window expired after claim user_id=%s local_date=%s",
+            reminder.user_id,
+            reminder.local_date.isoformat(),
+        )
         context.summary.window_expired += 1
+        await context.store.finish_day(reminder.user_id, reminder.local_date, "failed", 0)
         return
 
     content = build_reminder_message(open_workouts, reminder.local_date)
