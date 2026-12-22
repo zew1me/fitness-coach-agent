@@ -207,6 +207,53 @@ def test_send_bookkeeping_does_not_change_registered_at(db: psycopg.Cursor) -> N
     assert [row[0] for row in db.fetchall()] == [newer_id, older_id]
 
 
+def test_reregistering_rotates_id_so_stale_send_results_are_noops(db: psycopg.Cursor) -> None:
+    athlete_a, athlete_b = _athlete(db), _athlete(db)
+    endpoint = f"https://fcm.googleapis.com/fcm/send/{uuid4()}"
+    old_id, new_id = uuid4(), uuid4()
+
+    db.execute(
+        "insert into public.push_subscriptions"
+        " (id, user_id, endpoint, p256dh, auth, failure_count, last_failure_at)"
+        " values (%s, %s, %s, %s, %s, 4, timezone('utc', now()))",
+        (old_id, athlete_a, endpoint, P256DH, AUTH),
+    )
+
+    # Re-registering or transferring the same endpoint via PostgREST upsert rotates `id`.
+    db.execute(
+        "insert into public.push_subscriptions"
+        " (id, user_id, endpoint, p256dh, auth, failure_count,"
+        "  last_success_at, last_failure_at, registered_at)"
+        " values (%s, %s, %s, %s, %s, 0, null, null, timezone('utc', now()))"
+        " on conflict (endpoint) do update set"
+        " id = excluded.id,"
+        " user_id = excluded.user_id,"
+        " p256dh = excluded.p256dh,"
+        " auth = excluded.auth,"
+        " failure_count = excluded.failure_count,"
+        " last_success_at = excluded.last_success_at,"
+        " last_failure_at = excluded.last_failure_at,"
+        " registered_at = excluded.registered_at",
+        (new_id, athlete_b, endpoint, P256DH, AUTH),
+    )
+
+    # An in-flight send using the stale snapshot's ID cannot mutate or delete the refreshed row.
+    db.execute(
+        "update public.push_subscriptions set failure_count = 5 where id = %s",
+        (old_id,),
+    )
+    assert db.rowcount == 0
+    db.execute("delete from public.push_subscriptions where id = %s", (old_id,))
+    assert db.rowcount == 0
+
+    db.execute(
+        "select id, user_id, failure_count, last_failure_at"
+        " from public.push_subscriptions where endpoint = %s",
+        (endpoint,),
+    )
+    assert db.fetchone() == (new_id, athlete_b, 0, None)
+
+
 def test_rows_follow_the_athlete_profile_on_delete(db: psycopg.Cursor) -> None:
     user = _athlete(db)
     db.execute(

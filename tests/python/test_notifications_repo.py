@@ -8,6 +8,7 @@ import json
 from collections.abc import Callable
 from datetime import date, time
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -53,13 +54,38 @@ async def test_registering_drops_the_least_recently_registered_beyond_the_cap() 
     assert upsert.url.params["on_conflict"] == "endpoint"
     assert "resolution=merge-duplicates" in upsert.headers["prefer"]
     upsert_body = _json(upsert)
+    assert UUID(upsert_body["id"])
     assert upsert_body["user_id"] == "athlete-1"
+    assert upsert_body["failure_count"] == 0
+    assert upsert_body["last_success_at"] is None
+    assert upsert_body["last_failure_at"] is None
     assert isinstance(upsert_body["registered_at"], str)
     assert listing.url.params["user_id"] == "eq.athlete-1"
     assert listing.url.params["order"] == "registered_at.desc,id.desc"
     assert delete.method == "DELETE"
     assert delete.url.params["user_id"] == "eq.athlete-1"
     assert delete.url.params["id"] == f"in.({','.join(ids[MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE:])})"
+
+
+async def test_reregistering_same_endpoint_rotates_subscription_id() -> None:
+    upserts: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            upserts.append(_json(request))
+            return httpx.Response(201)
+        return httpx.Response(200, json=[{"id": "sub-1"}])
+
+    repo = _repo(handler)
+    endpoint = "https://fcm.googleapis.com/fcm/send/shared-device"
+    await repo.upsert_push_subscription("athlete-1", endpoint, "B" * 87, "a" * 22)
+    await repo.upsert_push_subscription("athlete-2", endpoint, "B" * 87, "a" * 22)
+
+    assert len(upserts) == 2
+    assert upserts[0]["id"] != upserts[1]["id"]
+    assert upserts[1]["user_id"] == "athlete-2"
+    assert upserts[1]["failure_count"] == 0
+    assert upserts[1]["last_failure_at"] is None
 
 
 async def test_registering_within_the_cap_deletes_nothing() -> None:

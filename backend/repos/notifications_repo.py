@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime
 from typing import Any
+from uuid import uuid4
 
 from postgrest import CountMethod
 from postgrest.types import ReturnMethod
@@ -117,19 +118,24 @@ class NotificationsRepository:
     ) -> None:
         """Register a browser; re-registering the same endpoint moves it to this athlete.
 
-        Keeps at most ``MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE`` per athlete, dropping the least
-        recently registered (tracked in ``registered_at``, unaffected by send bookkeeping).
+        Rotating ``id`` on every registration invalidates earlier snapshots, so an in-flight
+        scheduler send cannot record failures against or delete a refreshed or transferred
+        registration. Keeps at most ``MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE`` per athlete,
+        dropping the least recently registered (tracked in ``registered_at``).
         """
         client = self._require_client()
         await (
             client.table("push_subscriptions")
             .upsert(
                 {
+                    "id": str(uuid4()),
                     "user_id": user_id,
                     "endpoint": endpoint,
                     "p256dh": p256dh,
                     "auth": auth,
                     "failure_count": 0,
+                    "last_success_at": None,
+                    "last_failure_at": None,
                     "registered_at": datetime.now(UTC).isoformat(),
                 },
                 on_conflict="endpoint",
