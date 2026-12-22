@@ -38,6 +38,8 @@ from backend.services.activity_text import SUMMARY_SCHEMA_VERSION
 
 IMAGE_ACTIVITY_SOURCE = "screenshot_extract"
 MAX_IMAGE_ACTIVITY_ROWS = 60
+# Bound response size; oversized ambiguity sets cannot be confirmed through this flow.
+MAX_CONFIRMATION_CANDIDATES = 20
 # One screenshot shows weeks of training, not years. The bound also caps the duplicate
 # lookup, which loads every activity in the rows' date range.
 MAX_IMAGE_ACTIVITY_SPAN_DAYS = 92
@@ -99,6 +101,7 @@ class ImageRowDecision:
     reason: str | None = None
     existing: Activity | None = None
     confirmation_token: str | None = None
+    possible_existing: tuple[Activity, ...] = ()
 
 
 def resolve_image_sport(declared: str) -> SportResolution:
@@ -277,6 +280,18 @@ def _ambiguous_replay(
     confirmation_token = _confirmation_token(
         image_object_key, values, possible, same_day_candidates
     )
+    # Disclose every candidate covered by the token, not just the first match.
+    # A large set must be reconciled separately rather than silently truncated.
+    all_candidates = {str(a.id): a for a in (*possible, *same_day_candidates)}
+    if len(all_candidates) > MAX_CONFIRMATION_CANDIDATES:
+        return ImageRowDecision(
+            "needs_confirmation",
+            reason=(
+                "Too many possible existing workouts to confirm here; "
+                "reconcile the training log first."
+            ),
+        )
+    disclosed = tuple(all_candidates[key] for key in sorted(all_candidates))
     if row.confirmed_distinct and row.key_change_confirmation == confirmation_token:
         return None
     possible_ids = {str(a.id) for a in possible}
@@ -289,6 +304,7 @@ def _ambiguous_replay(
             ),
             existing=other_same_day[0],
             confirmation_token=confirmation_token,
+            possible_existing=disclosed,
         )
     return ImageRowDecision(
         "needs_confirmation",
@@ -299,6 +315,7 @@ def _ambiguous_replay(
         ),
         existing=possible[0],
         confirmation_token=confirmation_token,
+        possible_existing=disclosed,
     )
 
 

@@ -437,7 +437,10 @@ write and returns `needs_confirmation`, not `duplicate`. A row that also matches
 different same-day activity is first reported as its duplicate (neither outcome writes,
 and rows without a replay hold get first pick of same-day matches so a held row cannot
 take a sibling's only match); once the athlete rules that out, the `confirmed_distinct`
-resend is held. If the athlete says it is another workout, the coach can resend the row
+resend is held. The response lists every possible existing activity covered by the token; the coach must disclose all
+of them and confirm that the row is distinct from each. If there are more than 20 candidates,
+no token is issued and the log must be reconciled separately. If the athlete says it is another
+workout, the coach can resend the row
 with `confirmed_distinct: true` and the returned token as `key_change_confirmation`,
 keeping the same image reference.
 The token scopes the confirmation to the row, incoming key and current candidates; it

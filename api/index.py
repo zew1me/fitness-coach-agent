@@ -3805,6 +3805,9 @@ def _prepare_image_rows(
                 status=decision.status,
                 reason=decision.reason,
                 confirmation_token=decision.confirmation_token,
+                possible_existing_activities=[
+                    activity_brief(a) for a in decision.possible_existing
+                ],
                 possible_existing_activity=(
                     activity_brief(decision.existing) if decision.existing is not None else None
                 ),

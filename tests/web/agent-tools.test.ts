@@ -772,6 +772,10 @@ describe("coachToolDefinitions engine routing", () => {
       coachToolDefinitions.save_activities_from_image.description;
     expect(description).toContain("retries are not always safe");
     expect(description).toContain(
+      "disclose every workout in possible_existing_activities",
+    );
+    expect(description).toContain("If no confirmation_token is returned");
+    expect(description).toContain(
       "Only if the athlete confirms another workout",
     );
     expect(description).toContain(

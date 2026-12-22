@@ -442,7 +442,7 @@ export const coachToolDefinitions = {
       "Each row needs a duration or a distance. Copy the extracted image_object_key into image_url when provided; otherwise pass null, and source_app when the image names the app. " +
       "No lookup is needed first: the engine skips rows already in the training log. " +
       "Report each row as saved, duplicate (already logged), invalid (not saved), failed (not confirmed saved), or needs_confirmation (not written and might already be logged). Set confirmed_distinct true only after the athlete confirms a duplicate is a separate workout. " +
-      "For needs_confirmation, ask whether the pictured row is already logged or is another workout. Only if the athlete confirms another workout, resend that row with confirmed_distinct true, the same image reference, and its returned confirmation_token as key_change_confirmation. Otherwise leave key_change_confirmation null and do not retry that row. Other retries are not always safe: do not infer row identity from a changed key or a partial keyless batch.",
+      "For needs_confirmation, disclose every workout in possible_existing_activities and ask whether the pictured row is distinct from all of them. If no confirmation_token is returned, reconcile the training log separately and do not resend as confirmed. Only if the athlete confirms another workout, resend that row with confirmed_distinct true, the same image reference, and its returned confirmation_token as key_change_confirmation. Otherwise leave key_change_confirmation null and do not retry that row. Other retries are not always safe: do not infer row identity from a changed key or a partial keyless batch.",
     saveActivitiesFromImageInputSchema,
   ),
   update_activity: defineTool(

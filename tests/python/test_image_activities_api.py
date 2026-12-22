@@ -545,6 +545,64 @@ async def test_second_recording_refreshes_stale_confirmation_context(image_repo)
 
 
 @pytest.mark.asyncio
+async def test_confirmation_discloses_all_candidates_and_rechecks_new_recordings(
+    image_repo,
+) -> None:
+    row = image_row(sport="Run", duration_seconds=1800, title="Easy run")
+    assert (await save({"image_url": IMAGE_KEY, "activities": [row]})).json()["saved_count"] == 1
+    original = image_repo.created[0]
+    image_repo.activities.extend([original, original.model_copy(update={"id": "other-image"})])
+    retry = {**row, "title": "Morning run"}
+    payload = {"image_url": IMAGE_KEY, "activities": [retry]}
+    [held] = (await save(payload)).json()["results"]
+    assert {a["id"] for a in held["possible_existing_activities"]} == {original.id, "other-image"}
+    for identifier in ("watch-a", "watch-b"):
+        image_repo.activities.append(
+            Activity(
+                id=identifier,
+                user_id=USER,
+                sport="running",
+                activity_date=DAY,
+                duration_seconds=1790,
+                source="intervals_sync",
+            )
+        )
+    confirmed = {
+        **retry,
+        "confirmed_distinct": True,
+        "key_change_confirmation": held["confirmation_token"],
+    }
+    [refreshed] = (await save({**payload, "activities": [confirmed]})).json()["results"]
+    assert refreshed["status"] == "needs_confirmation"
+    assert {a["id"] for a in refreshed["possible_existing_activities"]} == {
+        original.id,
+        "other-image",
+        "watch-a",
+        "watch-b",
+    }
+    assert len(image_repo.created) == 1
+    confirmed["key_change_confirmation"] = refreshed["confirmation_token"]
+    assert (await save({**payload, "activities": [confirmed]})).json()["saved_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_too_many_confirmation_candidates_cannot_be_confirmed(image_repo) -> None:
+    row = image_row(sport="Run", duration_seconds=1800, title="Easy run")
+    assert (await save({"image_url": IMAGE_KEY, "activities": [row]})).json()["saved_count"] == 1
+    original = image_repo.created[0]
+    image_repo.activities.extend(
+        original.model_copy(update={"id": f"image-{i}"}) for i in range(21)
+    )
+    retry = {**row, "title": "Morning run", "confirmed_distinct": True}
+    [held] = (await save({"image_url": IMAGE_KEY, "activities": [retry]})).json()["results"]
+    assert held["status"] == "needs_confirmation"
+    assert held["confirmation_token"] is None
+    assert held["possible_existing_activities"] == []
+    assert "reconcile" in held["reason"]
+    assert len(image_repo.created) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("save_with_key", [False, True])
 @pytest.mark.parametrize("date_corrected", [False, True])
 async def test_confirmed_row_key_change_requires_fresh_confirmation(
