@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -20,6 +26,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   window.history.replaceState(null, "", "/");
 });
@@ -107,6 +114,62 @@ describe("useWorkoutReminderLink", () => {
     expect(screen.getByRole("button").textContent).toBe("Long ride");
     expect(window.location.search).toBe("?tab=chat");
     fireEvent.click(screen.getByRole("button"));
+    expect(screen.getByRole("button").textContent).toBe("none");
+  });
+
+  it("expires a retained reminder when local midnight passes", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 23, 59, 0));
+    const today = athleteLocalDate(browserTimeZone());
+    window.history.replaceState(
+      null,
+      "",
+      `/?reminder=${today}&workout=Tempo+run`,
+    );
+
+    render(<LinkProbe />);
+
+    expect(screen.getByRole("button").textContent).toBe("Tempo run");
+    expect(window.location.search).toBe("");
+
+    // Same day: still visible.
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(screen.getByRole("button").textContent).toBe("Tempo run");
+
+    // Cross local midnight + buffer: clears automatically.
+    act(() => {
+      vi.advanceTimersByTime(35_000);
+    });
+    expect(screen.getByRole("button").textContent).toBe("none");
+  });
+
+  it("expires a retained reminder when the tab resumes on a later day", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 8, 0, 0));
+    const today = athleteLocalDate(browserTimeZone());
+    window.history.replaceState(
+      null,
+      "",
+      `/?reminder=${today}&workout=Easy+spin`,
+    );
+
+    render(<LinkProbe />);
+
+    expect(screen.getByRole("button").textContent).toBe("Easy spin");
+
+    // Same-day tab resume keeps the reminder available.
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(screen.getByRole("button").textContent).toBe("Easy spin");
+
+    // Simulate sleeping past midnight without timers firing, then resuming the tab.
+    vi.setSystemTime(new Date(2026, 11, 22, 7, 30, 0));
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
     expect(screen.getByRole("button").textContent).toBe("none");
   });
 });

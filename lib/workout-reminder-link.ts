@@ -21,6 +21,20 @@ export type QuickReply = {
 const REMINDER_PARAM = "reminder";
 const WORKOUT_PARAM = "workout";
 const MAX_WORKOUT_CHARS = 120;
+const ROLLOVER_BUFFER_MS = 1_000;
+
+/** Milliseconds until the next local midnight, plus a small buffer so the date has flipped. */
+function msUntilNextLocalDay(now: Date): number {
+  const nextMidnight = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+  );
+  return Math.max(
+    ROLLOVER_BUFFER_MS,
+    nextMidnight.getTime() - now.getTime() + ROLLOVER_BUFFER_MS,
+  );
+}
 
 /** Only a link for the athlete's local today counts: yesterday's reminder is stale. */
 export function parseWorkoutReminderLink(
@@ -94,6 +108,45 @@ export function useWorkoutReminderLink(): {
       window.history.replaceState(null, "", cleaned);
     }
   }, []);
+
+  useEffect(() => {
+    if (reminder === null) return;
+    const reminderDate = reminder.date;
+    let timerId: number | undefined;
+
+    const expireIfStale = (): boolean => {
+      if (athleteLocalDate(browserTimeZone()) !== reminderDate) {
+        setReminder(null);
+        return true;
+      }
+      return false;
+    };
+
+    const scheduleRolloverCheck = (): void => {
+      timerId = window.setTimeout(() => {
+        if (!expireIfStale()) {
+          scheduleRolloverCheck();
+        }
+      }, msUntilNextLocalDay(new Date()));
+    };
+
+    const handleResume = (): void => {
+      if (document.visibilityState === "hidden") return;
+      expireIfStale();
+    };
+
+    scheduleRolloverCheck();
+    document.addEventListener("visibilitychange", handleResume);
+    window.addEventListener("focus", handleResume);
+    window.addEventListener("pageshow", handleResume);
+
+    return (): void => {
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      document.removeEventListener("visibilitychange", handleResume);
+      window.removeEventListener("focus", handleResume);
+      window.removeEventListener("pageshow", handleResume);
+    };
+  }, [reminder]);
 
   const dismiss = useCallback((): void => {
     setReminder(null);
