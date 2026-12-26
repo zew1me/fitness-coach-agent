@@ -17,6 +17,7 @@ from postgrest.types import ReturnMethod
 from backend.config import settings
 from backend.models.notifications import (
     MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE,
+    ClaimDayResult,
     NotificationPreferences,
     PushSubscriptionRecord,
     ReminderClaim,
@@ -292,23 +293,37 @@ class NotificationsRepository:
 
     # ── Scheduler writes ──────────────────────────────────────
 
-    async def claim_day(self, claim: ReminderClaim) -> bool:
-        """Insert the ledger row; ``False`` means another run already decided this day.
+    async def claim_day(
+        self,
+        claim: ReminderClaim,
+        *,
+        expected_active_plan_id: str | None = None,
+    ) -> ClaimDayResult:
+        """Atomically recheck consent, owned browsers and active plan, then claim the day.
 
-        PostgREST turns an ignore-duplicates upsert into ``ON CONFLICT DO NOTHING``, which
-        returns no row to the loser, so exactly one concurrent caller sees ``True``.
+        Runs in one Postgres transaction with ``ON CONFLICT DO NOTHING`` on the ledger row,
+        so only one concurrent caller wins ``claimed`` and dispatch uses only the live
+        subscriptions owned by this athlete at claim time.
         """
-        response = await (
-            self._require_client()
-            .table("workout_reminder_deliveries")
-            .upsert(
-                claim.model_dump(mode="json"),
-                on_conflict="user_id,local_date",
-                ignore_duplicates=True,
+        response = (
+            await self._require_client()
+            .rpc(
+                "claim_workout_reminder_day",
+                {
+                    "p_user_id": claim.user_id,
+                    "p_local_date": claim.local_date.isoformat(),
+                    "p_outcome": claim.outcome,
+                    "p_plan_workout_ids": claim.plan_workout_ids,
+                    "p_max_subscriptions": MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE,
+                    "p_expected_active_plan_id": expected_active_plan_id,
+                },
             )
             .execute()
         )
-        return bool(_rows(response))
+        data = cast(dict[str, Any], cast(object, response.data))
+        if not isinstance(data, dict):
+            raise TypeError("Supabase did not return a reminder claim result.")
+        return ClaimDayResult.model_validate(data)
 
     async def finish_day(
         self, user_id: str, local_date: date, outcome: ReminderOutcome, delivered_count: int

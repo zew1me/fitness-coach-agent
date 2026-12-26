@@ -1222,3 +1222,22 @@ a false `nothing_scheduled` decision for the day.
 
 **All environments:** Additive `CREATE OR REPLACE`; apply before deploying the updated
 scheduler read. Remains `service_role`-only and `security invoker`.
+
+## 20261226034500 — atomic reminder claim with live consent, ownership and plan check (2026-12-26)
+
+**File:** `supabase/migrations/20261226034500_atomic_reminder_claim.sql`
+
+**Change:** Adds a service-role-only, `security invoker` function
+`public.claim_workout_reminder_day(text, date, text, uuid[], integer, uuid)` that locks the
+athlete's currently owned `push_subscriptions` (in `id` order, matching
+`enable_workout_reminders` to avoid deadlocks) and `notification_preferences` (`for share`),
+verifies `workout_reminders_enabled = true`, rechecks (without locking `training_plans` or
+`plan_workouts`) that the active plan still matches the snapshot and that a
+`nothing_scheduled` claim does not see newly inserted non-rest workouts, inserts the
+`(user_id, local_date)` ledger row with `on conflict do nothing`, and returns the live
+subscriptions to dispatch to. Rejects opt-outs, shared-browser takeovers, and committed plan
+replacements that occurred before claim validation (changes after the claim returns do not
+cancel an already-authorized dispatch).
+
+**All environments:** Additive; apply before deploying the updated scheduler claim call.
+`anon` and `authenticated` hold no execute privilege; only `service_role` can execute it.

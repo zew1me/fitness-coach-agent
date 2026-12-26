@@ -17,6 +17,9 @@ MAX_TIME_ZONE_LENGTH = 64
 MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE = 10
 
 ReminderOutcome = Literal["sending", "sent", "failed", "nothing_scheduled", "already_done"]
+ClaimDayStatus = Literal[
+    "claimed", "already_claimed", "opted_out", "no_subscription", "plan_changed"
+]
 
 
 def validate_time_zone(value: str) -> str:
@@ -72,3 +75,10 @@ class ReminderClaim(BaseModel):
     def bounded_ids(cls, value: list[str]) -> list[str]:
         # A day holds a handful of workouts; the cap keeps the ledger row small.
         return value[:20]
+
+
+class ClaimDayResult(BaseModel):
+    """Outcome of atomically claiming a reminder day, plus the live subscriptions to send to."""
+
+    status: ClaimDayStatus
+    subscriptions: list[PushSubscriptionRecord] = Field(default_factory=list)

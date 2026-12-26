@@ -30,6 +30,7 @@ ACTIVE_PLAN_SNAPSHOT_MIGRATION = (
     MIGRATIONS_DIR / "20261226033000_reminder_active_plan_workout_snapshot.sql"
 )
 ATOMIC_OPT_IN_MIGRATION = MIGRATIONS_DIR / "20261222175334_atomic_reminder_opt_in.sql"
+ATOMIC_CLAIM_MIGRATION = MIGRATIONS_DIR / "20261226034500_atomic_reminder_claim.sql"
 P256DH = "B" + "A" * 86
 AUTH = "A" * 22
 
@@ -65,6 +66,12 @@ def db() -> Iterator[psycopg.Cursor]:
         cursor.execute("select to_regprocedure('public.enable_workout_reminders(text,text,time)')")
         if cursor.fetchone() == (None,):
             cursor.execute(cast(LiteralString, ATOMIC_OPT_IN_MIGRATION.read_text()))
+        cursor.execute(
+            "select to_regprocedure("
+            "'public.claim_workout_reminder_day(text,date,text,uuid[],integer,uuid)')"
+        )
+        if cursor.fetchone() == (None,):
+            cursor.execute(cast(LiteralString, ATOMIC_CLAIM_MIGRATION.read_text()))
         yield cursor
 
 
@@ -406,5 +413,122 @@ def test_atomic_reminder_opt_in_requires_owned_subscription(db: psycopg.Cursor) 
         " 'public.enable_workout_reminders(text,text,time)', 'execute'),"
         " has_function_privilege('service_role',"
         " 'public.enable_workout_reminders(text,text,time)', 'execute')"
+    )
+    assert db.fetchone() == (False, False, True)
+
+
+def test_atomic_claim_enforces_consent_ownership_and_plan_freshness(db: psycopg.Cursor) -> None:
+    user, other = _athlete(db), _athlete(db)
+    db.execute(
+        "insert into public.training_plans"
+        " (user_id, title, plan_type, status, start_date, end_date, created_at)"
+        " values (%s, 'Plan A', 'weekly', 'active', '2026-12-01', '2026-12-31',"
+        " '2026-12-01T00:00:00Z') returning id",
+        (user,),
+    )
+    plan_row = db.fetchone()
+    assert plan_row is not None
+    plan_id = plan_row[0]
+    endpoint = f"https://fcm.googleapis.com/fcm/send/{uuid4()}"
+    db.execute(
+        "insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)"
+        " values (%s, %s, %s, %s) returning id",
+        (user, endpoint, P256DH, AUTH),
+    )
+    sub_row = db.fetchone()
+    assert sub_row is not None
+    sub_id = sub_row[0]
+
+    # 1. Opted out (no enabled preference row): refuses without claiming.
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending',"
+        " '{}'::uuid[], 10, %s)",
+        (user, plan_id),
+    )
+    assert db.fetchone() == ({"status": "opted_out"},)
+
+    db.execute(
+        "insert into public.notification_preferences"
+        " (user_id, workout_reminders_enabled, time_zone) values (%s, true, 'UTC')",
+        (user,),
+    )
+
+    # 2. Plan changed since snapshot: refuses without claiming.
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'nothing_scheduled',"
+        " '{}'::uuid[], 10, %s)",
+        (user, uuid4()),
+    )
+    assert db.fetchone() == ({"status": "plan_changed"},)
+
+    # 3. nothing_scheduled sees a non-rest workout inserted on the expected active plan: refuses.
+    db.execute(
+        "insert into public.plan_workouts"
+        " (plan_id, user_id, workout_date, day_of_week, week_number, sport, title, workout_type)"
+        " values (%s, %s, '2026-12-21', 0, 1, 'running', 'Tempo', 'tempo') returning id",
+        (plan_id, user),
+    )
+    workout_row = db.fetchone()
+    assert workout_row is not None
+    workout_id = workout_row[0]
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'nothing_scheduled',"
+        " '{}'::uuid[], 10, %s)",
+        (user, plan_id),
+    )
+    assert db.fetchone() == ({"status": "plan_changed"},)
+
+    # 4. Shared-browser takeover: endpoint moves to `other`, so `user` gets no_subscription.
+    db.execute(
+        "update public.push_subscriptions set id = %s, user_id = %s where id = %s",
+        (uuid4(), other, sub_id),
+    )
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending', %s::uuid[], 10, %s)",
+        (user, [workout_id], plan_id),
+    )
+    assert db.fetchone() == ({"status": "no_subscription"},)
+    db.execute(
+        "select count(*) from public.workout_reminder_deliveries where user_id = %s",
+        (user,),
+    )
+    assert db.fetchone() == (0,)
+
+    # 5. Re-register a live browser for `user`: claim succeeds with ONLY that live browser,
+    #    and a second claim returns already_claimed.
+    live_endpoint = f"https://fcm.googleapis.com/fcm/send/{uuid4()}"
+    db.execute(
+        "insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)"
+        " values (%s, %s, %s, %s) returning id",
+        (user, live_endpoint, P256DH, AUTH),
+    )
+    live_sub_row = db.fetchone()
+    assert live_sub_row is not None
+    live_sub_id = live_sub_row[0]
+
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending', %s::uuid[], 10, %s)",
+        (user, [workout_id], plan_id),
+    )
+    claim_row = db.fetchone()
+    assert claim_row is not None
+    claimed = claim_row[0]
+    assert claimed["status"] == "claimed"
+    assert [s["id"] for s in claimed["subscriptions"]] == [str(live_sub_id)]
+
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending', %s::uuid[], 10, %s)",
+        (user, [workout_id], plan_id),
+    )
+    assert db.fetchone() == ({"status": "already_claimed"},)
+
+    # 6. Server-only permissions.
+    db.execute(
+        "select has_function_privilege('anon',"
+        " 'public.claim_workout_reminder_day(text,date,text,uuid[],integer,uuid)', 'execute'),"
+        " has_function_privilege('authenticated',"
+        " 'public.claim_workout_reminder_day(text,date,text,uuid[],integer,uuid)', 'execute'),"
+        " has_function_privilege('service_role',"
+        " 'public.claim_workout_reminder_day(text,date,text,uuid[],integer,uuid)', 'execute')"
     )
     assert db.fetchone() == (False, False, True)

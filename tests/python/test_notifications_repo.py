@@ -120,16 +120,41 @@ async def test_ensuring_a_profile_never_overwrites_an_existing_one() -> None:
     assert _json(request) == {"user_id": "athlete-1"}
 
 
-@pytest.mark.parametrize(("returned", "claimed"), [([{"user_id": "athlete-1"}], True), ([], False)])
-async def test_claiming_a_day_is_an_insert_that_ignores_duplicates(
-    returned: list[dict[str, str]], claimed: bool
+@pytest.mark.parametrize(
+    ("payload", "expected_status", "expected_sub_count"),
+    [
+        (
+            {
+                "status": "claimed",
+                "subscriptions": [
+                    {
+                        "id": "sub-1",
+                        "user_id": "athlete-1",
+                        "endpoint": "https://fcm.googleapis.com/fcm/send/a",
+                        "p256dh": "B" * 87,
+                        "auth": "a" * 22,
+                        "failure_count": 0,
+                    }
+                ],
+            },
+            "claimed",
+            1,
+        ),
+        ({"status": "already_claimed"}, "already_claimed", 0),
+        ({"status": "opted_out"}, "opted_out", 0),
+        ({"status": "no_subscription"}, "no_subscription", 0),
+        ({"status": "plan_changed"}, "plan_changed", 0),
+    ],
+)
+async def test_claiming_a_day_uses_the_atomic_claim_rpc(
+    payload: dict[str, Any], expected_status: str, expected_sub_count: int
 ) -> None:
-    """The idempotency key: the loser of ON CONFLICT DO NOTHING gets no row back."""
+    """The claim RPC enforces consent, ownership, plan freshness and idempotency together."""
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx.Response(201, json=returned)
+        return httpx.Response(200, json=payload)
 
     result = await _repo(handler).claim_day(
         ReminderClaim(
@@ -137,20 +162,22 @@ async def test_claiming_a_day_is_an_insert_that_ignores_duplicates(
             local_date=date(2026, 12, 21),
             outcome="sending",
             plan_workout_ids=["0b7f0c2e-0000-4000-8000-000000000001"],
-        )
+        ),
+        expected_active_plan_id="plan-1",
     )
 
-    assert result is claimed
+    assert result.status == expected_status
+    assert len(result.subscriptions) == expected_sub_count
     (request,) = requests
     assert request.method == "POST"
-    assert request.url.path == "/rest/v1/workout_reminder_deliveries"
-    assert request.url.params["on_conflict"] == "user_id,local_date"
-    assert request.headers["prefer"] == "return=representation,resolution=ignore-duplicates"
+    assert request.url.path.endswith("/rpc/claim_workout_reminder_day")
     assert _json(request) == {
-        "user_id": "athlete-1",
-        "local_date": "2026-12-21",
-        "outcome": "sending",
-        "plan_workout_ids": ["0b7f0c2e-0000-4000-8000-000000000001"],
+        "p_user_id": "athlete-1",
+        "p_local_date": "2026-12-21",
+        "p_outcome": "sending",
+        "p_plan_workout_ids": ["0b7f0c2e-0000-4000-8000-000000000001"],
+        "p_max_subscriptions": MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE,
+        "p_expected_active_plan_id": "plan-1",
     }
 
 

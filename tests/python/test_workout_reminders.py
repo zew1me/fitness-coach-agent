@@ -15,6 +15,7 @@ from postgrest.exceptions import APIError as PostgRESTAPIError
 
 from backend.models.notifications import (
     LATEST_REMINDER_TIME,
+    ClaimDayResult,
     NotificationPreferences,
     PushSubscriptionRecord,
     ReminderClaim,
@@ -350,15 +351,30 @@ class FakeStore:
         ]
         return active, workouts
 
-    async def claim_day(self, claim: ReminderClaim) -> bool:
+    async def claim_day(
+        self,
+        claim: ReminderClaim,
+        *,
+        expected_active_plan_id: str | None = None,
+    ) -> ClaimDayResult:
         await asyncio.sleep(0)  # let a concurrent run interleave, as two requests would
         if claim.user_id in self.fail_claim_for:
             raise PostgRESTAPIError({"message": "boom", "code": "57014"})
+        enabled = any(
+            p.user_id == claim.user_id and p.workout_reminders_enabled for p in self.preferences
+        )
+        if not enabled:
+            return ClaimDayResult(status="opted_out")
+        if self.active_plans.get(claim.user_id) != expected_active_plan_id:
+            return ClaimDayResult(status="plan_changed")
+        owned = [s for s in self.subscriptions.values() if s.user_id == claim.user_id]
+        if claim.outcome == "sending" and not owned:
+            return ClaimDayResult(status="no_subscription")
         key = (claim.user_id, claim.local_date)
         if key in self.ledger:
-            return False
+            return ClaimDayResult(status="already_claimed")
         self.ledger[key] = (claim.outcome, 0, claim.plan_workout_ids)
-        return True
+        return ClaimDayResult(status="claimed", subscriptions=owned)
 
     async def finish_day(
         self, user_id: str, local_date: date, outcome: ReminderOutcome, delivered_count: int
@@ -689,10 +705,12 @@ async def test_ttl_uses_dispatch_time_and_expired_windows_are_skipped(
 
     original_claim = store.claim_day
 
-    async def slow_claim(claim: ReminderClaim) -> bool:
+    async def slow_claim(
+        claim: ReminderClaim, *, expected_active_plan_id: str | None = None
+    ) -> ClaimDayResult:
         nonlocal elapsed
         elapsed += 5.0
-        return await original_claim(claim)
+        return await original_claim(claim, expected_active_plan_id=expected_active_plan_id)
 
     monkeypatch.setattr(store, "claim_day", slow_claim)
 
@@ -720,11 +738,13 @@ async def test_window_expiring_during_claim_skips_send_and_closes_ledger(
     elapsed = 0.0
     original_claim = store.claim_day
 
-    async def slow_claim(claim: ReminderClaim) -> bool:
+    async def slow_claim(
+        claim: ReminderClaim, *, expected_active_plan_id: str | None = None
+    ) -> ClaimDayResult:
         nonlocal elapsed
-        won = await original_claim(claim)
+        result = await original_claim(claim, expected_active_plan_id=expected_active_plan_id)
         elapsed = 15.0
-        return won
+        return result
 
     monkeypatch.setattr(store, "claim_day", slow_claim)
 
@@ -735,3 +755,111 @@ async def test_window_expiring_during_claim_skips_send_and_closes_ledger(
     assert summary.window_expired == 1
     assert push.requests == []
     assert store.ledger[("athlete-1", TODAY)][:2] == ("failed", 0)
+
+
+async def test_mid_run_opt_out_cancels_dispatch_without_claiming(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ana, ben = Browser("ana", "ana-phone"), Browser("ben", "ben-phone")
+    store = FakeStore(
+        [_prefs("ana"), _prefs("ben")],
+        [ana, ben],
+        [_workout("a", user_id="ana"), _workout("b", user_id="ben")],
+        {"ana": "plan-1", "ben": "plan-1"},
+    )
+    push = PushService()
+    original_claim = store.claim_day
+
+    async def claim_with_ben_opt_out(
+        claim: ReminderClaim, *, expected_active_plan_id: str | None = None
+    ) -> ClaimDayResult:
+        result = await original_claim(claim, expected_active_plan_id=expected_active_plan_id)
+        if claim.user_id == "ana":
+            # Ben opts out while ana's reminder is in flight.
+            store.preferences = [_prefs("ana"), _prefs("ben", enabled=False)]
+        return result
+
+    monkeypatch.setattr(store, "claim_day", claim_with_ben_opt_out)
+
+    summary = await _run(store, push)
+
+    assert summary.sent == 1
+    assert summary.opted_out == 1
+    assert len(push.bodies_for(ana)) == 1
+    assert push.bodies_for(ben) == []
+    assert ("ben", TODAY) not in store.ledger
+
+
+async def test_mid_run_shared_browser_takeover_skips_transferred_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ana = Browser("ana", "ana-phone")
+    shared = Browser("ben", "shared-laptop")
+    ben_phone = Browser("ben", "ben-phone")
+    store = FakeStore(
+        [_prefs("ana"), _prefs("ben")],
+        [ana, shared, ben_phone],
+        [_workout("a", user_id="ana"), _workout("b", user_id="ben", title="Ben secret")],
+        {"ana": "plan-1", "ben": "plan-1"},
+    )
+    push = PushService()
+    original_claim = store.claim_day
+
+    async def claim_with_takeover(
+        claim: ReminderClaim, *, expected_active_plan_id: str | None = None
+    ) -> ClaimDayResult:
+        result = await original_claim(claim, expected_active_plan_id=expected_active_plan_id)
+        if claim.user_id == "ana":
+            # Another athlete takes over the shared browser (same endpoint & receiver keys).
+            del store.subscriptions[shared.record.id]
+            transferred = shared.record.model_copy(update={"id": "new-id", "user_id": "cy"})
+            store.subscriptions[transferred.id] = transferred
+        return result
+
+    monkeypatch.setattr(store, "claim_day", claim_with_takeover)
+
+    summary = await _run(store, push)
+
+    assert summary.sent == 2
+    assert push.bodies_for(shared) == []
+    assert len(push.bodies_for(ben_phone)) == 1
+
+
+async def test_mid_run_plan_replacement_defers_instead_of_claiming_nothing_scheduled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ana, ben = Browser("ana", "ana-phone"), Browser("ben", "ben-phone")
+    store = FakeStore(
+        [_prefs("ana"), _prefs("ben")],
+        [ana, ben],
+        [_workout("a", user_id="ana")],
+        {"ana": "plan-1", "ben": "plan-old"},
+    )
+    push = PushService()
+    original_claim = store.claim_day
+
+    async def claim_with_plan_replacement(
+        claim: ReminderClaim, *, expected_active_plan_id: str | None = None
+    ) -> ClaimDayResult:
+        result = await original_claim(claim, expected_active_plan_id=expected_active_plan_id)
+        if claim.user_id == "ana":
+            store.active_plans["ben"] = "plan-new"
+            store.workouts.append(
+                _workout("b-new", plan_id="plan-new", user_id="ben", title="New tempo")
+            )
+        return result
+
+    monkeypatch.setattr(store, "claim_day", claim_with_plan_replacement)
+
+    first = await _run(store, push)
+    assert first.sent == 1
+    assert first.deferred == 1
+    assert first.nothing_scheduled == 0
+    assert ("ben", TODAY) not in store.ledger
+
+    # Next run picks up ben's replacement workout and reminds as expected.
+    monkeypatch.setattr(store, "claim_day", original_claim)
+    second = await _run(store, push, now=NOW + timedelta(minutes=30))
+    assert second.sent == 1
+    assert len(push.bodies_for(ben)) == 1
+    assert ben.decrypt(push.bodies_for(ben)[0])["title"] == "Today: New tempo"

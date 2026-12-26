@@ -32,6 +32,7 @@ from postgrest.exceptions import APIError as PostgRESTAPIError
 
 from backend.models.notifications import (
     MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE,
+    ClaimDayResult,
     NotificationPreferences,
     PushSubscriptionRecord,
     ReminderClaim,
@@ -88,7 +89,12 @@ class ReminderStore(Protocol):
         self, user_ids: Sequence[str], *, start: date, end: date
     ) -> tuple[dict[str, str], list[PlanWorkout]]: ...
 
-    async def claim_day(self, claim: ReminderClaim) -> bool: ...
+    async def claim_day(
+        self,
+        claim: ReminderClaim,
+        *,
+        expected_active_plan_id: str | None = None,
+    ) -> ClaimDayResult: ...
 
     async def finish_day(
         self, user_id: str, local_date: date, outcome: ReminderOutcome, delivered_count: int
@@ -121,6 +127,7 @@ class ReminderRunSummary:
     nothing_scheduled: int = 0
     already_done: int = 0
     already_claimed: int = 0
+    opted_out: int = 0
     no_subscription: int = 0
     expired_subscriptions: int = 0
     retired_subscriptions: int = 0
@@ -290,11 +297,23 @@ async def _push_to_browsers(
     return delivered
 
 
+def _record_skip(summary: ReminderRunSummary, status: str) -> None:
+    if status == "already_claimed":
+        summary.already_claimed += 1
+    elif status == "opted_out":
+        summary.opted_out += 1
+    elif status == "no_subscription":
+        summary.no_subscription += 1
+    elif status == "plan_changed":
+        summary.deferred += 1
+
+
 async def _remind(
     context: _RunContext,
     reminder: DueReminder,
     decision: tuple[DayDecision, list[PlanWorkout]],
-    subscriptions: Sequence[PushSubscriptionRecord],
+    *,
+    expected_active_plan_id: str | None,
 ) -> None:
     outcome, open_workouts = decision
     if outcome == "sending":
@@ -308,14 +327,15 @@ async def _remind(
         outcome=outcome,
         plan_workout_ids=[workout.id for workout in open_workouts if workout.id],
     )
-    if not await context.store.claim_day(claim):
-        context.summary.already_claimed += 1
+    claimed = await context.store.claim_day(claim, expected_active_plan_id=expected_active_plan_id)
+    if claimed.status != "claimed":
+        _record_skip(context.summary, claimed.status)
         return
-    if outcome == "nothing_scheduled":
-        context.summary.nothing_scheduled += 1
-        return
-    if outcome == "already_done":
-        context.summary.already_done += 1
+    if outcome != "sending":
+        if outcome == "nothing_scheduled":
+            context.summary.nothing_scheduled += 1
+        else:
+            context.summary.already_done += 1
         return
 
     send_now = context.current_now()
@@ -335,7 +355,7 @@ async def _remind(
         payload=json.dumps(content).encode(), ttl_seconds=ttl_seconds, topic=REMINDER_TOPIC
     )
     delivered = await _push_to_browsers(
-        context, reminder, subscriptions, message, send_now=send_now
+        context, reminder, claimed.subscriptions, message, send_now=send_now
     )
     final: ReminderOutcome = "sent" if delivered else "failed"
     await context.store.finish_day(reminder.user_id, reminder.local_date, final, delivered)
@@ -347,23 +367,23 @@ async def _remind(
 
 async def _due_with_subscriptions(
     store: ReminderStore, due: list[DueReminder], summary: ReminderRunSummary
-) -> tuple[list[DueReminder], dict[str, list[PushSubscriptionRecord]]]:
+) -> list[DueReminder]:
     claimed = await store.list_claimed_days(
         [reminder.user_id for reminder in due], [reminder.local_date for reminder in due]
     )
     unclaimed = [r for r in due if (r.user_id, r.local_date) not in claimed]
     summary.already_claimed += len(due) - len(unclaimed)
     if not unclaimed:
-        return [], {}
-    subscriptions = _group_by_user(
-        await store.list_push_subscriptions([r.user_id for r in unclaimed]),
-        lambda subscription: subscription.user_id,
-    )
+        return []
+    subscribed_users = {
+        subscription.user_id
+        for subscription in await store.list_push_subscriptions([r.user_id for r in unclaimed])
+    }
     # Without a registered browser there is nothing to send, and nothing is claimed: the
     # athlete stays due, so registering later in the window still gets today's reminder.
-    reachable = [r for r in unclaimed if subscriptions.get(r.user_id)]
+    reachable = [r for r in unclaimed if r.user_id in subscribed_users]
     summary.no_subscription += len(unclaimed) - len(reachable)
-    return reachable, subscriptions
+    return reachable
 
 
 async def run_workout_reminders(
@@ -391,9 +411,7 @@ async def run_workout_reminders(
         logger.warning("workout reminders hit the per-run athlete cap of %d", MAX_ATHLETES_PER_RUN)
     due = [reminder for p in preferences if (reminder := due_reminder(p, now)) is not None]
     summary.due = len(due)
-    reachable, subscriptions = (
-        await _due_with_subscriptions(store, due, summary) if due else ([], {})
-    )
+    reachable = await _due_with_subscriptions(store, due, summary) if due else []
     if reachable:
         user_ids = [reminder.user_id for reminder in reachable]
         dates = [reminder.local_date for reminder in reachable]
@@ -414,13 +432,19 @@ async def run_workout_reminders(
             if clock() > deadline:
                 summary.deferred += 1
                 continue
+            active_plan_id = active_plans.get(reminder.user_id)
             decision = decide_day(
                 workouts.get(reminder.user_id, []),
-                active_plan_id=active_plans.get(reminder.user_id),
+                active_plan_id=active_plan_id,
                 local_date=reminder.local_date,
             )
             try:
-                await _remind(context, reminder, decision, subscriptions[reminder.user_id])
+                await _remind(
+                    context,
+                    reminder,
+                    decision,
+                    expected_active_plan_id=active_plan_id,
+                )
             except (httpx.HTTPError, PostgRESTAPIError) as exc:
                 # One athlete's storage hiccup must not stop everyone else's reminder.
                 summary.errors += 1

@@ -53,12 +53,15 @@ Vercel schedule (*/30) ──POST + CRON_SECRET──▶ /api/notifications/work
 | Settings UI                          | `components/workout-reminder-settings.tsx`, `lib/use-workout-reminders.ts` |
 | Chat landing                         | `lib/workout-reminder-link.ts`, `components/workout-reminder-card.tsx`     |
 
-**Idempotency.** The run inserts a `workout_reminder_deliveries` row keyed by
-`(user_id, local_date)` before it sends anything. PostgREST's ignore-duplicates upsert is
-`ON CONFLICT DO NOTHING`, so of two overlapping runs (or a duplicate scheduler delivery) exactly
-one gets the row back and sends. Delivery is at most once: if a run dies after claiming, that
-day's reminder is dropped instead of risking a duplicate. The push `Topic` header is a second
-guard: a push service replaces an undelivered message with the same topic.
+**Idempotency.** Before sending anything, the run calls `claim_workout_reminder_day`, which
+locks and re-verifies current consent (`workout_reminders_enabled`) and currently owned
+browser subscriptions, and rechecks that the active plan still matches the snapshot, before
+inserting the `workout_reminder_deliveries` row keyed by `(user_id, local_date)` with
+`ON CONFLICT DO NOTHING`. Of two overlapping runs (or a duplicate scheduler delivery) exactly
+one wins the claim and dispatches to only the live subscriptions returned by that claim.
+Delivery is at most once: if a run dies after claiming, that day's reminder is dropped instead
+of risking a duplicate. The push `Topic` header is a second guard: a push service replaces an
+undelivered message with the same topic.
 
 **Capacity.** Each run considers at most 1,000 enabled athletes. Above that limit it rotates
 through pages in user-ID order on each half-hour slot and shifts the page schedule each day,
