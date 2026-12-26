@@ -1213,15 +1213,18 @@ reminders cannot use the new function; opt-out remains available.
 
 **File:** `supabase/migrations/20261226033000_reminder_active_plan_workout_snapshot.sql`
 
-**Change:** Replaces `public.reminder_workout_snapshot(text[], date, date)` so it resolves
-each athlete's newest active plan and joins its `plan_workouts` in a single SQL statement
-(one MVCC snapshot), returning `{"active_plans": {...}, "workouts": [...]}`. Previously the
+**Change:** Adds a service-role-only, `security invoker` function
+`public.reminder_active_plan_workout_snapshot(text[], date, date)` that resolves each
+athlete's newest active plan and joins its `plan_workouts` in a single SQL statement (one
+MVCC snapshot), returning `{"active_plans": {...}, "workouts": [...]}`. Previously the
 scheduler read `training_plans` and `plan_workouts` in separate requests, so a concurrent
 plan replacement could pair the old active-plan ID with the replacement workouts and record
-a false `nothing_scheduled` decision for the day.
+a false `nothing_scheduled` decision for the day. Uses a separate function name so any older
+deployment calling `reminder_workout_snapshot` keeps its existing JSON array contract during
+migration-first rollout.
 
-**All environments:** Additive `CREATE OR REPLACE`; apply before deploying the updated
-scheduler read. Remains `service_role`-only and `security invoker`.
+**All environments:** Additive; apply before deploying the updated scheduler read.
+`anon` and `authenticated` hold no execute privilege; only `service_role` can execute it.
 
 ## 20261226034500 — atomic reminder claim with live consent, ownership and plan check (2026-12-26)
 

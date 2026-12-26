@@ -57,11 +57,10 @@ def db() -> Iterator[psycopg.Cursor]:
         if cursor.fetchone() == (None,):
             cursor.execute(cast(LiteralString, SNAPSHOT_MIGRATION.read_text()))
         cursor.execute(
-            "select prosrc from pg_proc"
-            " where oid = to_regprocedure('public.reminder_workout_snapshot(text[],date,date)')"
+            "select to_regprocedure("
+            "'public.reminder_active_plan_workout_snapshot(text[],date,date)')"
         )
-        snapshot_src = cursor.fetchone()
-        if snapshot_src is None or "active_plans" not in str(snapshot_src[0]):
+        if cursor.fetchone() == (None,):
             cursor.execute(cast(LiteralString, ACTIVE_PLAN_SNAPSHOT_MIGRATION.read_text()))
         cursor.execute("select to_regprocedure('public.enable_workout_reminders(text,text,time)')")
         if cursor.fetchone() == (None,):
@@ -359,25 +358,32 @@ def test_workout_snapshot_is_complete_scoped_and_server_only(db: psycopg.Cursor)
     )
     db.execute(
         "select"
-        " (public.reminder_workout_snapshot(%s, %s, %s)->'active_plans'->>%s),"
-        " jsonb_array_length(public.reminder_workout_snapshot(%s, %s, %s)->'workouts')",
+        " (public.reminder_active_plan_workout_snapshot(%s, %s, %s)->'active_plans'->>%s),"
+        " jsonb_array_length("
+        "public.reminder_active_plan_workout_snapshot(%s, %s, %s)->'workouts')",
         ([user], "2026-12-20", "2026-12-22", user, [user], "2026-12-20", "2026-12-22"),
     )
     assert db.fetchone() == (str(plan_id), 1001)
     db.execute(
-        "select public.reminder_workout_snapshot(%s, %s, %s)",
+        "select public.reminder_active_plan_workout_snapshot(%s, %s, %s)",
         ([other], "2026-12-20", "2026-12-22"),
     )
     assert db.fetchone() == ({"active_plans": {}, "workouts": []},)
     db.execute(
         "select has_function_privilege('anon',"
-        " 'public.reminder_workout_snapshot(text[],date,date)', 'execute'),"
+        " 'public.reminder_active_plan_workout_snapshot(text[],date,date)', 'execute'),"
         " has_function_privilege('authenticated',"
-        " 'public.reminder_workout_snapshot(text[],date,date)', 'execute'),"
+        " 'public.reminder_active_plan_workout_snapshot(text[],date,date)', 'execute'),"
         " has_function_privilege('service_role',"
-        " 'public.reminder_workout_snapshot(text[],date,date)', 'execute')"
+        " 'public.reminder_active_plan_workout_snapshot(text[],date,date)', 'execute')"
     )
     assert db.fetchone() == (False, False, True)
+    # Keep the earlier snapshot RPC contract intact for migration-first rollout compatibility.
+    db.execute(
+        "select jsonb_array_length(public.reminder_workout_snapshot(%s, %s, %s))",
+        ([user], "2026-12-20", "2026-12-22"),
+    )
+    assert db.fetchone() == (1002,)
 
 
 def test_atomic_reminder_opt_in_requires_owned_subscription(db: psycopg.Cursor) -> None:

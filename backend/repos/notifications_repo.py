@@ -272,7 +272,7 @@ class NotificationsRepository:
             response = (
                 await self._require_client()
                 .rpc(
-                    "reminder_workout_snapshot",
+                    "reminder_active_plan_workout_snapshot",
                     {"p_user_ids": chunk, "p_start": start.isoformat(), "p_end": end.isoformat()},
                 )
                 .execute()

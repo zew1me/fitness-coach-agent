@@ -317,7 +317,7 @@ async def test_workout_window_uses_one_snapshot_per_chunk() -> None:
     assert active_plans == {"athlete-1": "plan-1"}
     assert len(workouts) == 1001
     assert len(requests) == 1
-    assert requests[0].url.path.endswith("/rpc/reminder_workout_snapshot")
+    assert requests[0].url.path.endswith("/rpc/reminder_active_plan_workout_snapshot")
     assert _json(requests[0]) == {
         "p_user_ids": ["athlete-1"],
         "p_start": "2026-12-20",
