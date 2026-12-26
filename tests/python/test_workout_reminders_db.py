@@ -567,3 +567,113 @@ def test_atomic_claim_enforces_consent_ownership_and_plan_freshness(db: psycopg.
         "(text,date,text,uuid[],integer,uuid,time,text)', 'execute')"
     )
     assert db.fetchone() == (False, False, True)
+
+
+def test_atomic_claim_revalidates_workout_eligibility_for_sending_and_already_done(
+    db: psycopg.Cursor,
+) -> None:
+    user = _athlete(db)
+    db.execute(
+        "insert into public.training_plans"
+        " (user_id, title, plan_type, status, start_date, end_date, created_at)"
+        " values (%s, 'Plan A', 'weekly', 'active', '2026-12-01', '2026-12-31',"
+        " '2026-12-01T00:00:00Z') returning id",
+        (user,),
+    )
+    plan_row = db.fetchone()
+    assert plan_row is not None
+    plan_id = plan_row[0]
+    db.execute(
+        "insert into public.notification_preferences"
+        " (user_id, workout_reminders_enabled, workout_reminder_time, time_zone)"
+        " values (%s, true, '07:00'::time, 'UTC')",
+        (user,),
+    )
+    db.execute(
+        "insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)"
+        " values (%s, %s, %s, %s)",
+        (user, f"https://fcm.googleapis.com/fcm/send/{uuid4()}", P256DH, AUTH),
+    )
+    db.execute(
+        "insert into public.plan_workouts"
+        " (plan_id, user_id, workout_date, day_of_week, week_number, sport, title, workout_type)"
+        " values (%s, %s, '2026-12-21', 0, 1, 'running', 'Tempo', 'tempo') returning id",
+        (plan_id, user),
+    )
+    workout_row = db.fetchone()
+    assert workout_row is not None
+    workout_id = workout_row[0]
+
+    # 1. already_done is rejected while an open workout still exists.
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'already_done',"
+        " '{}'::uuid[], 10, %s, '07:00'::time, 'UTC')",
+        (user, plan_id),
+    )
+    assert db.fetchone() == ({"status": "plan_changed"},)
+
+    # 2. sending is rejected if another open workout was added after the snapshot.
+    db.execute(
+        "insert into public.plan_workouts"
+        " (plan_id, user_id, workout_date, day_of_week, week_number, sport, title, workout_type)"
+        " values (%s, %s, '2026-12-21', 0, 1, 'strength', 'Core', 'strength') returning id",
+        (plan_id, user),
+    )
+    extra_row = db.fetchone()
+    assert extra_row is not None
+    extra_id = extra_row[0]
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending',"
+        " %s::uuid[], 10, %s, '07:00'::time, 'UTC')",
+        (user, [workout_id], plan_id),
+    )
+    assert db.fetchone() == ({"status": "plan_changed"},)
+    db.execute("delete from public.plan_workouts where id = %s", (extra_id,))
+
+    # 3. sending is rejected if the workout is matched to an activity before claim.
+    db.execute(
+        "insert into public.activities (user_id, sport, activity_date)"
+        " values (%s, 'running', '2026-12-21') returning id",
+        (user,),
+    )
+    activity_row = db.fetchone()
+    assert activity_row is not None
+    activity_id = activity_row[0]
+    db.execute(
+        "update public.plan_workouts set actual_activity_id = %s where id = %s",
+        (activity_id, workout_id),
+    )
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending',"
+        " %s::uuid[], 10, %s, '07:00'::time, 'UTC')",
+        (user, [workout_id], plan_id),
+    )
+    assert db.fetchone() == ({"status": "plan_changed"},)
+
+    # 4. sending is also rejected if the workout is marked completed before claim.
+    db.execute(
+        "update public.plan_workouts set actual_activity_id = null, status = 'completed'"
+        " where id = %s",
+        (workout_id,),
+    )
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending',"
+        " %s::uuid[], 10, %s, '07:00'::time, 'UTC')",
+        (user, [workout_id], plan_id),
+    )
+    assert db.fetchone() == ({"status": "plan_changed"},)
+    db.execute(
+        "select count(*) from public.workout_reminder_deliveries where user_id = %s",
+        (user,),
+    )
+    assert db.fetchone() == (0,)
+
+    # 5. Once resolved, already_done claims the day cleanly.
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'already_done',"
+        " '{}'::uuid[], 10, %s, '07:00'::time, 'UTC')",
+        (user, plan_id),
+    )
+    done_row = db.fetchone()
+    assert done_row is not None
+    assert done_row[0]["status"] == "claimed"

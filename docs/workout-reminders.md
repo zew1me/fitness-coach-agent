@@ -56,8 +56,9 @@ Vercel schedule (*/30) ──POST + CRON_SECRET──▶ /api/notifications/work
 **Idempotency.** Before sending anything, the run calls `claim_workout_reminder_day`, which
 locks and re-verifies current consent (`workout_reminders_enabled`), the selected reminder time
 and time zone, and currently owned browser subscriptions, and rechecks that the active plan
-still matches the snapshot, before inserting the `workout_reminder_deliveries` row keyed by
-`(user_id, local_date)` with `ON CONFLICT DO NOTHING`. Of two overlapping runs (or a duplicate scheduler delivery) exactly
+and the day's workout eligibility still match the snapshot, before inserting the
+`workout_reminder_deliveries` row keyed by `(user_id, local_date)` with
+`ON CONFLICT DO NOTHING`. Of two overlapping runs (or a duplicate scheduler delivery) exactly
 one wins the claim and dispatches to only the live subscriptions returned by that claim.
 Delivery is at most once: if a run dies after claiming, that day's reminder is dropped instead
 of risking a duplicate. The push `Topic` header is a second guard: a push service replaces an

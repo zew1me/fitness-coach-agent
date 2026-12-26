@@ -1,11 +1,13 @@
 -- Atomically lock and re-verify current consent, selected schedule (reminder time and
--- time zone), and currently owned push subscriptions, and recheck that the active plan has
--- not changed since the snapshot, when claiming an athlete-local reminder day. Serializes
--- with opt-out, schedule edits, and shared-browser subscription transfers at claim time so
--- changes committed before validation reject the claim instead of dispatching stale targets
--- (changes after the claim returns cannot cancel an already-authorized dispatch).
--- Active-plan and workout-existence checks are unlocked rechecks that detect
--- already-committed plan changes before finalizing the daily ledger row.
+-- time zone), and currently owned push subscriptions, and recheck that the active plan and
+-- current day's workout eligibility still match the snapshot, when claiming an athlete-local
+-- reminder day. Serializes with opt-out, schedule edits, and shared-browser subscription
+-- transfers at claim time via FOR SHARE so changes committed before validation reject the
+-- claim instead of dispatching stale targets (changes committed after the claim returns
+-- cannot cancel an already-authorized dispatch). Active-plan and workout-eligibility checks
+-- are intentionally unlocked reads that detect changes committed before those checks run;
+-- plan replacements or workout edits committed in the narrow window after the recheck and
+-- before the ledger insert do not cancel the claim.
 create function public.claim_workout_reminder_day(
   p_user_id text,
   p_local_date date,
@@ -25,6 +27,8 @@ declare
   v_reminder_time time;
   v_time_zone text;
   v_current_plan_id uuid;
+  v_open_workout_ids uuid[];
+  v_expected_workout_ids uuid[];
   v_claimed text;
 begin
   -- Lock currently owned browsers in id order first, matching enable_workout_reminders
@@ -78,8 +82,8 @@ begin
     return jsonb_build_object('status', 'no_subscription');
   end if;
 
-  -- Re-verify the active plan has not changed since the batch snapshot, and for
-  -- nothing_scheduled ensure workouts did not finish inserting after the plan row.
+  -- Re-verify the active plan and current day's workout eligibility still match the
+  -- snapshot (unlocked read; changes committed after this recheck do not cancel the claim).
   select tp.id
   into v_current_plan_id
   from public.training_plans as tp
@@ -90,18 +94,68 @@ begin
   if v_current_plan_id is distinct from p_expected_active_plan_id then
     return jsonb_build_object('status', 'plan_changed');
   end if;
-  if p_outcome = 'nothing_scheduled'
-    and p_expected_active_plan_id is not null
-    and exists (
-      select 1
+  if p_outcome = 'nothing_scheduled' then
+    if p_expected_active_plan_id is not null
+      and exists (
+        select 1
+        from public.plan_workouts as w
+        where w.user_id = p_user_id
+          and w.plan_id = p_expected_active_plan_id
+          and w.workout_date = p_local_date
+          and w.workout_type <> 'rest'
+      )
+    then
+      return jsonb_build_object('status', 'plan_changed');
+    end if;
+  elsif p_outcome = 'already_done' then
+    if p_expected_active_plan_id is null
+      or not exists (
+        select 1
+        from public.plan_workouts as w
+        where w.user_id = p_user_id
+          and w.plan_id = p_expected_active_plan_id
+          and w.workout_date = p_local_date
+          and w.workout_type <> 'rest'
+      )
+      or exists (
+        select 1
+        from public.plan_workouts as w
+        where w.user_id = p_user_id
+          and w.plan_id = p_expected_active_plan_id
+          and w.workout_date = p_local_date
+          and w.workout_type <> 'rest'
+          and w.status = 'scheduled'
+          and w.actual_activity_id is null
+      )
+    then
+      return jsonb_build_object('status', 'plan_changed');
+    end if;
+  elsif p_outcome = 'sending' then
+    select coalesce(array_agg(open_w.id order by open_w.id), '{}'::uuid[])
+    into v_open_workout_ids
+    from (
+      select w.id
       from public.plan_workouts as w
       where w.user_id = p_user_id
         and w.plan_id = p_expected_active_plan_id
         and w.workout_date = p_local_date
         and w.workout_type <> 'rest'
-    )
-  then
-    return jsonb_build_object('status', 'plan_changed');
+        and w.status = 'scheduled'
+        and w.actual_activity_id is null
+      order by w.id
+      limit 20
+    ) as open_w;
+
+    select coalesce(array_agg(expected_id order by expected_id), '{}'::uuid[])
+    into v_expected_workout_ids
+    from unnest(coalesce(p_plan_workout_ids, '{}'::uuid[])) as expected_id;
+
+    if p_expected_active_plan_id is null
+      or cardinality(v_open_workout_ids) = 0
+      or v_open_workout_ids is distinct from v_expected_workout_ids
+    then
+      return jsonb_build_object('status', 'plan_changed');
+    end if;
   end if;
 
   insert into public.workout_reminder_deliveries

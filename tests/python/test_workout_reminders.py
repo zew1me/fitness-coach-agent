@@ -351,6 +351,20 @@ class FakeStore:
         ]
         return active, workouts
 
+    def _plan_matches(self, claim: ReminderClaim, expected_active_plan_id: str | None) -> bool:
+        current_active_plan_id = self.active_plans.get(claim.user_id)
+        if current_active_plan_id != expected_active_plan_id:
+            return False
+        current_decision, current_open = decide_day(
+            [w for w in self.workouts if w.user_id == claim.user_id],
+            active_plan_id=current_active_plan_id,
+            local_date=claim.local_date,
+        )
+        current_ids = sorted(w.id for w in current_open if w.id)[:20]
+        return current_decision == claim.outcome and (
+            claim.outcome != "sending" or current_ids == sorted(claim.plan_workout_ids)
+        )
+
     async def claim_day(
         self,
         claim: ReminderClaim,
@@ -373,7 +387,7 @@ class FakeStore:
         owned = [s for s in self.subscriptions.values() if s.user_id == claim.user_id]
         if not owned:
             return ClaimDayResult(status="no_subscription")
-        if self.active_plans.get(claim.user_id) != expected_active_plan_id:
+        if not self._plan_matches(claim, expected_active_plan_id):
             return ClaimDayResult(status="plan_changed")
         key = (claim.user_id, claim.local_date)
         if key in self.ledger:
@@ -959,3 +973,55 @@ async def test_mid_run_schedule_edit_defers_without_claiming_old_window(
     second = await _run(store, push, now=datetime(2026, 12, 21, 14, 10, tzinfo=UTC))
     assert second.sent == 1
     assert len(push.bodies_for(ben)) == 1
+
+
+async def test_mid_run_workout_resolution_defers_sending_without_claiming(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ana, ben = Browser("ana", "ana-phone"), Browser("ben", "ben-phone")
+    ben_workout = _workout("b", user_id="ben", title="Morning tempo")
+    store = FakeStore(
+        [_prefs("ana"), _prefs("ben")],
+        [ana, ben],
+        [_workout("a", user_id="ana"), ben_workout],
+        {"ana": "plan-1", "ben": "plan-1"},
+    )
+    push = PushService()
+    original_claim = store.claim_day
+
+    async def claim_with_ben_completed(
+        claim: ReminderClaim,
+        *,
+        expected_active_plan_id: str | None = None,
+        expected_reminder_time: time,
+        expected_time_zone: str,
+    ) -> ClaimDayResult:
+        result = await original_claim(
+            claim,
+            expected_active_plan_id=expected_active_plan_id,
+            expected_reminder_time=expected_reminder_time,
+            expected_time_zone=expected_time_zone,
+        )
+        if claim.user_id == "ana":
+            # Ben finishes today's workout before ben's sending claim runs.
+            store.workouts = [
+                _workout("a", user_id="ana"),
+                ben_workout.model_copy(update={"status": "completed"}),
+            ]
+        return result
+
+    monkeypatch.setattr(store, "claim_day", claim_with_ben_completed)
+
+    first = await _run(store, push)
+    assert first.sent == 1
+    assert first.deferred == 1
+    assert push.bodies_for(ben) == []
+    assert ("ben", TODAY) not in store.ledger
+
+    # Next run observes ben's completed workout and closes the day as already_done without sending.
+    monkeypatch.setattr(store, "claim_day", original_claim)
+    second = await _run(store, push, now=NOW + timedelta(minutes=30))
+    assert second.sent == 0
+    assert second.already_done == 1
+    assert push.bodies_for(ben) == []
+    assert store.ledger[("ben", TODAY)][:2] == ("already_done", 0)
