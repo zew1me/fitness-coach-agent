@@ -24,6 +24,7 @@ import { useLiveChatMessages } from "../lib/use-live-chat-messages";
 import { useMessageWindow } from "../lib/use-message-window";
 import { useProfileDrawer } from "../lib/use-profile-drawer";
 import { useWaitingStatus } from "../lib/use-waiting-status";
+import { useWorkoutReminderLink } from "../lib/workout-reminder-link";
 
 import { AccountMenuButton } from "./account-menu";
 import { Composer } from "./chat-composer";
@@ -33,6 +34,7 @@ import styles from "./coach-chat.module.css";
 import { NotificationPromptBanner } from "./notifications-provider";
 import { ProfileDrawer } from "./profile-drawer";
 import { SessionLoading } from "./session-loading";
+import { WorkoutReminderCard } from "./workout-reminder-card";
 
 function coachingStatusLabel(profileComplete: boolean): string {
   return profileComplete ? "Coaching ready" : "Building your athlete profile";
@@ -393,6 +395,7 @@ function CoachChatBody({
   });
   const waitingStatus = useWaitingStatus(sending);
   const draft = useChatDraft(setThreadError);
+  const workoutReminder = useWorkoutReminderLink(token.user_id);
 
   useEffect(() => {
     if (releaseVersion === 0) return;
@@ -455,6 +458,20 @@ function CoachChatBody({
               profile={athleteProfile.profile}
             />
             <NotificationPromptBanner />
+            {workoutReminder.reminder !== null ? (
+              <WorkoutReminderCard
+                onDismiss={workoutReminder.dismiss}
+                onManage={() => {
+                  workoutReminder.dismiss();
+                  void drawer.openDrawer();
+                }}
+                onPick={(prompt) => {
+                  draft.setComposer(prompt);
+                  workoutReminder.dismiss();
+                }}
+                reminder={workoutReminder.reminder}
+              />
+            ) : null}
           </div>
 
           <MessagesSection
@@ -500,6 +517,7 @@ function CoachChatBody({
         saving={athleteProfile.saving}
         setProfile={athleteProfile.setProfile}
         status={athleteProfile.status}
+        userId={token.user_id}
       />
     </main>
   );

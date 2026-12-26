@@ -44,6 +44,12 @@
 - `20261215012941_guard_unlink_activity_revision.sql` — service-only unlink wrapper rejects stale activity revisions under the link locks; apply before deploying the guarded correction endpoint.
 - `20261215013114_guard_rematch_workout_eligibility.sql` — guarded rematching rechecks workout eligibility while locked; apply before deploying activity corrections.
 - `20261221181134_serialize_image_workout_saves.sql` — service-only image activity batch RPC verifies the duplicate candidate snapshot and inserts under one per-athlete transaction lock (#700). The snapshot also includes previously confirmed or date-corrected rows that might need clarification when only one side has an image key; apply before deploying the image save endpoint. A preview ahead of the migration returns 503 rather than using an unserialized fallback.
+- `20261222000000_workout_reminders.sql` — server-only `notification_preferences`, `push_subscriptions` and the once-per-day `workout_reminder_deliveries` ledger for opt-in morning workout reminders (#665). Additive; apply before deploying the reminder endpoints.
+- `20261222120000_push_subscription_registered_at.sql` — tracks browser registration time (`registered_at`) separately from `updated_at` on `push_subscriptions` for cap eviction (#665).
+- `20261222173644_reminder_workout_snapshot.sql` — service-only single-snapshot workout read RPC for reminder scheduler chunks (#665).
+- `20261222175334_atomic_reminder_opt_in.sql` — service-only atomic opt-in RPC that locks an owned push subscription through preference update (#665).
+- `20261226033000_reminder_active_plan_workout_snapshot.sql` — service-only single-snapshot RPC resolving active plans and their workouts together (#665).
+- `20261226034500_atomic_reminder_claim.sql` — service-only atomic daily claim RPC verifying live consent, owned subscriptions and active-plan freshness (#665).
 
 `20261011183239` requires PostgreSQL 15+ (the local configuration uses 17). It retains the
 aggregate snapshot with the newest `created_at`, breaking ties by descending `id`, and removes
@@ -1144,3 +1150,108 @@ the direct-insert count to confirm they still match. Deploy no application code 
 inserts into `activities` directly; none exists. Rollback is to re-grant INSERT to
 `service_role` and re-create the trigger from `20261027190000`. The backfill objects are not
 needed again: shadow-written rows always have a source.
+
+## 20261222000000 — workout reminder preferences, push subscriptions and delivery ledger (2026-12-22)
+
+**File:** `supabase/migrations/20261222000000_workout_reminders.sql`
+
+**Change:** Adds three server-only tables for the first slice of #665:
+
+- `notification_preferences`: one row per athlete with `workout_reminders_enabled` (default
+  off), `workout_reminder_time` (default `07:00`, athlete-local) and the browser-reported IANA
+  `time_zone`. A check constraint refuses an enabled row without a time zone.
+- `push_subscriptions`: one row per browser Web Push subscription, unique on `endpoint`, with
+  the RFC 8291 receiver keys and success/failure bookkeeping. The backend deletes a row when
+  the push service answers 404 or 410.
+- `workout_reminder_deliveries`: the idempotency ledger, keyed by `(user_id, local_date)`. The
+  scheduler inserts the row before sending, so overlapping or retried runs cannot send twice.
+
+**Security note:** RLS is enabled with no client policies; `anon` and `authenticated` hold no
+privileges and only `service_role` can read or write. The endpoint URL and receiver keys are
+treated as secrets: the backend never logs them and never returns them to the browser.
+
+**All environments:** Additive. Apply before deploying the application change, otherwise the
+new `/api/notifications/*` endpoints return 503 (see
+[Deployments ahead of their migrations](#deployments-ahead-of-their-migrations)). No backfill:
+every athlete starts opted out. Local transactional tests apply the file inside a rolled-back
+transaction, so they do not reset local data.
+
+## 20261222120000 — track push subscription registration time separately (2026-12-22)
+
+**File:** `supabase/migrations/20261222120000_push_subscription_registered_at.sql`
+
+**Change:** Adds `registered_at timestamptz not null default timezone('utc', now())` to
+`public.push_subscriptions` and backfills any existing rows from `created_at`. Send-result
+bookkeeping (`record_push_success`, `record_push_failure`) updates `push_subscriptions` and
+bumps `updated_at` through its trigger, so browser-cap eviction orders by `registered_at`
+instead of `updated_at` to evict the least recently registered browser.
+
+**All environments:** Additive. Apply alongside `20261222000000` before deploying the
+application change. No new grants or RLS policies (inherits `push_subscriptions` table
+permissions). Local transactional tests apply the file inside a rolled-back transaction when
+the column is absent.
+
+## 20261222173644 — snapshot reminder workouts (2026-12-22)
+
+**File:** `supabase/migrations/20261222173644_reminder_workout_snapshot.sql`
+
+**Change:** Adds a service-role-only, security-invoker function that returns each scheduler
+chunk's workouts as a single JSON value. The query uses one database snapshot and is not
+truncated by PostgREST's table row limit, even while workout dates change.
+
+**All environments:** Additive; apply before deploying the scheduler change. A deployment
+that precedes this migration cannot read reminder workouts and must retry after migration.
+
+## 20261222175334 — atomic reminder opt-in (2026-12-22)
+
+**File:** `supabase/migrations/20261222175334_atomic_reminder_opt_in.sql`
+
+**Change:** Adds a service-role-only, security-invoker function that locks a currently owned
+push subscription through the opt-in preference write. Transfers or deletions that win first
+cause a 409 instead of acknowledging an opt-in with no browser. Omitted time zones remain
+untouched, including during concurrent registration refreshes. A later transfer can still
+remove the last device after opt-in; the scheduler never claims a day without a device.
+
+**All environments:** Additive; apply before deploying the opt-in route. Until then, enabling
+reminders cannot use the new function; opt-out remains available.
+
+## 20261226033000 — include active-plan selection in reminder workout snapshot (2026-12-26)
+
+**File:** `supabase/migrations/20261226033000_reminder_active_plan_workout_snapshot.sql`
+
+**Change:** Adds a service-role-only, `security invoker` function
+`public.reminder_active_plan_workout_snapshot(text[], date, date)` that resolves each
+athlete's newest active plan and joins its `plan_workouts` in a single SQL statement (one
+MVCC snapshot), returning `{"active_plans": {...}, "workouts": [...]}`. Previously the
+scheduler read `training_plans` and `plan_workouts` in separate requests, so a concurrent
+plan replacement could pair the old active-plan ID with the replacement workouts and record
+a false `nothing_scheduled` decision for the day. Uses a separate function name so any older
+deployment calling `reminder_workout_snapshot` keeps its existing JSON array contract during
+migration-first rollout.
+
+**All environments:** Additive; apply before deploying the updated scheduler read.
+`anon` and `authenticated` hold no execute privilege; only `service_role` can execute it.
+
+## 20261226034500 — atomic reminder claim with live consent, ownership and plan check (2026-12-26)
+
+**File:** `supabase/migrations/20261226034500_atomic_reminder_claim.sql`
+
+**Change:** Adds a service-role-only, `security invoker` function
+`public.claim_workout_reminder_day(text, date, text, uuid[], integer, uuid, time, text)` that
+locks the athlete's currently owned `push_subscriptions` (in `id` order, matching
+`enable_workout_reminders` to avoid deadlocks) and `notification_preferences` (`for share`),
+verifies `workout_reminders_enabled = true`, verifies `workout_reminder_time` and `time_zone`
+still match the window the scheduler selected (returning `schedule_changed` without claiming
+if edited mid-run), requires at least one owned subscription for every claim outcome, rechecks
+(intentionally without locking `training_plans` or `plan_workouts`) that the active plan and
+the day's workout eligibility still match the snapshot (verifying open scheduled unmatched
+non-rest workout IDs for `sending`, verifying all non-rest workouts are resolved for
+`already_done`, and verifying no non-rest workouts appeared for `nothing_scheduled`), inserts
+the `(user_id, local_date)` ledger row with `on conflict do nothing`, and returns the live
+subscriptions to dispatch to. Rejects opt-outs, schedule edits, shared-browser takeovers, plan
+replacements, and workout status/match edits committed before claim validation; changes
+committed after the unlocked plan/workout recheck or after the claim returns do not cancel the
+claim or an already-authorized dispatch.
+
+**All environments:** Additive; apply before deploying the updated scheduler claim call.
+`anon` and `authenticated` hold no execute privilege; only `service_role` can execute it.

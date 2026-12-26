@@ -102,6 +102,7 @@ async def test_calendar_returns_planned_and_recorded_in_range(monkeypatch) -> No
     assert status == 200
     assert body["start"] == "2026-05-22"
     assert body["end"] == "2026-08-28"
+    assert body["active_plan_id"] == "plan-1"
 
     assert repo.activity_calls == [("athlete-1", date(2026, 5, 22), date(2026, 8, 28))]
     assert repo.workout_calls == [("athlete-1", date(2026, 5, 22), date(2026, 8, 28))]

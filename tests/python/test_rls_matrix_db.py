@@ -84,6 +84,9 @@ SERVER_ONLY_TABLES = (
     "intervals_connections",
     "agent_emails",
     "coach_data_changes",
+    "notification_preferences",
+    "push_subscriptions",
+    "workout_reminder_deliveries",
 )
 
 # Tables that deliberately accept direct browser writes. None do today: the browser and SSR
@@ -103,6 +106,9 @@ SERVER_ONLY_USER_TABLES = (
     "chat_model_states",
     "intervals_connections",
     "coach_data_changes",
+    "notification_preferences",
+    "push_subscriptions",
+    "workout_reminder_deliveries",
 )
 
 
@@ -293,6 +299,21 @@ def _seed(cursor: Cursor[Any], athlete: Athlete) -> None:
     cursor.execute(
         "insert into public.intervals_connections"
         " (user_id, intervals_athlete_id, access_token_ciphertext) values (%s, 'i0', 'x')",
+        (user,),
+    )
+    cursor.execute(
+        "insert into public.notification_preferences"
+        " (user_id, workout_reminders_enabled, time_zone) values (%s, true, 'UTC')",
+        (user,),
+    )
+    cursor.execute(
+        "insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)"
+        " values (%s, %s, %s, %s)",
+        (user, f"https://fcm.googleapis.com/fcm/send/{user}", "B" + "A" * 86, "A" * 22),
+    )
+    cursor.execute(
+        "insert into public.workout_reminder_deliveries (user_id, local_date, outcome)"
+        " values (%s, '2026-07-01', 'sent')",
         (user,),
     )
 

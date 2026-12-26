@@ -209,6 +209,16 @@ superseded plans is preserved.
 
 No new tables were introduced for this lifecycle work (all app-level).
 
+### Workout reminders (Web Push)
+
+Opt-in morning reminders on days with a planned workout (#665) are delivered by Web Push, not
+the in-tab Notification API that #222 uses. A Vercel schedule (`schedules` in `vercel.json`,
+every 30 minutes, `CRON_SECRET` bearer) calls `/api/notifications/workout-reminders/run`; the
+`(user_id, local_date)` row in `workout_reminder_deliveries` is inserted before sending and is
+the idempotency key, so keep any new sender behind that claim. Only the active plan's open,
+non-rest workouts for the athlete-local day count. Never log push endpoints or receiver keys.
+Design, setup and follow-ups: [docs/workout-reminders.md](docs/workout-reminders.md).
+
 ### OpenAI model resilience
 
 Coach turns use the model ladder defined in `lib/agent/model-tiers.ts`: `gpt-6-luna`

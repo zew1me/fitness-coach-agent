@@ -7,8 +7,15 @@ type VercelRoute = {
   source: string;
 };
 
+type VercelSchedule = {
+  path?: string;
+  requestMethod?: "GET" | "POST";
+  schedule: string;
+};
+
 type VercelConfig = {
   rewrites?: VercelRoute[];
+  schedules?: Record<string, VercelSchedule>;
 };
 
 describe("vercel routing", () => {
@@ -77,6 +84,31 @@ describe("vercel routing", () => {
     expect(rewrittenDestination("/api/chat/model-state/lease")).toBe(
       "/api/index.py",
     );
+  });
+
+  it("routes notification settings and the reminder schedule to FastAPI", () => {
+    expect(rewrittenDestination("/api/notifications/preferences")).toBe(
+      "/api/index.py",
+    );
+    expect(rewrittenDestination("/api/notifications/push-subscriptions")).toBe(
+      "/api/index.py",
+    );
+    const schedule = config.schedules?.["workout-reminders"];
+    expect(schedule).toEqual({
+      path: "/api/notifications/workout-reminders/run",
+      requestMethod: "POST",
+      schedule: "*/30 * * * *",
+    });
+    expect(rewrittenDestination(schedule?.path ?? "")).toBe("/api/index.py");
+  });
+
+  it("keeps every schedule within the Hobby plan's 15-minute minimum", () => {
+    for (const { schedule } of Object.values(config.schedules ?? {})) {
+      const minute = schedule.split(" ")[0] ?? "";
+      const step = minute.startsWith("*/") ? Number(minute.slice(2)) : 60;
+      expect(minute).not.toBe("*");
+      expect(step).toBeGreaterThanOrEqual(15);
+    }
   });
 
   it("does not rewrite the exact Next.js chat streaming route", () => {

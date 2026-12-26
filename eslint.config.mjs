@@ -123,6 +123,15 @@ export default defineConfig([
     },
   },
   {
+    // The browser loads the Web Push service worker as a classic script from /sw.js, so it runs
+    // in the ServiceWorkerGlobalScope (`self`, `clients`) rather than a window or Node.
+    files: ["public/sw.js"],
+    languageOptions: {
+      sourceType: "script",
+      globals: globals.serviceworker,
+    },
+  },
+  {
     // CSS module declarations mirror `import styles from "./x.module.css"`, which is a default import.
     files: ["**/*.module.css.d.ts"],
     rules: {
