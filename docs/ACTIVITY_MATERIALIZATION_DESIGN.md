@@ -22,6 +22,19 @@ members. A replay returns the existing activity ID without changing the projecti
 matching a workout. Uploads saved before this phase still have no byte identity; their
 first replay can create a duplicate. Intervals and cross-format matching are unchanged.
 
+Workouts the coach reads from an athlete's image (#700) are written as `screenshot_extract`
+activities through the same shadow writer, so their source is `ingest_format = 'screenshot'`.
+Before writing, the endpoint plans the batch against an active candidate snapshot. Its
+same-day heuristic is conservative; it adds no identity constraint and does not group
+sources. The engine's decision is conditional on that snapshot: `save_image_activity_batch`
+rechecks it under a per-athlete transaction lock before inserting through
+`create_activity_with_source`. Overlapping image imports cannot both commit decisions
+based on the old snapshot, and equal rows in one batch are still separate workouts. A
+confirmed row equal to an earlier confirmed save, or an equal row whose saved date was
+corrected, pauses for explicit clarification when only one side has an image key, rather
+than assuming either replay or new workout.
+The lock is specific to image imports; it does not serialize other ingestion paths.
+
 **Next slices, in dependency order:**
 
 1. Finish #533's backfill tooling and verification; gate contract on independent

@@ -1,4 +1,4 @@
-"""Generate deterministic synthetic FIT and Riduck PNG assets for Replay Set v1 (#613)."""
+"""Generate deterministic synthetic FIT and PNG assets for Replay Set v1 (#613, #700)."""
 
 from __future__ import annotations
 
@@ -196,17 +196,21 @@ _FONT_5X7: dict[str, tuple[str, ...]] = {
     "E": ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
     "F": ("11111", "10000", "10000", "11110", "10000", "10000", "10000"),
     "G": ("01110", "10001", "10000", "10111", "10001", "10001", "01110"),
+    "H": ("10001", "10001", "10001", "11111", "10001", "10001", "10001"),
     "I": ("01110", "00100", "00100", "00100", "00100", "00100", "01110"),
     "K": ("10001", "10010", "10100", "11000", "10100", "10010", "10001"),
     "L": ("10000", "10000", "10000", "10000", "10000", "10000", "11111"),
     "M": ("10001", "11011", "10101", "10101", "10001", "10001", "10001"),
     "N": ("10001", "11001", "10101", "10011", "10001", "10001", "10001"),
     "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
+    "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
     "R": ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
     "S": ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
     "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
     "U": ("10001", "10001", "10001", "10001", "10001", "10001", "01110"),
     "V": ("10001", "10001", "10001", "10001", "10001", "01010", "00100"),
+    "W": ("10001", "10001", "10001", "10101", "10101", "10101", "01010"),
+    "Y": ("10001", "10001", "01010", "00100", "00100", "00100", "00100"),
 }
 
 
@@ -342,6 +346,37 @@ def build_riduck_png_bytes() -> bytes:
     return canvas.encode_png()
 
 
+# Rows of the synthetic training-log screenshot (#700), newest first. Against the
+# data-heavy-competitor fixture on 2026-11-20, Nov 19 and Nov 18 are already logged and the
+# other three are missing.
+TRAINING_LOG_ROWS = (
+    ("THU NOV 19 2026", "STRENGTH", "0:45:00", "--", "--"),
+    ("WED NOV 18 2026", "RIDE", "1:30:00", "44.0 KM", "135"),
+    ("TUE NOV 17 2026", "RUN", "0:32:10", "5.2 KM", "148"),
+    ("SAT NOV 14 2026", "RIDE", "1:15:00", "36.5 KM", "141"),
+    ("WED NOV 11 2026", "WALK", "0:50:00", "4.1 KM", "--"),
+)
+
+
+def build_training_log_png_bytes() -> bytes:
+    """Render a synthetic app activity list with one workout per row."""
+    canvas = _RgbCanvas(840, 132 + 44 * len(TRAINING_LOG_ROWS), (248, 250, 252))
+    ink = (15, 23, 42)
+    muted = (71, 85, 105)
+    columns = (40, 250, 420, 560, 720)
+
+    canvas.fill_rect(24, 20, 792, 56, (255, 255, 255))
+    canvas.draw_text(40, 36, "MY TRAINING LOG", ink, scale=3)
+    for x, label in zip(columns, ("DATE", "TYPE", "TIME", "DIST", "AVG HR"), strict=True):
+        canvas.draw_text(x, 96, label, muted, scale=2)
+    for index, row in enumerate(TRAINING_LOG_ROWS):
+        top = 120 + 44 * index
+        canvas.fill_rect(24, top, 792, 38, (255, 255, 255))
+        for x, value in zip(columns, row, strict=True):
+            canvas.draw_text(x, top + 12, value, ink, scale=2)
+    return canvas.encode_png()
+
+
 def main(assets_dir: Path = _ASSETS_DIR) -> None:
     assets_dir.mkdir(parents=True, exist_ok=True)
     rides = [
@@ -389,6 +424,7 @@ def main(assets_dir: Path = _ASSETS_DIR) -> None:
     for ride in rides:
         (assets_dir / ride.filename).write_bytes(build_fit_bytes(ride))
     (assets_dir / "riduck-training-balance.png").write_bytes(build_riduck_png_bytes())
+    (assets_dir / "training-log-screenshot.png").write_bytes(build_training_log_png_bytes())
 
 
 if __name__ == "__main__":

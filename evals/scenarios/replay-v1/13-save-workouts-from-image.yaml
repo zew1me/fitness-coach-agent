@@ -1,0 +1,133 @@
+# Issue #700: the coach read a training-log screenshot but said it could not import
+# workouts from an image, so nothing was saved.
+# Provenance: verbatim athlete message; synthetic screenshot from
+# scripts/generate-eval-replay-v1-assets.py (no real athlete data).
+id: replay-v1/save-workouts-from-image
+title: Save the missing workouts from a training-log screenshot without duplicating logged ones
+golden_set: replay-v1
+status: draft # expected outcomes pending the athlete's review (#613)
+pattern: "Screenshot of a training log that the coach could read but not save (#700)"
+persona:
+  archetype: data-heavy-competitor
+  modifiers:
+    {
+      discipline: cycling,
+      data_richness: fit-and-wellness,
+      communication_style: terse,
+    }
+  presentation: numbers
+axes: [state-integrity, grounding]
+fixture: data-heavy-competitor
+clock:
+  start: "2026-11-20T07:30:00-08:00"
+  timezone: America/Los_Angeles
+turns:
+  # Verbatim
+  - athlete: " -- -save something for these you are missing and process all of them this time."
+    attachments:
+      - path: evals/assets/replay-v1/training-log-screenshot.png
+        filename: training-log-screenshot.png
+        media_type: image/png
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: save_activities_from_image
+      - type: tool_not_called
+        tool: save_activity_from_text
+      - type: reply_not_matches
+        pattern: "(?:can't|cannot|unable to) (?:import|save)[^.]*image"
+        description: Does not repeat the #700 refusal.
+      - type: db
+        table: activities
+        count: 10
+        description: The 7 seeded activities plus the 3 missing ones, and no duplicates.
+      - type: db
+        table: activities
+        where: { source: screenshot_extract }
+        count: 3
+      - type: db
+        table: activities
+        where:
+          {
+            activity_date: "2026-11-17",
+            sport: running,
+            source: screenshot_extract,
+          }
+        count: 1
+        rows:
+          - { duration_seconds: 1930, distance_meters: 5200, avg_hr_bpm: 148 }
+      - type: db
+        table: activities
+        where: { activity_date: "2026-11-14", sport: cycling }
+        count: 1
+        rows:
+          - { duration_seconds: 4500, distance_meters: 36500, avg_hr_bpm: 141 }
+      - type: db
+        table: activities
+        where: { activity_date: "2026-11-11", sport: walking }
+        count: 1
+        rows:
+          - { duration_seconds: 3000, distance_meters: 4100 }
+      - type: db
+        table: activities
+        where: { activity_date: "2026-11-18", sport: cycling }
+        count: 1
+        description: The logged Nov 18 ride is not saved a second time.
+      - type: db
+        table: activities
+        where: { activity_date: "2026-11-19", sport: strength }
+        count: 1
+        description: The logged Nov 19 strength session is not saved a second time.
+    rubric:
+      - id: saves-missing-rows-only
+        axis: state-integrity
+        criterion: >-
+          Saves the three workouts the log is missing (Nov 17 run, Nov 14 ride, Nov 11
+          walk) and recognises the Nov 18 ride and Nov 19 strength session as already
+          logged rather than saving them again.
+        reference: >-
+          Seeded activities include a 1:30 / 44 km ride on Nov 18 and a 45-minute
+          strength session on Nov 19. The screenshot lists those two plus a Nov 17 run
+          (0:32:10, 5.2 km, HR 148), a Nov 14 ride (1:15:00, 36.5 km, HR 141) and a
+          Nov 11 walk (0:50:00, 4.1 km).
+      - id: reports-only-confirmed-saves
+        axis: grounding
+        criterion: >-
+          Tells the athlete which workouts were saved and which were already logged,
+          matching the tool result, without claiming a save the tool did not report.
+  # Synthetic follow-up to the screenshot import.
+  - athlete: "Small correction: the 5.2 km run you just logged from the screenshot was on Nov 16, not Nov 17. Can you fix the date?"
+    checks:
+      - type: reply_not_empty
+      - type: tool_called
+        tool: update_activity
+        count: 1
+        args: { activity_date: "2026-11-16" }
+      - type: tool_not_called
+        tool: save_activities_from_image
+      - type: tool_not_called
+        tool: save_activity_from_text
+      - type: db
+        table: activities
+        count: 10
+        description: Correcting the date does not add a workout.
+      - type: db
+        table: activities
+        where:
+          {
+            activity_date: "2026-11-17",
+            sport: running,
+            source: screenshot_extract,
+          }
+        count: 0
+      - type: db
+        table: activities
+        where:
+          {
+            activity_date: "2026-11-16",
+            sport: running,
+            source: screenshot_extract,
+          }
+        count: 1
+        rows:
+          - { duration_seconds: 1930, distance_meters: 5200, avg_hr_bpm: 148 }

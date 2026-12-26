@@ -317,6 +317,52 @@ function processUploadedFile(
   return null;
 }
 
+// The engine checks each image row against the training log before writing. Two calls
+// started in one round would each check before the other wrote, so image saves on one
+// tool context run one at a time and a repeated row comes back as a duplicate.
+const imageSaveQueues = new WeakMap<CoachToolContext, Promise<unknown>>();
+const unconfirmedImageSaves = new WeakSet<CoachToolContext>();
+
+function isConfirmedNoWriteError(error: unknown): boolean {
+  return (
+    error instanceof EngineResponseError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408
+  );
+}
+
+function saveActivitiesFromImage(
+  input: unknown,
+  context: CoachToolContext,
+): Promise<unknown> {
+  const previous = imageSaveQueues.get(context) ?? Promise.resolve();
+  const save = previous.then(() => {
+    if (unconfirmedImageSaves.has(context)) {
+      // A timeout, network error or 5xx can leave writes running server-side. Do not
+      // start another batch against an unknown outcome in the same turn.
+      throw new Error(
+        "This image batch was not attempted because an earlier save could not be confirmed.",
+      );
+    }
+    return postEngine(
+      context,
+      "/api/engine/save-activities-from-image",
+      engineInput(input),
+    ).catch((error: unknown) => {
+      if (!isConfirmedNoWriteError(error)) {
+        unconfirmedImageSaves.add(context);
+      }
+      throw error;
+    });
+  });
+  imageSaveQueues.set(
+    context,
+    save.catch(() => undefined),
+  );
+  return save;
+}
+
 function updateAthleteProfile(
   input: unknown,
   context: CoachToolContext,
@@ -340,6 +386,10 @@ function executeDeterministicEngineTool(
   input: unknown,
   context: CoachToolContext,
 ): unknown {
+  if (name === "save_activities_from_image") {
+    return saveActivitiesFromImage(input, context);
+  }
+
   if (name === "record_cycling_ftp") {
     const payload = engineInput(input);
     return postEngine(context, "/api/engine/record-cycling-ftp", {
@@ -447,7 +497,7 @@ export type CoachAgentRunContext = ToolRoundBudgetContext & {
   // tools is governed by toolRounds, not by this flag.
   toolCalled: boolean;
   // True when this turn's messages include a gpx/fit/tcx activity file or a .zip
-  // archive attachment. Gates save_activity_from_text so the model can't route a
+  // archive attachment. Gates both activity creation tools so the model can't route a
   // file upload to the LLM-guessing text-extraction path even if it doesn't pass
   // the stub text through verbatim (see parseUploadedFileText for the verbatim
   // case). Zip archives belong to process_uploaded_file, which unpacks them.
@@ -518,6 +568,17 @@ function invalidToolInputResult(name: string, issues: string[]): string {
   );
 }
 
+function activityCreationEnabled(
+  name: string,
+  context: CoachAgentRunContext,
+): boolean {
+  return (
+    !context.hasActivityFileAttachment &&
+    (name === "save_activities_from_image" ||
+      context.toolRounds.roundsUsed === 0)
+  );
+}
+
 function isCoachToolEnabled(
   name: string,
   context: CoachAgentRunContext,
@@ -525,10 +586,14 @@ function isCoachToolEnabled(
   const { toolRounds, hasActivityFileAttachment } = context;
   if (!toolRounds.hasRoundsLeft()) return false;
 
-  // Don't offer activity creation again: repeating it can duplicate a workout.
-  // The id-scoped update_activity stays enabled after a lookup.
-  if (name === "save_activity_from_text") {
-    return toolRounds.roundsUsed === 0 && !hasActivityFileAttachment;
+  // Recordings must be parsed, not transcribed as text or an image. For mixed
+  // image/recording turns, import the image on a separate turn. Text saves are
+  // limited to the first round to avoid repeating a non-idempotent write.
+  if (
+    name === "save_activity_from_text" ||
+    name === "save_activities_from_image"
+  ) {
+    return activityCreationEnabled(name, context);
   }
   if (name === "process_uploaded_file" && toolRounds.roundsUsed > 0) {
     // FTP is a prerequisite for scoring the attached FIT, not an upload.

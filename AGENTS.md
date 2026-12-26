@@ -419,6 +419,48 @@ role may insert into `activities` directly. Create activities only through
 `activities` is not yet recomposed from its sources. The design's status section separates
 shipped groundwork from planned behaviour.
 
+### Workouts read from an image (#700)
+
+The lead coach sees an attached image as `input_image` and as the `analyze-screenshot`
+extraction text, whose header may include an engine-validated `image_object_key` (never
+the client-supplied URL). To log the workouts an image shows, it calls `save_activities_from_image`
+with the rows it read, leaving out planned or scheduled sessions the image does not show as done
+(the engine cannot tell them apart). `POST /api/engine/save-activities-from-image`
+(`backend/services/image_activities.py`) requires a token with the `metrics:write` scope (the
+web coach's browser token has every scope) and never re-reads the image: it validates each row,
+skips one that matches an active activity on the same date (same sport bucket, or either
+side `general`, unless duration or distance shows a clearly different session), and saves
+the rest through `create_activity_with_source` as `screenshot_extract`. Provenance is
+`ingest_format = 'screenshot'`, `raw_extraction.entered_from = "image"`, and the image's
+object key when it is the athlete's own upload. Every row gets its own `saved`,
+`duplicate`, `invalid`, `failed` or `needs_confirmation` result. For a row equal to an
+earlier image save with an image key on only one side, when both are confirmed or that
+save's date has since been corrected (confirmed or not), or for an unclaimed row from the
+same image with equal core measurements but changed transcription, the engine holds the
+write and returns `needs_confirmation`, not `duplicate`. A row that also matches a
+different same-day activity is first reported as its duplicate (neither outcome writes,
+and rows without a replay hold get first pick of same-day matches so a held row cannot
+take a sibling's only match); once the athlete rules that out, the `confirmed_distinct`
+resend is held. The response lists every possible existing activity covered by the token; the coach must disclose all
+of them and confirm that the row is distinct from each. If there are more than 20 candidates,
+no token is issued and the log must be reconciled separately. If the athlete says it is another
+workout, the coach can resend the row
+with `confirmed_distinct: true` and the returned token as `key_change_confirmation`,
+keeping the same image reference.
+The token scopes the confirmation to the row, incoming key and current candidates; it
+is not row identity. Retries are not universally safe (for example, a partial keyless
+batch has no stable row IDs). Neither confirmation field proves what the athlete said:
+it is the coach's assertion, like other athlete-confirmed writes. The
+same-day check is evidence, not an identity constraint: equal rows in the same batch can
+be distinct workouts. `save_image_activity_batch` returns one complete candidate snapshot
+(including prior image rows whose dates were corrected), then rechecks it and commits the
+planned writes in the same transaction under a per-athlete lock. A stale decision writes
+nothing and the engine replans. This serializes image saves even across tool contexts,
+with different image keys, or without a key; it does not lock other ingestion paths.
+Automatic plan matching requires `plans:write`; match details are returned only with
+`plans:read`. Matching is best effort and a duplicate replay does not retry it, so a
+historical activity may remain unmatched if the post-save match was interrupted.
+
 ### Unsupported file attachments → text (do not send to the model as `input_file`)
 
 OpenAI's Responses API ingests images natively and can also accept PDFs via `input_file`. Athletes primarily attach activity files — `.fit` (`application/vnd.garmin.fit`) and `.gpx` (`application/gpx+xml`) — which it **cannot** ingest, and it rejects a `filename` sent alongside a `file_url`/`file_id` reference (`400 Mutually exclusive parameters … 'file_id' or 'filename'`). A single rejected content part aborts the stream, surfacing as an **empty assistant bubble**.

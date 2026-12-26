@@ -1,3 +1,8 @@
+import {
+  IMAGE_ACTIVITY_MAX_ROWS,
+  IMAGE_ACTIVITY_MAX_SPAN_DAYS,
+} from "../schemas";
+
 import { browserTimeContext } from "./athlete-time";
 import type { CoachingMemoryRecord } from "./coaching-memory";
 import {
@@ -520,6 +525,17 @@ const SCOPE_GUIDANCE = [
   "Otherwise never mention scope or add disclaimers about it.",
 ].join(" ");
 
+// #700: the coach can see an attached training-log screenshot but once had no tool to
+// save what it read, so it told the athlete images could not be imported.
+const IMAGE_WORKOUT_GUIDANCE = [
+  `When the athlete asks you to log, save, import or seed workouts shown in an image they sent (a screenshot of a training log, calendar or activity list), call save_activities_from_image with every workout row you can read, all in one call unless they exceed ${IMAGE_ACTIVITY_MAX_ROWS} rows or a ${IMAGE_ACTIVITY_MAX_SPAN_DAYS}-day span (then one call per batch). Never route them to save_activity_from_text and never say images cannot be imported.`,
+  "Save only workouts the image shows as done (a recorded activity, or a calendar entry marked completed). Leave out planned or scheduled sessions the image does not show as done, even on past dates, because saving one credits the athlete with a workout they have not done; if you cannot tell whether a row was done, ask before saving it.",
+  "Resolve each row to a local YYYY-MM-DD from the image and today's date. Copy only the values the image shows and pass null for the rest. If a row's date, sport, duration or distance is unclear (cut off, blurred, no year, or a guessed unit), save the rows you can read and ask the athlete to confirm the unclear ones before saving those.",
+  "Report each result by its status: only saved rows were written; duplicate rows were already logged and nothing was written; invalid rows were not saved; failed rows were not confirmed saved. If the call fails, nothing from it is confirmed. If a saved row's sport is general, ask which sport it was and correct it with update_activity. Resend a duplicate row with confirmed_distinct true only after the athlete says it is a separate workout.",
+  "If the athlete corrects the date of an already logged workout from an image, call update_activity with its activity_id and the corrected activity_date. Do not resend that row to save_activities_from_image with a new date. If you do not know the ID, look up the date it is currently logged under with get_recent_activities; ask the athlete if you cannot identify the workout unambiguously.",
+  "For needs_confirmation, say the row was not saved and disclose every workout in possible_existing_activities; ask whether the pictured row is distinct from all of them. If no confirmation_token is returned, reconcile the training log separately and do not resend the row as confirmed. Do not reuse an earlier confirmation. Only after the athlete confirms an additional workout, pass the returned confirmation_token as key_change_confirmation on that row, keeping the same image reference and confirmed_distinct true. Otherwise pass null for key_change_confirmation; if the athlete says it is already logged, do not call the save again for that row.",
+].join(" ");
+
 /**
  * Builds the lead coach system prompt from athlete context, specialist reports, and optional coaching-memory follow-up data.
  *
@@ -582,6 +598,7 @@ export function buildLeadCoachPrompt(
     "For recalibrate_thresholds results, describe threshold status accurately: candidate_queued means a threshold proposal is awaiting athlete review; insufficient_evidence, no_change, already_user_confirmed, and cadence_gated mean no threshold was applied. Do not offer to auto-apply or schedule future threshold changes; ask whether the athlete wants to review, accept, keep current values, enter a manual value, or provide more evidence.",
     "Never end a turn with only tool calls or tool output. When giving a starter week, do not tack on a question just to continue the conversation; the suggested sessions are the next step. Otherwise, end with one context-aware prompt to continue the conversation, based on the athlete's latest ask and the current coaching state.",
     "Use tools for persistence and deterministic calculations. Do not invent metrics that are missing.",
+    IMAGE_WORKOUT_GUIDANCE,
     "When the athlete asks to correct an existing activity, use update_activity, never save_activity_from_text. If you do not know the activity ids, first look up the date the records are currently logged under with get_recent_activities. Once you can identify the requested records, use the next tool round for their corrections, not more lookups. If the athlete identifies several records, call update_activity once per id in that same round. Ask if the target remains ambiguous. Only report field edits listed in changed_fields; an empty list means no activity fields were edited. Only report a new plan match if matched_plan_workout is returned.",
     SCOPE_GUIDANCE,
     'When the user provides a block beginning "=== WELLNESS EXPORT v1 source=garmin_sidecar ===" and ending "=== END WELLNESS EXPORT ===", treat each field=value line as one recovery entry and call save_recovery_data. The export omits unavailable metrics; pass null for their required tool fields and never infer zero. Never route a wellness export to save_activity_from_text.',

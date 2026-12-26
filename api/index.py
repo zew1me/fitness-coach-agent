@@ -5,6 +5,7 @@ import io
 import logging
 import os
 import zipfile
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict, dataclass
@@ -127,6 +128,7 @@ from backend.repos.oauth_repo_base import OAuthRepositoryNotConfiguredError
 from backend.repos.supabase_repo import (
     ActivityUpdateConflictError,
     DuplicateActivityUploadError,
+    ImageActivitySnapshot,
     RecordNotFoundError,
     RepositoryNotConfiguredError,
     SupabaseRepository,
@@ -156,6 +158,13 @@ from backend.services.goal_service import (
     GoalService,
     InvalidGoalPayloadError,
     UnknownGoalActionError,
+)
+from backend.services.image_activities import (
+    SaveActivitiesFromImageRequest,
+    activity_brief,
+    build_image_activity,
+    plan_image_rows,
+    verified_image_object_key,
 )
 from backend.services.intervals import (
     IntervalsConfigurationError,
@@ -385,6 +394,27 @@ async def require_user_context(authorization: str | None = Header(default=None))
     except Exception as exc:
         logger.warning("bearer auth failed error_type=%s", type(exc).__name__)
         raise HTTPException(status_code=401, detail="Invalid bearer token") from exc
+
+
+def require_scope(scope: str) -> Callable[..., Awaitable[UserContext]]:
+    """Like ``require_user_context``, but the token's grant must also carry ``scope``.
+
+    An athlete can approve a narrower grant than the web coach's browser token (which
+    holds every supported scope), so identity alone does not authorize a write.
+    """
+
+    async def dependency(
+        user_context: UserContext = Depends(require_user_context),
+    ) -> UserContext:
+        if scope not in user_context.scopes:
+            raise HTTPException(
+                status_code=403,
+                detail=f"This action requires the {scope} scope.",
+                headers={"WWW-Authenticate": f'Bearer error="insufficient_scope", scope="{scope}"'},
+            )
+        return user_context
+
+    return dependency
 
 
 async def _run_chat_model_state_operation(
@@ -2243,7 +2273,7 @@ class ProcessUploadedFileRequest(BaseModel):
 @app.post("/api/engine/analyze-screenshot")
 async def analyze_screenshot_endpoint(
     payload: AnalyzeScreenshotRequest,
-    _: UserContext = Depends(require_user_context),
+    user_context: UserContext = Depends(require_user_context),
 ) -> Mapping[str, object]:
     from backend.services.screenshot import analyze_screenshot
 
@@ -2252,6 +2282,10 @@ async def analyze_screenshot_endpoint(
         "screenshot_type": result.screenshot_type,
         "data": result.data,
         "raw_response": result.raw_response,
+        "image_object_key": verified_image_object_key(
+            user_context.user_id,
+            r2_service.resolve_object_key(object_key="", public_url=payload.image_url),
+        ),
     }
 
 
@@ -3758,6 +3792,161 @@ async def save_activity_from_text(
     )
 
 
+def _image_object_key(user_id: str, image_url: str | None) -> str | None:
+    if not image_url:
+        return None
+    return verified_image_object_key(
+        user_id, r2_service.resolve_object_key(object_key=image_url, public_url=image_url)
+    )
+
+
+def _prepare_image_rows(
+    payload: SaveActivitiesFromImageRequest,
+    existing: list[Activity],
+    *,
+    user_id: str,
+    image_object_key: str | None,
+    load_inputs: tuple[_AthleteProfile, list[SportThreshold]],
+) -> tuple[list[dict[str, object]], list[tuple[dict[str, object], Activity]]]:
+    """One result per row, plus the activities to write with the result each one fills in.
+
+    Every activity is built before the first write, so an unexpected build error fails the
+    call while nothing is saved, instead of hiding rows that were already written.
+    """
+    decisions = plan_image_rows(
+        payload.activities,
+        existing,
+        today=datetime.now(UTC).date(),
+        image_object_key=image_object_key,
+    )
+    results: list[dict[str, object]] = []
+    to_save: list[tuple[dict[str, object], Activity]] = []
+    for index, (row, decision) in enumerate(zip(payload.activities, decisions, strict=True)):
+        result: dict[str, object] = {"index": index}
+        results.append(result)
+        if decision.status == "invalid":
+            result.update(status="invalid", reason=decision.reason)
+            continue
+        if decision.status == "needs_confirmation":
+            result.update(
+                status=decision.status,
+                reason=decision.reason,
+                confirmation_token=decision.confirmation_token,
+                possible_existing_activities=[
+                    activity_brief(a) for a in decision.possible_existing
+                ],
+                possible_existing_activity=(
+                    activity_brief(decision.existing) if decision.existing is not None else None
+                ),
+            )
+            continue
+        if decision.existing is not None:
+            result.update(status="duplicate", existing_activity=activity_brief(decision.existing))
+            continue
+        activity = build_image_activity(
+            row,
+            user_id=user_id,
+            source_app=payload.source_app,
+            image_object_key=image_object_key,
+        )
+        if row.tss is None:
+            recompute_activity_load(activity, *load_inputs)
+        to_save.append((result, activity))
+    return results, to_save
+
+
+async def _commit_image_rows(
+    payload: SaveActivitiesFromImageRequest, user_id: str, image_object_key: str | None
+) -> tuple[list[dict[str, object]], list[tuple[dict[str, object], Activity]]]:
+    dates = [row.activity_date for row in payload.activities]
+    window = (min(dates), max(dates))
+    snapshot = await _activity_repo_call(
+        repo.save_image_activity_batch(user_id, window=window, image_key=image_object_key),
+        detail="Failed to load activities.",
+        log_message=f"image duplicate candidates failed for user_id={user_id}",
+    )
+    load_inputs = await _load_activity_profile_and_thresholds(user_id)
+    # Replan when a concurrent save changes the candidates. The database checks our
+    # decision's snapshot under the same lock and transaction as the inserts.
+    for _ in range(3):
+        results, to_save = _prepare_image_rows(
+            payload,
+            snapshot.candidates,
+            user_id=user_id,
+            image_object_key=image_object_key,
+            load_inputs=load_inputs,
+        )
+        if not to_save:
+            return results, []
+        outcome = await _activity_repo_call(
+            repo.save_image_activity_batch(
+                user_id,
+                window=window,
+                image_key=image_object_key,
+                expected_snapshot=snapshot.token,
+                activities=[activity for _, activity in to_save],
+            ),
+            detail="Could not confirm the image save.",
+            log_message=f"image batch save failed for user_id={user_id}",
+        )
+        if isinstance(outcome, ImageActivitySnapshot):
+            snapshot = outcome
+            continue
+        saved = []
+        for (result, _), created in zip(to_save, outcome, strict=True):
+            if created is None:
+                result["status"] = "failed"
+            else:
+                result.update(status="saved", activity=activity_brief(created))
+                saved.append((result, created))
+        return results, saved
+    raise HTTPException(status_code=503, detail="The activity log changed; retry the image save.")
+
+
+@app.post("/api/engine/save-activities-from-image")
+async def save_activities_from_image(
+    payload: SaveActivitiesFromImageRequest,
+    user_context: UserContext = Depends(require_scope("metrics:write")),
+) -> Mapping[str, object]:
+    """Save workouts the coach read from an athlete's image, one result per row (#700)."""
+    user_id = user_context.user_id
+    image_object_key = _image_object_key(user_id, payload.image_url)
+    results, saved_rows = await _commit_image_rows(payload, user_id, image_object_key)
+    for result, created in saved_rows:
+        # Recording metrics does not grant permission to change a training plan.
+        if "plans:write" not in user_context.scopes:
+            continue
+        # Best-effort, as on the other write paths: get-compliance-summary matches again at
+        # read time under the same revision guard, so a retry that finds this row as a
+        # duplicate leaves no match behind.
+        matched = await _try_match_activity_to_plan(user_id, created, guard_revision=True)
+        # A write-only grant must not receive plan identifiers or titles.
+        if matched is not None and "plans:read" in user_context.scopes:
+            result["matched_plan_workout"] = matched
+    counts = Counter(str(result["status"]) for result in results)
+    logger.info("save_activities_from_image user_id=%s counts=%s", user_id, dict(counts))
+    response: dict[str, object] = {
+        "status": "processed",
+        "saved_count": counts["saved"],
+        "duplicate_count": counts["duplicate"],
+        "needs_confirmation_count": counts["needs_confirmation"],
+        "invalid_count": counts["invalid"],
+        "failed_count": counts["failed"],
+        "image_reference_saved": image_object_key is not None and counts["saved"] > 0,
+        "results": results,
+    }
+    saved = [result for result in results if result["status"] == "saved"]
+    try:
+        rebuild = await _refresh_uploaded_load(user_id, saved)
+    except Exception:  # the rows are committed, so a refresh fault must not hide them
+        # The activities trigger has already queued the rebuild for the next load read.
+        logger.exception("save_activities_from_image load refresh failed user_id=%s", user_id)
+        rebuild = "pending"
+    if rebuild:
+        response["load_rebuild"] = rebuild
+    return response
+
+
 async def _add_planned_fit_sport_hint(activity: Activity) -> None:
     raw = activity.raw_extraction
     if (
@@ -4660,9 +4849,22 @@ async def get_compliance_summary(
         persisted_matches = []
         for match in matches:
             try:
-                await _persist_workout_match(user_id, match.workout, match.activity)
-            except (RecordNotFoundError, RuntimeError):
-                # A stale match (e.g. the workout or activity was deleted/reassigned
+                await _persist_workout_match(
+                    user_id,
+                    match.workout,
+                    match.activity,
+                    # Recheck under lock that the workout is still open and the activity
+                    # unchanged, so a skip or correction made after this read is never
+                    # replaced by an automatic completion.
+                    expected_revision=match.activity.updated_at,
+                )
+            except (RecordNotFoundError, RuntimeError, PostgRESTAPIError) as exc:
+                # Caught locally rather than by the shared PostgREST handler only for the
+                # guarded RPC's 40001 (the workout or activity changed since this read);
+                # any other SQLSTATE still propagates to it.
+                if isinstance(exc, PostgRESTAPIError) and exc.code != "40001":
+                    raise
+                # A stale match (e.g. the workout or activity was deleted/reassigned/resolved
                 # since the match was computed) must not abort the whole summary —
                 # skip it and reconcile it again on the next read.
                 logger.exception(

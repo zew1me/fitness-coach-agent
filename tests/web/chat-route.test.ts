@@ -664,6 +664,54 @@ describe("app/api/chat route model context", () => {
     });
   });
 
+  it("includes an engine-validated key but never a client-supplied URL", async () => {
+    const image = (
+      filename: string,
+      url: string,
+    ): { filename: string; mediaType: string; type: "file"; url: string } => ({
+      filename,
+      mediaType: "image/png",
+      type: "file" as const,
+      url,
+    });
+    const messages = [
+      {
+        id: "message-with-images",
+        parts: [
+          { text: "Save these.", type: "text" as const },
+          image(
+            "log.png",
+            "https://pub.example.r2.dev/users/a/log.png?token=hidden",
+          ),
+          image("inline.png", "data:image/png;base64,iVBORw0KGgo="),
+        ],
+        role: "user" as const,
+      },
+    ];
+
+    const enriched = await appendImageExtractionsToMessages(
+      messages,
+      ({ filename }) =>
+        Promise.resolve({
+          data: {},
+          screenshot_type: "unknown",
+          ...(filename === "log.png"
+            ? { image_object_key: "users/a/log.png" }
+            : {}),
+        }),
+    );
+    const texts = enriched[0]!.parts.flatMap((part) =>
+      part.type === "text" ? [part.text] : [],
+    );
+
+    expect(texts).toContain(
+      "Extracted image content from log.png (unknown; image_object_key=users/a/log.png):\n{}",
+    );
+    expect(texts).toContain(
+      "Extracted image content from inline.png (unknown):\n{}",
+    );
+  });
+
   it("queues images beyond the four-call concurrency limit", async () => {
     // Five images cross the production boundary: four may run while the fifth must wait
     // for a slot. Deferred completions keep the calls meaningfully in flight rather than

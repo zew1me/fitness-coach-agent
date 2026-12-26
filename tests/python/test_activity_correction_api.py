@@ -347,15 +347,24 @@ async def test_notes_only_leave_load_and_plan_alone(correction_repo) -> None:
 
 
 @pytest.mark.asyncio
-async def test_date_only_edit_preserves_imported_non_fit_load(correction_repo) -> None:
-    correction_repo.activity.source = "intervals_sync"
+@pytest.mark.parametrize("source", ["intervals_sync", "screenshot_extract"])
+async def test_date_only_edit_preserves_imported_non_fit_load(correction_repo, source) -> None:
+    correction_repo.activity.source = source
     correction_repo.activity.avg_hr_bpm = None
+    if source == "screenshot_extract":
+        correction_repo.activity.started_at = None
+        correction_repo.activity.raw_extraction["image_row"] = {"activity_date": DAY.isoformat()}
 
     response = await correct(activity_date="2026-07-05")
 
     assert response.status_code == 200
     assert response.json()["changed_fields"] == ["activity_date"]
-    assert response.json()["activity"]["tss"] == 85
+    activity = response.json()["activity"]
+    assert activity["id"] == ACTIVITY_ID
+    assert activity["activity_date"] == "2026-07-05"
+    assert activity["tss"] == 85
+    if source == "screenshot_extract":
+        assert activity["raw_extraction"]["image_row"]["activity_date"] == DAY.isoformat()
 
 
 @pytest.mark.asyncio

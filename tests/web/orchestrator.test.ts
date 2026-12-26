@@ -1047,6 +1047,58 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       expected: "I couldn't confirm the result of that action.",
     },
     {
+      scenario: "partial image workout save",
+      tool: "save_activities_from_image",
+      output: {
+        status: "processed",
+        saved_count: 3,
+        duplicate_count: 1,
+        invalid_count: 2,
+        failed_count: 1,
+      },
+      outputCallId: "call-1",
+      expected:
+        "In the latest image batch, I saved 3 workouts; 1 workout was already logged; 2 workouts could not be saved; I couldn't confirm 1 workout. This does not summarize any earlier batches.",
+    },
+    {
+      scenario: "image workouts that were all logged already",
+      tool: "save_activities_from_image",
+      output: {
+        status: "processed",
+        saved_count: 0,
+        duplicate_count: 2,
+        invalid_count: 0,
+        failed_count: 0,
+      },
+      outputCallId: "call-1",
+      expected:
+        "In the latest image batch, I saved 0 workouts; 2 workouts were already logged. This does not summarize any earlier batches.",
+    },
+    {
+      scenario: "image workout held back for confirmation",
+      tool: "save_activities_from_image",
+      output: {
+        status: "processed",
+        saved_count: 0,
+        duplicate_count: 0,
+        invalid_count: 0,
+        failed_count: 0,
+        needs_confirmation_count: 1,
+      },
+      outputCallId: "call-1",
+      expected:
+        "In the latest image batch, I saved 0 workouts. This does not summarize any earlier batches. I held back 1 workout that might already be logged. Please identify each additional workout you want saved, including its date and sport, so I can check them individually.",
+    },
+    {
+      scenario: "failed image workout save",
+      tool: "save_activities_from_image",
+      output:
+        "An error occurred while running the tool. Please try again. Error: HTTP 503",
+      outputCallId: "call-1",
+      expected:
+        "I couldn't confirm whether the workouts from your image were saved.",
+    },
+    {
       scenario: "pending activity correction",
       tool: "update_activity",
       output: undefined,
@@ -1182,6 +1234,10 @@ describe("streamCoachTurn model ladder and rate limits", () => {
         expect(text).not.toContain("I'll keep track of that information");
       } else if (tool === "analyze_aerobic_decoupling") {
         expect(text).not.toContain("I've analyzed the aerobic decoupling data");
+      } else if (tool === "save_activities_from_image") {
+        expect(text.includes("I saved")).toBe(
+          !expected.startsWith("I couldn't"),
+        );
       } else if (expected.startsWith("I couldn't")) {
         expect(text).not.toContain("I modeled your fitness");
       }
