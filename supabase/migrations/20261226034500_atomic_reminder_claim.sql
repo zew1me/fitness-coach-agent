@@ -1,23 +1,29 @@
--- Atomically lock and re-verify current consent and currently owned push subscriptions, and
--- recheck that the active plan has not changed since the snapshot, when claiming an
--- athlete-local reminder day. Serializes with opt-out and shared-browser subscription
--- transfers at claim time so changes committed before validation reject the claim instead
--- of dispatching stale targets (changes after the claim returns cannot cancel an already
--- authorized dispatch). Active-plan and workout-existence checks are unlocked rechecks that
--- detect already-committed plan replacements before finalizing the daily ledger row.
+-- Atomically lock and re-verify current consent, selected schedule (reminder time and
+-- time zone), and currently owned push subscriptions, and recheck that the active plan has
+-- not changed since the snapshot, when claiming an athlete-local reminder day. Serializes
+-- with opt-out, schedule edits, and shared-browser subscription transfers at claim time so
+-- changes committed before validation reject the claim instead of dispatching stale targets
+-- (changes after the claim returns cannot cancel an already-authorized dispatch).
+-- Active-plan and workout-existence checks are unlocked rechecks that detect
+-- already-committed plan changes before finalizing the daily ledger row.
 create function public.claim_workout_reminder_day(
   p_user_id text,
   p_local_date date,
   p_outcome text,
   p_plan_workout_ids uuid[],
   p_max_subscriptions integer default 10,
-  p_expected_active_plan_id uuid default null
+  p_expected_active_plan_id uuid default null,
+  p_expected_reminder_time time default null,
+  p_expected_time_zone text default null
 ) returns jsonb
 language plpgsql volatile security invoker
 set search_path = ''
 as $$
 declare
   v_subscriptions jsonb := '[]'::jsonb;
+  v_enabled boolean;
+  v_reminder_time time;
+  v_time_zone text;
   v_current_plan_id uuid;
   v_claimed text;
 begin
@@ -53,14 +59,23 @@ begin
   into v_subscriptions
   from selected_subs;
 
-  -- Re-verify current consent (serializes with opt-out updates).
-  perform 1
+  -- Re-verify current consent and selected schedule (serializes with preference updates).
+  select workout_reminders_enabled, workout_reminder_time, time_zone
+  into v_enabled, v_reminder_time, v_time_zone
   from public.notification_preferences
   where user_id = p_user_id
-    and workout_reminders_enabled = true
   for share;
-  if not found then
+  if not found or not v_enabled then
     return jsonb_build_object('status', 'opted_out');
+  end if;
+  if v_reminder_time is distinct from p_expected_reminder_time
+    or v_time_zone is distinct from p_expected_time_zone
+  then
+    return jsonb_build_object('status', 'schedule_changed');
+  end if;
+
+  if jsonb_array_length(v_subscriptions) = 0 then
+    return jsonb_build_object('status', 'no_subscription');
   end if;
 
   -- Re-verify the active plan has not changed since the batch snapshot, and for
@@ -89,10 +104,6 @@ begin
     return jsonb_build_object('status', 'plan_changed');
   end if;
 
-  if p_outcome = 'sending' and jsonb_array_length(v_subscriptions) = 0 then
-    return jsonb_build_object('status', 'no_subscription');
-  end if;
-
   insert into public.workout_reminder_deliveries
     (user_id, local_date, outcome, plan_workout_ids)
   values (p_user_id, p_local_date, p_outcome, coalesce(p_plan_workout_ids, '{}'::uuid[]))
@@ -107,7 +118,7 @@ begin
 end;
 $$;
 
-revoke all on function public.claim_workout_reminder_day(text, date, text, uuid[], integer, uuid)
+revoke all on function public.claim_workout_reminder_day(text, date, text, uuid[], integer, uuid, time, text)
   from public, anon, authenticated;
-grant execute on function public.claim_workout_reminder_day(text, date, text, uuid[], integer, uuid)
+grant execute on function public.claim_workout_reminder_day(text, date, text, uuid[], integer, uuid, time, text)
   to service_role;

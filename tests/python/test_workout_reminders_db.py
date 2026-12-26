@@ -67,7 +67,8 @@ def db() -> Iterator[psycopg.Cursor]:
             cursor.execute(cast(LiteralString, ATOMIC_OPT_IN_MIGRATION.read_text()))
         cursor.execute(
             "select to_regprocedure("
-            "'public.claim_workout_reminder_day(text,date,text,uuid[],integer,uuid)')"
+            "'public.claim_workout_reminder_day"
+            "(text,date,text,uuid[],integer,uuid,time,text)')"
         )
         if cursor.fetchone() == (None,):
             cursor.execute(cast(LiteralString, ATOMIC_CLAIM_MIGRATION.read_text()))
@@ -448,21 +449,36 @@ def test_atomic_claim_enforces_consent_ownership_and_plan_freshness(db: psycopg.
     # 1. Opted out (no enabled preference row): refuses without claiming.
     db.execute(
         "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending',"
-        " '{}'::uuid[], 10, %s)",
+        " '{}'::uuid[], 10, %s, '07:00'::time, 'UTC')",
         (user, plan_id),
     )
     assert db.fetchone() == ({"status": "opted_out"},)
 
     db.execute(
         "insert into public.notification_preferences"
-        " (user_id, workout_reminders_enabled, time_zone) values (%s, true, 'UTC')",
+        " (user_id, workout_reminders_enabled, workout_reminder_time, time_zone)"
+        " values (%s, true, '07:00'::time, 'UTC')",
         (user,),
     )
+
+    # 1b. Schedule edited (time or time zone changed since selection): refuses without claiming.
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending',"
+        " '{}'::uuid[], 10, %s, '09:00'::time, 'UTC')",
+        (user, plan_id),
+    )
+    assert db.fetchone() == ({"status": "schedule_changed"},)
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending',"
+        " '{}'::uuid[], 10, %s, '07:00'::time, 'America/New_York')",
+        (user, plan_id),
+    )
+    assert db.fetchone() == ({"status": "schedule_changed"},)
 
     # 2. Plan changed since snapshot: refuses without claiming.
     db.execute(
         "select public.claim_workout_reminder_day(%s, '2026-12-21', 'nothing_scheduled',"
-        " '{}'::uuid[], 10, %s)",
+        " '{}'::uuid[], 10, %s, '07:00'::time, 'UTC')",
         (user, uuid4()),
     )
     assert db.fetchone() == ({"status": "plan_changed"},)
@@ -479,19 +495,27 @@ def test_atomic_claim_enforces_consent_ownership_and_plan_freshness(db: psycopg.
     workout_id = workout_row[0]
     db.execute(
         "select public.claim_workout_reminder_day(%s, '2026-12-21', 'nothing_scheduled',"
-        " '{}'::uuid[], 10, %s)",
+        " '{}'::uuid[], 10, %s, '07:00'::time, 'UTC')",
         (user, plan_id),
     )
     assert db.fetchone() == ({"status": "plan_changed"},)
 
-    # 4. Shared-browser takeover: endpoint moves to `other`, so `user` gets no_subscription.
+    # 4. Shared-browser takeover: endpoint moves to `other`, so `user` gets no_subscription
+    #    for both sending and non-sending claims (never claims a day without a live device).
     db.execute(
         "update public.push_subscriptions set id = %s, user_id = %s where id = %s",
         (uuid4(), other, sub_id),
     )
     db.execute(
-        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending', %s::uuid[], 10, %s)",
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending',"
+        " %s::uuid[], 10, %s, '07:00'::time, 'UTC')",
         (user, [workout_id], plan_id),
+    )
+    assert db.fetchone() == ({"status": "no_subscription"},)
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'already_done',"
+        " '{}'::uuid[], 10, %s, '07:00'::time, 'UTC')",
+        (user, plan_id),
     )
     assert db.fetchone() == ({"status": "no_subscription"},)
     db.execute(
@@ -513,7 +537,8 @@ def test_atomic_claim_enforces_consent_ownership_and_plan_freshness(db: psycopg.
     live_sub_id = live_sub_row[0]
 
     db.execute(
-        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending', %s::uuid[], 10, %s)",
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending',"
+        " %s::uuid[], 10, %s, '07:00'::time, 'UTC')",
         (user, [workout_id], plan_id),
     )
     claim_row = db.fetchone()
@@ -523,7 +548,8 @@ def test_atomic_claim_enforces_consent_ownership_and_plan_freshness(db: psycopg.
     assert [s["id"] for s in claimed["subscriptions"]] == [str(live_sub_id)]
 
     db.execute(
-        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending', %s::uuid[], 10, %s)",
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending',"
+        " %s::uuid[], 10, %s, '07:00'::time, 'UTC')",
         (user, [workout_id], plan_id),
     )
     assert db.fetchone() == ({"status": "already_claimed"},)
@@ -531,10 +557,13 @@ def test_atomic_claim_enforces_consent_ownership_and_plan_freshness(db: psycopg.
     # 6. Server-only permissions.
     db.execute(
         "select has_function_privilege('anon',"
-        " 'public.claim_workout_reminder_day(text,date,text,uuid[],integer,uuid)', 'execute'),"
+        " 'public.claim_workout_reminder_day"
+        "(text,date,text,uuid[],integer,uuid,time,text)', 'execute'),"
         " has_function_privilege('authenticated',"
-        " 'public.claim_workout_reminder_day(text,date,text,uuid[],integer,uuid)', 'execute'),"
+        " 'public.claim_workout_reminder_day"
+        "(text,date,text,uuid[],integer,uuid,time,text)', 'execute'),"
         " has_function_privilege('service_role',"
-        " 'public.claim_workout_reminder_day(text,date,text,uuid[],integer,uuid)', 'execute')"
+        " 'public.claim_workout_reminder_day"
+        "(text,date,text,uuid[],integer,uuid,time,text)', 'execute')"
     )
     assert db.fetchone() == (False, False, True)

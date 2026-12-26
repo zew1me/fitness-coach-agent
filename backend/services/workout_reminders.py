@@ -24,6 +24,7 @@ from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from datetime import time as dt_time
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -94,6 +95,8 @@ class ReminderStore(Protocol):
         claim: ReminderClaim,
         *,
         expected_active_plan_id: str | None = None,
+        expected_reminder_time: dt_time,
+        expected_time_zone: str,
     ) -> ClaimDayResult: ...
 
     async def finish_day(
@@ -114,6 +117,8 @@ class DueReminder:
     user_id: str
     local_date: date
     window_end: datetime
+    reminder_time: dt_time
+    time_zone: str
 
 
 @dataclass
@@ -155,6 +160,8 @@ def due_reminder(preferences: NotificationPreferences, now: datetime) -> DueRemi
         user_id=preferences.user_id,
         local_date=local_now.date(),
         window_end=window_end,
+        reminder_time=preferences.workout_reminder_time,
+        time_zone=preferences.time_zone,
     )
 
 
@@ -304,7 +311,7 @@ def _record_skip(summary: ReminderRunSummary, status: str) -> None:
         summary.opted_out += 1
     elif status == "no_subscription":
         summary.no_subscription += 1
-    elif status == "plan_changed":
+    elif status in {"plan_changed", "schedule_changed"}:
         summary.deferred += 1
 
 
@@ -327,7 +334,12 @@ async def _remind(
         outcome=outcome,
         plan_workout_ids=[workout.id for workout in open_workouts if workout.id],
     )
-    claimed = await context.store.claim_day(claim, expected_active_plan_id=expected_active_plan_id)
+    claimed = await context.store.claim_day(
+        claim,
+        expected_active_plan_id=expected_active_plan_id,
+        expected_reminder_time=reminder.reminder_time,
+        expected_time_zone=reminder.time_zone,
+    )
     if claimed.status != "claimed":
         _record_skip(context.summary, claimed.status)
         return

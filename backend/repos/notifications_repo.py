@@ -7,7 +7,7 @@ chunked so a long ``in.(...)`` filter never outgrows PostgREST's URL limit.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from typing import Any, cast
 from uuid import uuid4
 
@@ -298,8 +298,10 @@ class NotificationsRepository:
         claim: ReminderClaim,
         *,
         expected_active_plan_id: str | None = None,
+        expected_reminder_time: time,
+        expected_time_zone: str,
     ) -> ClaimDayResult:
-        """Atomically recheck consent, owned browsers and active plan, then claim the day.
+        """Atomically recheck consent, schedule, owned browsers and active plan, then claim.
 
         Runs in one Postgres transaction with ``ON CONFLICT DO NOTHING`` on the ledger row,
         so only one concurrent caller wins ``claimed`` and dispatch uses only the live
@@ -316,6 +318,8 @@ class NotificationsRepository:
                     "p_plan_workout_ids": claim.plan_workout_ids,
                     "p_max_subscriptions": MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE,
                     "p_expected_active_plan_id": expected_active_plan_id,
+                    "p_expected_reminder_time": expected_reminder_time.isoformat(),
+                    "p_expected_time_zone": expected_time_zone,
                 },
             )
             .execute()

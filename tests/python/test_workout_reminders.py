@@ -356,20 +356,25 @@ class FakeStore:
         claim: ReminderClaim,
         *,
         expected_active_plan_id: str | None = None,
+        expected_reminder_time: time,
+        expected_time_zone: str,
     ) -> ClaimDayResult:
         await asyncio.sleep(0)  # let a concurrent run interleave, as two requests would
         if claim.user_id in self.fail_claim_for:
             raise PostgRESTAPIError({"message": "boom", "code": "57014"})
-        enabled = any(
-            p.user_id == claim.user_id and p.workout_reminders_enabled for p in self.preferences
-        )
-        if not enabled:
+        prefs = next((p for p in self.preferences if p.user_id == claim.user_id), None)
+        if prefs is None or not prefs.workout_reminders_enabled:
             return ClaimDayResult(status="opted_out")
+        if (
+            prefs.workout_reminder_time != expected_reminder_time
+            or prefs.time_zone != expected_time_zone
+        ):
+            return ClaimDayResult(status="schedule_changed")
+        owned = [s for s in self.subscriptions.values() if s.user_id == claim.user_id]
+        if not owned:
+            return ClaimDayResult(status="no_subscription")
         if self.active_plans.get(claim.user_id) != expected_active_plan_id:
             return ClaimDayResult(status="plan_changed")
-        owned = [s for s in self.subscriptions.values() if s.user_id == claim.user_id]
-        if claim.outcome == "sending" and not owned:
-            return ClaimDayResult(status="no_subscription")
         key = (claim.user_id, claim.local_date)
         if key in self.ledger:
             return ClaimDayResult(status="already_claimed")
@@ -706,11 +711,20 @@ async def test_ttl_uses_dispatch_time_and_expired_windows_are_skipped(
     original_claim = store.claim_day
 
     async def slow_claim(
-        claim: ReminderClaim, *, expected_active_plan_id: str | None = None
+        claim: ReminderClaim,
+        *,
+        expected_active_plan_id: str | None = None,
+        expected_reminder_time: time,
+        expected_time_zone: str,
     ) -> ClaimDayResult:
         nonlocal elapsed
         elapsed += 5.0
-        return await original_claim(claim, expected_active_plan_id=expected_active_plan_id)
+        return await original_claim(
+            claim,
+            expected_active_plan_id=expected_active_plan_id,
+            expected_reminder_time=expected_reminder_time,
+            expected_time_zone=expected_time_zone,
+        )
 
     monkeypatch.setattr(store, "claim_day", slow_claim)
 
@@ -739,10 +753,19 @@ async def test_window_expiring_during_claim_skips_send_and_closes_ledger(
     original_claim = store.claim_day
 
     async def slow_claim(
-        claim: ReminderClaim, *, expected_active_plan_id: str | None = None
+        claim: ReminderClaim,
+        *,
+        expected_active_plan_id: str | None = None,
+        expected_reminder_time: time,
+        expected_time_zone: str,
     ) -> ClaimDayResult:
         nonlocal elapsed
-        result = await original_claim(claim, expected_active_plan_id=expected_active_plan_id)
+        result = await original_claim(
+            claim,
+            expected_active_plan_id=expected_active_plan_id,
+            expected_reminder_time=expected_reminder_time,
+            expected_time_zone=expected_time_zone,
+        )
         elapsed = 15.0
         return result
 
@@ -771,9 +794,18 @@ async def test_mid_run_opt_out_cancels_dispatch_without_claiming(
     original_claim = store.claim_day
 
     async def claim_with_ben_opt_out(
-        claim: ReminderClaim, *, expected_active_plan_id: str | None = None
+        claim: ReminderClaim,
+        *,
+        expected_active_plan_id: str | None = None,
+        expected_reminder_time: time,
+        expected_time_zone: str,
     ) -> ClaimDayResult:
-        result = await original_claim(claim, expected_active_plan_id=expected_active_plan_id)
+        result = await original_claim(
+            claim,
+            expected_active_plan_id=expected_active_plan_id,
+            expected_reminder_time=expected_reminder_time,
+            expected_time_zone=expected_time_zone,
+        )
         if claim.user_id == "ana":
             # Ben opts out while ana's reminder is in flight.
             store.preferences = [_prefs("ana"), _prefs("ben", enabled=False)]
@@ -806,9 +838,18 @@ async def test_mid_run_shared_browser_takeover_skips_transferred_device(
     original_claim = store.claim_day
 
     async def claim_with_takeover(
-        claim: ReminderClaim, *, expected_active_plan_id: str | None = None
+        claim: ReminderClaim,
+        *,
+        expected_active_plan_id: str | None = None,
+        expected_reminder_time: time,
+        expected_time_zone: str,
     ) -> ClaimDayResult:
-        result = await original_claim(claim, expected_active_plan_id=expected_active_plan_id)
+        result = await original_claim(
+            claim,
+            expected_active_plan_id=expected_active_plan_id,
+            expected_reminder_time=expected_reminder_time,
+            expected_time_zone=expected_time_zone,
+        )
         if claim.user_id == "ana":
             # Another athlete takes over the shared browser (same endpoint & receiver keys).
             del store.subscriptions[shared.record.id]
@@ -839,9 +880,18 @@ async def test_mid_run_plan_replacement_defers_instead_of_claiming_nothing_sched
     original_claim = store.claim_day
 
     async def claim_with_plan_replacement(
-        claim: ReminderClaim, *, expected_active_plan_id: str | None = None
+        claim: ReminderClaim,
+        *,
+        expected_active_plan_id: str | None = None,
+        expected_reminder_time: time,
+        expected_time_zone: str,
     ) -> ClaimDayResult:
-        result = await original_claim(claim, expected_active_plan_id=expected_active_plan_id)
+        result = await original_claim(
+            claim,
+            expected_active_plan_id=expected_active_plan_id,
+            expected_reminder_time=expected_reminder_time,
+            expected_time_zone=expected_time_zone,
+        )
         if claim.user_id == "ana":
             store.active_plans["ben"] = "plan-new"
             store.workouts.append(
@@ -863,3 +913,49 @@ async def test_mid_run_plan_replacement_defers_instead_of_claiming_nothing_sched
     assert second.sent == 1
     assert len(push.bodies_for(ben)) == 1
     assert ben.decrypt(push.bodies_for(ben)[0])["title"] == "Today: New tempo"
+
+
+async def test_mid_run_schedule_edit_defers_without_claiming_old_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ana, ben = Browser("ana", "ana-phone"), Browser("ben", "ben-phone")
+    store = FakeStore(
+        [_prefs("ana"), _prefs("ben", at=time(7, 0))],
+        [ana, ben],
+        [_workout("a", user_id="ana"), _workout("b", user_id="ben", title="Tempo")],
+        {"ana": "plan-1", "ben": "plan-1"},
+    )
+    push = PushService()
+    original_claim = store.claim_day
+
+    async def claim_with_schedule_edit(
+        claim: ReminderClaim,
+        *,
+        expected_active_plan_id: str | None = None,
+        expected_reminder_time: time,
+        expected_time_zone: str,
+    ) -> ClaimDayResult:
+        result = await original_claim(
+            claim,
+            expected_active_plan_id=expected_active_plan_id,
+            expected_reminder_time=expected_reminder_time,
+            expected_time_zone=expected_time_zone,
+        )
+        if claim.user_id == "ana":
+            # Ben moves his reminder from 07:00 to 09:00 before ben's claim runs.
+            store.preferences = [_prefs("ana"), _prefs("ben", at=time(9, 0))]
+        return result
+
+    monkeypatch.setattr(store, "claim_day", claim_with_schedule_edit)
+
+    first = await _run(store, push, now=NOW)
+    assert first.sent == 1
+    assert first.deferred == 1
+    assert push.bodies_for(ben) == []
+    assert ("ben", TODAY) not in store.ledger
+
+    # At 09:10 local (14:10 UTC), ben receives the reminder at the newly chosen time.
+    monkeypatch.setattr(store, "claim_day", original_claim)
+    second = await _run(store, push, now=datetime(2026, 12, 21, 14, 10, tzinfo=UTC))
+    assert second.sent == 1
+    assert len(push.bodies_for(ben)) == 1

@@ -18,7 +18,12 @@ MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE = 10
 
 ReminderOutcome = Literal["sending", "sent", "failed", "nothing_scheduled", "already_done"]
 ClaimDayStatus = Literal[
-    "claimed", "already_claimed", "opted_out", "no_subscription", "plan_changed"
+    "claimed",
+    "already_claimed",
+    "opted_out",
+    "schedule_changed",
+    "no_subscription",
+    "plan_changed",
 ]
 
 

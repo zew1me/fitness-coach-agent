@@ -142,6 +142,7 @@ async def test_ensuring_a_profile_never_overwrites_an_existing_one() -> None:
         ),
         ({"status": "already_claimed"}, "already_claimed", 0),
         ({"status": "opted_out"}, "opted_out", 0),
+        ({"status": "schedule_changed"}, "schedule_changed", 0),
         ({"status": "no_subscription"}, "no_subscription", 0),
         ({"status": "plan_changed"}, "plan_changed", 0),
     ],
@@ -149,7 +150,7 @@ async def test_ensuring_a_profile_never_overwrites_an_existing_one() -> None:
 async def test_claiming_a_day_uses_the_atomic_claim_rpc(
     payload: dict[str, Any], expected_status: str, expected_sub_count: int
 ) -> None:
-    """The claim RPC enforces consent, ownership, plan freshness and idempotency together."""
+    """The claim RPC enforces consent, schedule, ownership, plan freshness and idempotency."""
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -164,6 +165,8 @@ async def test_claiming_a_day_uses_the_atomic_claim_rpc(
             plan_workout_ids=["0b7f0c2e-0000-4000-8000-000000000001"],
         ),
         expected_active_plan_id="plan-1",
+        expected_reminder_time=time(7, 0),
+        expected_time_zone="America/New_York",
     )
 
     assert result.status == expected_status
@@ -178,6 +181,8 @@ async def test_claiming_a_day_uses_the_atomic_claim_rpc(
         "p_plan_workout_ids": ["0b7f0c2e-0000-4000-8000-000000000001"],
         "p_max_subscriptions": MAX_PUSH_SUBSCRIPTIONS_PER_ATHLETE,
         "p_expected_active_plan_id": "plan-1",
+        "p_expected_reminder_time": "07:00:00",
+        "p_expected_time_zone": "America/New_York",
     }
 
 
