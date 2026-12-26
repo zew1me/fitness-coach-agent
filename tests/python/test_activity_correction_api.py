@@ -10,6 +10,7 @@ from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.auth import UserContext
 from backend.models.training import Activity, PlanWorkout
 from backend.repos.supabase_repo import ActivityUpdateConflictError, RecordNotFoundError
+from backend.services.image_activities import ImageActivityRow, build_image_activity
 
 ACTIVITY_ID = "e0146029-c788-4d7f-9af5-c230500279ab"
 DAY = date(2026, 7, 6)
@@ -383,6 +384,59 @@ async def test_sport_correction_preserves_authoritative_provider_tss(
     assert activity["sport"] == "strength"
     assert activity["tss"] == 85
     assert activity["activity_summary"]["load"]["primary_load"] == 85
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("image_tss", "avg_hr_bpm", "expected_tss"),
+    [
+        pytest.param(42, None, 42, id="image-tss-without-hr"),
+        pytest.param(0, 142, 0, id="zero-image-tss-with-hr"),
+        pytest.param(None, 142, 27.9, id="estimated-tss"),
+    ],
+)
+async def test_screenshot_sport_correction_respects_tss_provenance(
+    correction_repo, image_tss, avg_hr_bpm, expected_tss
+) -> None:
+    screenshot = build_image_activity(
+        ImageActivityRow(
+            activity_date=DAY,
+            sport="cycling",
+            duration_seconds=1800,
+            avg_hr_bpm=avg_hr_bpm,
+            tss=image_tss,
+        ),
+        user_id=correction_repo.activity.user_id,
+        source_app=None,
+        image_object_key=None,
+    )
+    if image_tss is None:
+        # A previous estimate must not be mistaken for a value read from the image.
+        screenshot.tss = 35
+        screenshot.activity_summary["load"] = {"primary_load": 35, "tss_hr": 35}
+    correction_repo.activity = screenshot.model_copy(
+        update={"id": ACTIVITY_ID, "planned_workout_id": "ride"}
+    )
+
+    response = await correct(sport="strength")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    activity = body["activity"]
+    assert body["changed_fields"] == ["sport"]
+    assert activity["sport"] == "strength"
+    assert activity["tss"] == expected_tss
+    assert activity["activity_summary"]["load"]["primary_load"] == expected_tss
+    assert activity["raw_extraction"].get("tss_source") == (
+        "image" if image_tss is not None else None
+    )
+
+    retry = await correct(sport="strength_training")
+
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["changed_fields"] == []
+    assert retry.json()["activity"] == activity
+    assert correction_repo.events == ["update", "unlink:ride", "match:gym"]
 
 
 @pytest.mark.asyncio
