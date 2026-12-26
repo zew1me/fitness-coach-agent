@@ -6,7 +6,10 @@ stack does not have it yet, so it never resets local data.
 """
 
 import os
+import threading
+import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import LiteralString, cast
 from uuid import uuid4
@@ -16,7 +19,7 @@ import pytest
 from psycopg import errors as pg_errors
 from psycopg import sql
 
-from tests.python.local_db import direct_session
+from tests.python.local_db import direct_session, local_db_url
 
 pytestmark = [
     pytest.mark.db,
@@ -677,3 +680,205 @@ def test_atomic_claim_revalidates_workout_eligibility_for_sending_and_already_do
     done_row = db.fetchone()
     assert done_row is not None
     assert done_row[0]["status"] == "claimed"
+
+
+_REMINDER_OBJECTS = (
+    "notification_preferences",
+    "push_subscriptions",
+    "workout_reminder_deliveries",
+    "claim_workout_reminder_day",
+)
+
+
+def _rewrite_for_schema(migration_sql: str, schema: str) -> LiteralString:
+    rewritten = migration_sql
+    for name in _REMINDER_OBJECTS:
+        rewritten = rewritten.replace(f"public.{name}", f"{schema}.{name}")
+    # Reviewed, checked-in migration SQL with a strictly alphanumeric uuid-hex schema prefix.
+    return cast(LiteralString, rewritten)
+
+
+@contextmanager
+def _committed_claim_fixture() -> Iterator[tuple[str, str, str, object, object, object]]:
+    """Seed committed rows for two-session concurrency tests and clean up unconditionally.
+
+    Uses ``public`` directly once ``claim_workout_reminder_day`` is migrated there; otherwise
+    installs the three reminder migrations in an ephemeral schema so the running local DB's
+    ``public`` schema is never mutated.
+    """
+    user, other = str(uuid4()), str(uuid4())
+    ephemeral_schema: str | None = None
+    with psycopg.connect(local_db_url(), autocommit=False) as setup:
+        cur = setup.cursor()
+        cur.execute(
+            "select to_regprocedure("
+            "'public.claim_workout_reminder_day"
+            "(text,date,text,uuid[],integer,uuid,time,text)')"
+        )
+        if cur.fetchone() == (None,):
+            schema = f"claim_lock_test_{uuid4().hex[:12]}"
+            ephemeral_schema = schema
+            cur.execute(sql.SQL("create schema {}").format(sql.Identifier(schema)))
+            for path in (MIGRATION, REGISTERED_AT_MIGRATION, ATOMIC_CLAIM_MIGRATION):
+                cur.execute(_rewrite_for_schema(path.read_text(), schema))
+        else:
+            schema = "public"
+
+        cur.execute(
+            "insert into public.athlete_profiles (user_id) values (%s), (%s)",
+            (user, other),
+        )
+        cur.execute(
+            "insert into public.training_plans"
+            " (user_id, title, plan_type, status, start_date, end_date, created_at)"
+            " values (%s, 'Plan A', 'weekly', 'active', '2026-12-01', '2026-12-31',"
+            " '2026-12-01T00:00:00Z') returning id",
+            (user,),
+        )
+        plan_row = cur.fetchone()
+        assert plan_row is not None
+        plan_id = plan_row[0]
+        cur.execute(
+            "insert into public.plan_workouts"
+            " (plan_id, user_id, workout_date, day_of_week, week_number, sport, title,"
+            " workout_type) values (%s, %s, '2026-12-21', 0, 1, 'running', 'Tempo', 'tempo')"
+            " returning id",
+            (plan_id, user),
+        )
+        workout_row = cur.fetchone()
+        assert workout_row is not None
+        workout_id = workout_row[0]
+        cur.execute(
+            sql.SQL(
+                "insert into {}.notification_preferences"
+                " (user_id, workout_reminders_enabled, workout_reminder_time, time_zone)"
+                " values (%s, true, '07:00'::time, 'UTC')"
+            ).format(sql.Identifier(schema)),
+            (user,),
+        )
+        cur.execute(
+            sql.SQL(
+                "insert into {}.push_subscriptions (user_id, endpoint, p256dh, auth)"
+                " values (%s, %s, %s, %s) returning id"
+            ).format(sql.Identifier(schema)),
+            (user, f"https://fcm.googleapis.com/fcm/send/{uuid4()}", P256DH, AUTH),
+        )
+        sub_row = cur.fetchone()
+        assert sub_row is not None
+        sub_id = sub_row[0]
+        setup.commit()
+
+    try:
+        yield schema, user, other, plan_id, workout_id, sub_id
+    finally:
+        with psycopg.connect(local_db_url(), autocommit=False) as cleanup:
+            cur = cleanup.cursor()
+            if ephemeral_schema is not None:
+                cur.execute(
+                    sql.SQL("drop schema if exists {} cascade").format(
+                        sql.Identifier(ephemeral_schema)
+                    )
+                )
+            cur.execute(
+                "delete from public.athlete_profiles where user_id in (%s, %s)",
+                (user, other),
+            )
+            cleanup.commit()
+
+
+def _wait_until_lock_blocked(observer: psycopg.Connection, pid: int) -> None:
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        row = observer.execute(
+            "select wait_event_type from pg_stat_activity where pid = %s", (pid,)
+        ).fetchone()
+        if row == ("Lock",):
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"Session {pid} did not block on a Postgres row lock within 5s")
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected_status"),
+    [
+        ("opt_out", "opted_out"),
+        ("schedule_edit", "schedule_changed"),
+        ("browser_takeover", "no_subscription"),
+    ],
+)
+def test_atomic_claim_blocks_on_uncommitted_writes_and_rejects_after_commit(
+    scenario: str, expected_status: str
+) -> None:
+    """Two-session proof that claim_workout_reminder_day's FOR SHARE locks serialize cleanly."""
+    with _committed_claim_fixture() as (schema, user, other, plan_id, workout_id, sub_id):
+        result: dict[str, object] = {}
+        claim_pid_ready = threading.Event()
+        claim_pid: list[int] = []
+
+        def run_claim() -> None:
+            try:
+                with psycopg.connect(local_db_url(), autocommit=False) as claim_conn:
+                    claim_conn.execute("set local lock_timeout = '5s'")
+                    pid_row = claim_conn.execute("select pg_backend_pid()").fetchone()
+                    assert pid_row is not None
+                    claim_pid.append(int(pid_row[0]))
+                    claim_pid_ready.set()
+                    row = claim_conn.execute(
+                        sql.SQL(
+                            "select {}.claim_workout_reminder_day("
+                            "%s, '2026-12-21', 'sending', %s::uuid[], 10, %s,"
+                            " '07:00'::time, 'UTC')"
+                        ).format(sql.Identifier(schema)),
+                        (user, [workout_id], plan_id),
+                    ).fetchone()
+                    claim_conn.commit()
+                    result["payload"] = row[0] if row is not None else None
+            except BaseException as exc:  # pragma: no cover - surfaced in main thread
+                result["error"] = exc
+                claim_pid_ready.set()
+
+        with psycopg.connect(local_db_url(), autocommit=False) as writer:
+            if scenario == "opt_out":
+                writer.execute(
+                    sql.SQL(
+                        "update {}.notification_preferences"
+                        " set workout_reminders_enabled = false where user_id = %s"
+                    ).format(sql.Identifier(schema)),
+                    (user,),
+                )
+            elif scenario == "schedule_edit":
+                writer.execute(
+                    sql.SQL(
+                        "update {}.notification_preferences"
+                        " set workout_reminder_time = '09:00'::time where user_id = %s"
+                    ).format(sql.Identifier(schema)),
+                    (user,),
+                )
+            else:
+                writer.execute(
+                    sql.SQL(
+                        "update {}.push_subscriptions set id = %s, user_id = %s where id = %s"
+                    ).format(sql.Identifier(schema)),
+                    (uuid4(), other, sub_id),
+                )
+
+            thread = threading.Thread(target=run_claim, daemon=True)
+            thread.start()
+            assert claim_pid_ready.wait(timeout=5.0)
+            assert "error" not in result, result.get("error")
+            _wait_until_lock_blocked(writer, claim_pid[0])
+            assert thread.is_alive()
+
+            writer.commit()
+            thread.join(timeout=5.0)
+            assert not thread.is_alive()
+            assert "error" not in result, result.get("error")
+            assert result["payload"] == {"status": expected_status}
+
+            ledger_row = writer.execute(
+                sql.SQL(
+                    "select count(*) from {}.workout_reminder_deliveries where user_id = %s"
+                ).format(sql.Identifier(schema)),
+                (user,),
+            ).fetchone()
+            assert ledger_row == (0,)
