@@ -43,7 +43,7 @@ Vercel schedule (*/30) ──POST + CRON_SECRET──▶ /api/notifications/work
 
 | Piece                                | Where                                                                      |
 | ------------------------------------ | -------------------------------------------------------------------------- |
-| Tables                               | `supabase/migrations/20261221120000_workout_reminders.sql`                 |
+| Tables                               | `supabase/migrations/20261222000000_workout_reminders.sql`                 |
 | Eligibility, content, run            | `backend/services/workout_reminders.py`                                    |
 | Web Push encryption, VAPID, delivery | `backend/services/web_push.py`                                             |
 | Persistence                          | `backend/repos/notifications_repo.py`                                      |
@@ -99,8 +99,8 @@ Nothing sends until these are in place. Until then the run endpoint answers
 `{"status": "disabled"}` and the settings section stays hidden.
 
 1. **Apply the migration.** Merging to `main` lets the Supabase GitHub integration apply
-   `20261221120000_workout_reminders.sql` to preview and production. Until it is applied, the
-   `/api/notifications/*` endpoints return 503.
+   `20261222000000_workout_reminders.sql` (and the follow-up reminder migrations) to preview and
+   production. Until they are applied, the `/api/notifications/*` endpoints return 503.
 2. **Generate one VAPID key pair per environment** (preview and production). Either:
 
    ```sh

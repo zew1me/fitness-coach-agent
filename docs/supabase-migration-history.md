@@ -43,8 +43,13 @@
 - `20261214101325_guard_plan_match_activity_revision.sql` — service-only rematch RPC that checks the corrected activity revision while holding the existing link locks (#604). Apply this additive migration before deploying the correction endpoint.
 - `20261215012941_guard_unlink_activity_revision.sql` — service-only unlink wrapper rejects stale activity revisions under the link locks; apply before deploying the guarded correction endpoint.
 - `20261215013114_guard_rematch_workout_eligibility.sql` — guarded rematching rechecks workout eligibility while locked; apply before deploying activity corrections.
-- `20261221120000_workout_reminders.sql` — server-only `notification_preferences`, `push_subscriptions` and the once-per-day `workout_reminder_deliveries` ledger for opt-in morning workout reminders (#665). Additive; apply before deploying the reminder endpoints.
 - `20261221181134_serialize_image_workout_saves.sql` — service-only image activity batch RPC verifies the duplicate candidate snapshot and inserts under one per-athlete transaction lock (#700). The snapshot also includes previously confirmed or date-corrected rows that might need clarification when only one side has an image key; apply before deploying the image save endpoint. A preview ahead of the migration returns 503 rather than using an unserialized fallback.
+- `20261222000000_workout_reminders.sql` — server-only `notification_preferences`, `push_subscriptions` and the once-per-day `workout_reminder_deliveries` ledger for opt-in morning workout reminders (#665). Additive; apply before deploying the reminder endpoints.
+- `20261222120000_push_subscription_registered_at.sql` — tracks browser registration time (`registered_at`) separately from `updated_at` on `push_subscriptions` for cap eviction (#665).
+- `20261222173644_reminder_workout_snapshot.sql` — service-only single-snapshot workout read RPC for reminder scheduler chunks (#665).
+- `20261222175334_atomic_reminder_opt_in.sql` — service-only atomic opt-in RPC that locks an owned push subscription through preference update (#665).
+- `20261226033000_reminder_active_plan_workout_snapshot.sql` — service-only single-snapshot RPC resolving active plans and their workouts together (#665).
+- `20261226034500_atomic_reminder_claim.sql` — service-only atomic daily claim RPC verifying live consent, owned subscriptions and active-plan freshness (#665).
 
 `20261011183239` requires PostgreSQL 15+ (the local configuration uses 17). It retains the
 aggregate snapshot with the newest `created_at`, breaking ties by descending `id`, and removes
@@ -1146,9 +1151,9 @@ inserts into `activities` directly; none exists. Rollback is to re-grant INSERT 
 `service_role` and re-create the trigger from `20261027190000`. The backfill objects are not
 needed again: shadow-written rows always have a source.
 
-## 20261221120000 — workout reminder preferences, push subscriptions and delivery ledger (2026-12-21)
+## 20261222000000 — workout reminder preferences, push subscriptions and delivery ledger (2026-12-22)
 
-**File:** `supabase/migrations/20261221120000_workout_reminders.sql`
+**File:** `supabase/migrations/20261222000000_workout_reminders.sql`
 
 **Change:** Adds three server-only tables for the first slice of #665:
 
@@ -1181,7 +1186,7 @@ bookkeeping (`record_push_success`, `record_push_failure`) updates `push_subscri
 bumps `updated_at` through its trigger, so browser-cap eviction orders by `registered_at`
 instead of `updated_at` to evict the least recently registered browser.
 
-**All environments:** Additive. Apply alongside `20261221120000` before deploying the
+**All environments:** Additive. Apply alongside `20261222000000` before deploying the
 application change. No new grants or RLS policies (inherits `push_subscriptions` table
 permissions). Local transactional tests apply the file inside a rolled-back transaction when
 the column is absent.

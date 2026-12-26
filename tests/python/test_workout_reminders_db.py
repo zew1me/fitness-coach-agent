@@ -23,7 +23,7 @@ pytestmark = [
     pytest.mark.skipif(os.environ.get("RUN_DB_TESTS") != "1", reason="Local DB tests are opt-in"),
 ]
 MIGRATIONS_DIR = Path(__file__).parents[2] / "supabase/migrations"
-MIGRATION = MIGRATIONS_DIR / "20261221120000_workout_reminders.sql"
+MIGRATION = MIGRATIONS_DIR / "20261222000000_workout_reminders.sql"
 REGISTERED_AT_MIGRATION = MIGRATIONS_DIR / "20261222120000_push_subscription_registered_at.sql"
 SNAPSHOT_MIGRATION = MIGRATIONS_DIR / "20261222173644_reminder_workout_snapshot.sql"
 ACTIVE_PLAN_SNAPSHOT_MIGRATION = (
