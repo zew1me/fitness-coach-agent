@@ -231,9 +231,10 @@ function ReminderBody({
 
 function LoadedReminderSettings({
   pushSupported,
-}: Readonly<{ pushSupported: boolean }>): ReactNode {
+  userId,
+}: Readonly<{ pushSupported: boolean; userId: string }>): ReactNode {
   const { permission, requestPermission } = useNotifications();
-  const hook = useWorkoutReminders(requestPermission);
+  const hook = useWorkoutReminders(requestPermission, userId);
   const titleId = useId();
   // When the server has no VAPID keys and reminders are already off, stay out of the way.
   // Keep the section visible if reminders are enabled (or just turned off) so opting out
@@ -286,7 +287,9 @@ function serverPushSupport(): PushSupport {
 }
 
 /** Opt-in morning workout reminders (#665), shown in the profile drawer. */
-export function WorkoutReminderSettings(): ReactNode {
+export function WorkoutReminderSettings({
+  userId,
+}: Readonly<{ userId: string }>): ReactNode {
   // Push support is a browser fact; the server renders nothing rather than guess.
   const support = useSyncExternalStore(
     noSubscription,
@@ -294,5 +297,11 @@ export function WorkoutReminderSettings(): ReactNode {
     serverPushSupport,
   );
   if (support === "unknown") return null;
-  return <LoadedReminderSettings pushSupported={support === "supported"} />;
+  return (
+    <LoadedReminderSettings
+      key={userId}
+      pushSupported={support === "supported"}
+      userId={userId}
+    />
+  );
 }

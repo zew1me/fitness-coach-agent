@@ -152,4 +152,42 @@ describe("notification preferences API", () => {
     ).rejects.toThrow();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("aborts load, registration and save when the signed-in athlete changed", async () => {
+    const subscription = {
+      endpoint: "https://fcm.googleapis.com/fcm/send/abc",
+      keys: { auth: "a".repeat(22), p256dh: "B".repeat(87) },
+    };
+
+    const loadFetch = fetchWith(jsonResponse(PREFERENCES));
+    await expect(
+      loadNotificationPreferences(loadFetch, "athlete-2"),
+    ).rejects.toThrow("The signed-in athlete changed.");
+    expect(loadFetch).toHaveBeenCalledTimes(1);
+
+    const registerFetch = fetchWith(jsonResponse({ registered: true }));
+    await expect(
+      registerPushSubscription(
+        subscription,
+        "America/Denver",
+        registerFetch,
+        "athlete-2",
+      ),
+    ).rejects.toThrow("The signed-in athlete changed.");
+    expect(registerFetch).toHaveBeenCalledTimes(1);
+
+    const saveFetch = fetchWith(jsonResponse(PREFERENCES));
+    await expect(
+      saveNotificationPreferences(
+        {
+          time_zone: "Europe/Berlin",
+          workout_reminder_time: "07:00",
+          workout_reminders_enabled: true,
+        },
+        saveFetch,
+        "athlete-2",
+      ),
+    ).rejects.toThrow("The signed-in athlete changed.");
+    expect(saveFetch).toHaveBeenCalledTimes(1);
+  });
 });

@@ -322,11 +322,13 @@ export async function syncIntervals(
 
 export async function loadNotificationPreferences(
   fetchImpl: FetchLike = fetch,
+  expectedUserId?: string,
 ): Promise<NotificationPreferences> {
   const raw = await authorizedFetch<unknown>(
     "/api/notifications/preferences",
     { cache: "no-store", method: "GET" },
     fetchImpl,
+    expectedUserId,
   );
   return notificationPreferencesSchema.parse(raw);
 }
@@ -334,12 +336,14 @@ export async function loadNotificationPreferences(
 export async function saveNotificationPreferences(
   update: NotificationPreferencesUpdate,
   fetchImpl: FetchLike = fetch,
+  expectedUserId?: string,
 ): Promise<NotificationPreferences> {
   const body = notificationPreferencesUpdateSchema.parse(update);
   const raw = await authorizedFetch<unknown>(
     "/api/notifications/preferences",
     { method: "PUT", body: JSON.stringify(body) },
     fetchImpl,
+    expectedUserId,
   );
   return notificationPreferencesSchema.parse(raw);
 }
@@ -348,6 +352,7 @@ export async function registerPushSubscription(
   subscription: PushSubscriptionPayload,
   timeZone: string,
   fetchImpl: FetchLike = fetch,
+  expectedUserId?: string,
 ): Promise<void> {
   const body = pushSubscriptionRegistrationSchema.parse({
     ...subscription,
@@ -357,6 +362,7 @@ export async function registerPushSubscription(
     "/api/notifications/push-subscriptions",
     { method: "POST", body: JSON.stringify(body) },
     fetchImpl,
+    expectedUserId,
   );
 }
 

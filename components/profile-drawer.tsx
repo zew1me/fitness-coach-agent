@@ -96,6 +96,7 @@ export function ProfileDrawer({
   saving,
   status,
   onSave,
+  userId,
 }: Readonly<{
   open: boolean;
   onClose: () => void;
@@ -104,6 +105,7 @@ export function ProfileDrawer({
   saving: boolean;
   status: string | null;
   onSave: () => void;
+  userId: string;
 }>): ReactNode {
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
@@ -185,7 +187,7 @@ export function ProfileDrawer({
           status={status}
           onSave={onSave}
         />
-        <WorkoutReminderSettings />
+        <WorkoutReminderSettings userId={userId} />
       </aside>
     </div>
   );

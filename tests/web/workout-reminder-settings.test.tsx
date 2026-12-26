@@ -108,8 +108,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function renderLoaded(): Promise<void> {
-  render(<WorkoutReminderSettings />);
+async function renderLoaded(userId = "athlete-1"): Promise<void> {
+  render(<WorkoutReminderSettings userId={userId} />);
   await screen.findByRole("checkbox");
 }
 
@@ -141,12 +141,18 @@ describe("WorkoutReminderSettings", () => {
     expect(mocks.registerPushSubscription).toHaveBeenCalledWith(
       SUBSCRIPTION,
       "Europe/Berlin",
+      fetch,
+      "athlete-1",
     );
-    expect(mocks.saveNotificationPreferences).toHaveBeenCalledWith({
-      time_zone: "Europe/Berlin",
-      workout_reminder_time: "06:30",
-      workout_reminders_enabled: true,
-    });
+    expect(mocks.saveNotificationPreferences).toHaveBeenCalledWith(
+      {
+        time_zone: "Europe/Berlin",
+        workout_reminder_time: "06:30",
+        workout_reminders_enabled: true,
+      },
+      fetch,
+      "athlete-1",
+    );
     const registered =
       mocks.registerPushSubscription.mock.invocationCallOrder[0] ?? 0;
     const saved =
@@ -198,11 +204,15 @@ describe("WorkoutReminderSettings", () => {
     await screen.findByText("Workout reminders are off.");
     expect(mocks.requestPermission).not.toHaveBeenCalled();
     expect(mocks.subscribeToPush).not.toHaveBeenCalled();
-    expect(mocks.saveNotificationPreferences).toHaveBeenCalledWith({
-      time_zone: "Europe/Berlin",
-      workout_reminder_time: "07:00",
-      workout_reminders_enabled: false,
-    });
+    expect(mocks.saveNotificationPreferences).toHaveBeenCalledWith(
+      {
+        time_zone: "Europe/Berlin",
+        workout_reminder_time: "07:00",
+        workout_reminders_enabled: false,
+      },
+      fetch,
+      "athlete-1",
+    );
   });
 
   it("shows why saving failed", async () => {
@@ -255,7 +265,9 @@ describe("WorkoutReminderSettings", () => {
     mocks.loadNotificationPreferences.mockResolvedValue(
       preferences({ push_available: false, vapid_public_key: null }),
     );
-    const { container } = render(<WorkoutReminderSettings />);
+    const { container } = render(
+      <WorkoutReminderSettings userId="athlete-1" />,
+    );
 
     await waitFor(() => {
       expect(mocks.loadNotificationPreferences).toHaveBeenCalled();
@@ -283,7 +295,7 @@ describe("WorkoutReminderSettings", () => {
       }),
     );
 
-    render(<WorkoutReminderSettings />);
+    render(<WorkoutReminderSettings userId="athlete-1" />);
 
     const turnOff = await screen.findByRole("button", {
       name: "Turn off reminders",
@@ -293,16 +305,20 @@ describe("WorkoutReminderSettings", () => {
 
     await screen.findByText("Workout reminders are off.");
     expect(mocks.subscribeToPush).not.toHaveBeenCalled();
-    expect(mocks.saveNotificationPreferences).toHaveBeenCalledWith({
-      time_zone: "Europe/Berlin",
-      workout_reminder_time: "07:00",
-      workout_reminders_enabled: false,
-    });
+    expect(mocks.saveNotificationPreferences).toHaveBeenCalledWith(
+      {
+        time_zone: "Europe/Berlin",
+        workout_reminder_time: "07:00",
+        workout_reminders_enabled: false,
+      },
+      fetch,
+      "athlete-1",
+    );
   });
 
   it("explains when the browser cannot receive push and reminders are off", async () => {
     mocks.pushSupported = false;
-    render(<WorkoutReminderSettings />);
+    render(<WorkoutReminderSettings userId="athlete-1" />);
 
     expect(
       await screen.findByText(
@@ -326,7 +342,7 @@ describe("WorkoutReminderSettings", () => {
       }),
     );
 
-    render(<WorkoutReminderSettings />);
+    render(<WorkoutReminderSettings userId="athlete-1" />);
 
     const turnOff = await screen.findByRole("button", {
       name: "Turn off reminders",
@@ -339,11 +355,15 @@ describe("WorkoutReminderSettings", () => {
     await screen.findByText("Workout reminders are off.");
     expect(mocks.requestPermission).not.toHaveBeenCalled();
     expect(mocks.subscribeToPush).not.toHaveBeenCalled();
-    expect(mocks.saveNotificationPreferences).toHaveBeenCalledWith({
-      time_zone: "Europe/Berlin",
-      workout_reminder_time: "07:00",
-      workout_reminders_enabled: false,
-    });
+    expect(mocks.saveNotificationPreferences).toHaveBeenCalledWith(
+      {
+        time_zone: "Europe/Berlin",
+        workout_reminder_time: "07:00",
+        workout_reminders_enabled: false,
+      },
+      fetch,
+      "athlete-1",
+    );
   });
 
   it("disables turning on reminders when notifications are blocked", async () => {
@@ -356,5 +376,53 @@ describe("WorkoutReminderSettings", () => {
     expect(
       screen.getByText(/Notifications are blocked for this site/),
     ).toBeTruthy();
+  });
+
+  it("stops an in-flight save if the signed-in athlete changes during permission", async () => {
+    const pending: {
+      resolve: ((_permission: NotificationPermission) => void) | null;
+    } = { resolve: null };
+    mocks.requestPermission.mockImplementation(
+      () =>
+        new Promise<NotificationPermission>((resolve) => {
+          pending.resolve = resolve;
+        }),
+    );
+    const { rerender } = render(<WorkoutReminderSettings userId="athlete-1" />);
+    await screen.findByRole("checkbox");
+
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Save reminders" }));
+
+    // Athlete switches while the permission prompt is still open.
+    rerender(<WorkoutReminderSettings userId="athlete-2" />);
+    await waitFor(() => {
+      expect(mocks.loadNotificationPreferences).toHaveBeenCalledWith(
+        fetch,
+        "athlete-2",
+      );
+    });
+
+    pending.resolve?.("granted");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mocks.subscribeToPush).not.toHaveBeenCalled();
+    expect(mocks.registerPushSubscription).not.toHaveBeenCalled();
+    expect(mocks.saveNotificationPreferences).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a cross-tab athlete switch error without saving preferences", async () => {
+    installNotification("granted");
+    mocks.registerPushSubscription.mockRejectedValue(
+      new Error("The signed-in athlete changed."),
+    );
+    await renderLoaded("athlete-1");
+
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Save reminders" }));
+
+    await screen.findByText("The signed-in athlete changed.");
+    expect(mocks.saveNotificationPreferences).not.toHaveBeenCalled();
   });
 });
