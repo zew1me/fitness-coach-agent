@@ -26,6 +26,9 @@ MIGRATIONS_DIR = Path(__file__).parents[2] / "supabase/migrations"
 MIGRATION = MIGRATIONS_DIR / "20261221120000_workout_reminders.sql"
 REGISTERED_AT_MIGRATION = MIGRATIONS_DIR / "20261222120000_push_subscription_registered_at.sql"
 SNAPSHOT_MIGRATION = MIGRATIONS_DIR / "20261222173644_reminder_workout_snapshot.sql"
+ACTIVE_PLAN_SNAPSHOT_MIGRATION = (
+    MIGRATIONS_DIR / "20261226033000_reminder_active_plan_workout_snapshot.sql"
+)
 ATOMIC_OPT_IN_MIGRATION = MIGRATIONS_DIR / "20261222175334_atomic_reminder_opt_in.sql"
 P256DH = "B" + "A" * 86
 AUTH = "A" * 22
@@ -52,6 +55,13 @@ def db() -> Iterator[psycopg.Cursor]:
         )
         if cursor.fetchone() == (None,):
             cursor.execute(cast(LiteralString, SNAPSHOT_MIGRATION.read_text()))
+        cursor.execute(
+            "select prosrc from pg_proc"
+            " where oid = to_regprocedure('public.reminder_workout_snapshot(text[],date,date)')"
+        )
+        snapshot_src = cursor.fetchone()
+        if snapshot_src is None or "active_plans" not in str(snapshot_src[0]):
+            cursor.execute(cast(LiteralString, ACTIVE_PLAN_SNAPSHOT_MIGRATION.read_text()))
         cursor.execute("select to_regprocedure('public.enable_workout_reminders(text,text,time)')")
         if cursor.fetchone() == (None,):
             cursor.execute(cast(LiteralString, ATOMIC_OPT_IN_MIGRATION.read_text()))
@@ -308,8 +318,26 @@ def test_workout_snapshot_is_complete_scoped_and_server_only(db: psycopg.Cursor)
     user = _athlete(db)
     other = _athlete(db)
     db.execute(
-        "insert into public.training_plans (user_id, title, plan_type, start_date, end_date)"
-        " values (%s, 'Plan', 'weekly', '2026-12-01', '2026-12-31') returning id",
+        "insert into public.training_plans"
+        " (user_id, title, plan_type, status, start_date, end_date, created_at)"
+        " values (%s, 'Old plan', 'weekly', 'superseded', '2026-12-01', '2026-12-31',"
+        " '2026-12-01T00:00:00Z') returning id",
+        (user,),
+    )
+    old_plan_row = db.fetchone()
+    assert old_plan_row is not None
+    old_plan_id = old_plan_row[0]
+    db.execute(
+        "insert into public.plan_workouts"
+        " (plan_id, user_id, workout_date, day_of_week, week_number, sport, title, workout_type)"
+        " values (%s, %s, '2026-12-21', 0, 1, 'cycling', 'Superseded ride', 'endurance')",
+        (old_plan_id, user),
+    )
+    db.execute(
+        "insert into public.training_plans"
+        " (user_id, title, plan_type, status, start_date, end_date, created_at)"
+        " values (%s, 'Plan', 'weekly', 'active', '2026-12-01', '2026-12-31',"
+        " '2026-12-02T00:00:00Z') returning id",
         (user,),
     )
     plan_row = db.fetchone()
@@ -323,15 +351,17 @@ def test_workout_snapshot_is_complete_scoped_and_server_only(db: psycopg.Cursor)
         (plan_id, user),
     )
     db.execute(
-        "select jsonb_array_length(public.reminder_workout_snapshot(%s, %s, %s))",
-        ([user], "2026-12-20", "2026-12-22"),
+        "select"
+        " (public.reminder_workout_snapshot(%s, %s, %s)->'active_plans'->>%s),"
+        " jsonb_array_length(public.reminder_workout_snapshot(%s, %s, %s)->'workouts')",
+        ([user], "2026-12-20", "2026-12-22", user, [user], "2026-12-20", "2026-12-22"),
     )
-    assert db.fetchone() == (1001,)
+    assert db.fetchone() == (str(plan_id), 1001)
     db.execute(
         "select public.reminder_workout_snapshot(%s, %s, %s)",
         ([other], "2026-12-20", "2026-12-22"),
     )
-    assert db.fetchone() == ([],)
+    assert db.fetchone() == ({"active_plans": {}, "workouts": []},)
     db.execute(
         "select has_function_privilege('anon',"
         " 'public.reminder_workout_snapshot(text[],date,date)', 'execute'),"

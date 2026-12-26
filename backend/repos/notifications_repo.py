@@ -258,30 +258,16 @@ class NotificationsRepository:
             records.extend(PushSubscriptionRecord.model_validate(row) for row in _rows(response))
         return records
 
-    async def list_active_plan_ids(self, user_ids: Sequence[str]) -> dict[str, str]:
-        """Newest active plan per athlete, matching ``SupabaseRepository.get_active_plan``."""
-        active: dict[str, str] = {}
-        for chunk in _chunks(user_ids):
-            response = await (
-                self._require_client()
-                .table("training_plans")
-                .select("id,user_id")
-                .in_("user_id", chunk)
-                .eq("status", "active")
-                .order("created_at", desc=True)
-                .execute()
-            )
-            for row in _rows(response):
-                active.setdefault(str(row["user_id"]), str(row["id"]))
-        return active
-
-    async def list_plan_workouts_between(
+    async def list_active_plan_workouts_between(
         self, user_ids: Sequence[str], *, start: date, end: date
-    ) -> list[PlanWorkout]:
+    ) -> tuple[dict[str, str], list[PlanWorkout]]:
+        """Read each athlete's active plan and its workouts in one snapshot per chunk."""
+        active: dict[str, str] = {}
         workouts: list[PlanWorkout] = []
         for chunk in _chunks(user_ids):
             # A scalar JSON result is one PostgREST row, not a paginated table result.
-            # Each chunk is read in one SQL statement and therefore one snapshot.
+            # Each chunk resolves active plans and their workouts in one SQL statement
+            # and therefore one MVCC snapshot.
             response = (
                 await self._require_client()
                 .rpc(
@@ -290,8 +276,19 @@ class NotificationsRepository:
                 )
                 .execute()
             )
-            workouts.extend(PlanWorkout.model_validate(row) for row in _rows(response))
-        return workouts
+            data = cast(dict[str, Any], cast(object, response.data))
+            if (
+                not isinstance(data, dict)
+                or not isinstance(data.get("active_plans"), dict)
+                or not isinstance(data.get("workouts"), list)
+            ):
+                raise TypeError("Supabase did not return a reminder workout snapshot.")
+            for user_id, plan_id in data["active_plans"].items():
+                active[str(user_id)] = str(plan_id)
+            workouts.extend(
+                PlanWorkout.model_validate(row) for row in data["workouts"] if isinstance(row, dict)
+            )
+        return active, workouts
 
     # ── Scheduler writes ──────────────────────────────────────
 

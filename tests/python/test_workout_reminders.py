@@ -337,15 +337,18 @@ class FakeStore:
     ) -> list[PushSubscriptionRecord]:
         return [s for s in self.subscriptions.values() if s.user_id in user_ids]
 
-    async def list_active_plan_ids(self, user_ids: Sequence[str]) -> dict[str, str]:
-        return {u: p for u, p in self.active_plans.items() if u in user_ids}
-
-    async def list_plan_workouts_between(
+    async def list_active_plan_workouts_between(
         self, user_ids: Sequence[str], *, start: date, end: date
-    ) -> list[PlanWorkout]:
-        return [
-            w for w in self.workouts if w.user_id in user_ids and start <= w.workout_date <= end
+    ) -> tuple[dict[str, str], list[PlanWorkout]]:
+        active = {u: p for u, p in self.active_plans.items() if u in user_ids}
+        workouts = [
+            w
+            for w in self.workouts
+            if w.user_id in active
+            and w.plan_id == active[w.user_id]
+            and start <= w.workout_date <= end
         ]
+        return active, workouts
 
     async def claim_day(self, claim: ReminderClaim) -> bool:
         await asyncio.sleep(0)  # let a concurrent run interleave, as two requests would

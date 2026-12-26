@@ -276,11 +276,18 @@ async def test_workout_window_uses_one_snapshot_per_chunk() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx.Response(200, json=[row(index) for index in range(1001)])
+        return httpx.Response(
+            200,
+            json={
+                "active_plans": {"athlete-1": "plan-1"},
+                "workouts": [row(index) for index in range(1001)],
+            },
+        )
 
-    workouts = await _repo(handler).list_plan_workouts_between(
+    active_plans, workouts = await _repo(handler).list_active_plan_workouts_between(
         ["athlete-1"], start=date(2026, 12, 20), end=date(2026, 12, 22)
     )
+    assert active_plans == {"athlete-1": "plan-1"}
     assert len(workouts) == 1001
     assert len(requests) == 1
     assert requests[0].url.path.endswith("/rpc/reminder_workout_snapshot")

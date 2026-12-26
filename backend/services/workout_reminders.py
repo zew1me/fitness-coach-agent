@@ -84,11 +84,9 @@ class ReminderStore(Protocol):
         self, user_ids: Sequence[str]
     ) -> list[PushSubscriptionRecord]: ...
 
-    async def list_active_plan_ids(self, user_ids: Sequence[str]) -> dict[str, str]: ...
-
-    async def list_plan_workouts_between(
+    async def list_active_plan_workouts_between(
         self, user_ids: Sequence[str], *, start: date, end: date
-    ) -> list[PlanWorkout]: ...
+    ) -> tuple[dict[str, str], list[PlanWorkout]]: ...
 
     async def claim_day(self, claim: ReminderClaim) -> bool: ...
 
@@ -399,11 +397,10 @@ async def run_workout_reminders(
     if reachable:
         user_ids = [reminder.user_id for reminder in reachable]
         dates = [reminder.local_date for reminder in reachable]
-        active_plans = await store.list_active_plan_ids(user_ids)
-        workouts = _group_by_user(
-            await store.list_plan_workouts_between(user_ids, start=min(dates), end=max(dates)),
-            lambda workout: workout.user_id,
+        active_plans, snapshot_workouts = await store.list_active_plan_workouts_between(
+            user_ids, start=min(dates), end=max(dates)
         )
+        workouts = _group_by_user(snapshot_workouts, lambda workout: workout.user_id)
         context = _RunContext(
             store=store,
             keys=keys,
