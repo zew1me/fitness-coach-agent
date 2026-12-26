@@ -53,6 +53,13 @@ const tavilyMocks = vi.hoisted(() => ({
   close: vi.fn(() => Promise.resolve()),
   connect: vi.fn(() => Promise.resolve()),
   listTools: vi.fn(() => Promise.resolve([])),
+  // Options the orchestrator constructed the latest Tavily server with.
+  options: undefined as
+    | undefined
+    | {
+        fetch?: (url: string, init?: RequestInit) => Promise<Response>;
+        url: string;
+      },
 }));
 
 const orchestratorMocks = vi.hoisted(() => {
@@ -141,6 +148,9 @@ vi.mock("@openai/agents", async (importOriginal) => {
       close = tavilyMocks.close;
       connect = tavilyMocks.connect;
       listTools = tavilyMocks.listTools;
+      constructor(options: NonNullable<typeof tavilyMocks.options>) {
+        tavilyMocks.options = options;
+      }
     },
     Runner: orchestratorMocks.Runner,
     tool: vi.fn((definition: Record<string, unknown>) => ({
@@ -1037,6 +1047,58 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       expected: "I couldn't confirm the result of that action.",
     },
     {
+      scenario: "partial image workout save",
+      tool: "save_activities_from_image",
+      output: {
+        status: "processed",
+        saved_count: 3,
+        duplicate_count: 1,
+        invalid_count: 2,
+        failed_count: 1,
+      },
+      outputCallId: "call-1",
+      expected:
+        "In the latest image batch, I saved 3 workouts; 1 workout was already logged; 2 workouts could not be saved; I couldn't confirm 1 workout. This does not summarize any earlier batches.",
+    },
+    {
+      scenario: "image workouts that were all logged already",
+      tool: "save_activities_from_image",
+      output: {
+        status: "processed",
+        saved_count: 0,
+        duplicate_count: 2,
+        invalid_count: 0,
+        failed_count: 0,
+      },
+      outputCallId: "call-1",
+      expected:
+        "In the latest image batch, I saved 0 workouts; 2 workouts were already logged. This does not summarize any earlier batches.",
+    },
+    {
+      scenario: "image workout held back for confirmation",
+      tool: "save_activities_from_image",
+      output: {
+        status: "processed",
+        saved_count: 0,
+        duplicate_count: 0,
+        invalid_count: 0,
+        failed_count: 0,
+        needs_confirmation_count: 1,
+      },
+      outputCallId: "call-1",
+      expected:
+        "In the latest image batch, I saved 0 workouts. This does not summarize any earlier batches. I held back 1 workout that might already be logged. Please identify each additional workout you want saved, including its date and sport, so I can check them individually.",
+    },
+    {
+      scenario: "failed image workout save",
+      tool: "save_activities_from_image",
+      output:
+        "An error occurred while running the tool. Please try again. Error: HTTP 503",
+      outputCallId: "call-1",
+      expected:
+        "I couldn't confirm whether the workouts from your image were saved.",
+    },
+    {
       scenario: "pending activity correction",
       tool: "update_activity",
       output: undefined,
@@ -1087,6 +1149,30 @@ describe("streamCoachTurn model ladder and rate limits", () => {
       output: undefined,
       outputCallId: "call-1",
       expected: "I couldn't provide an aerobic decoupling summary.",
+    },
+    {
+      scenario: "successful chat history search",
+      tool: "search_chat_history",
+      output: { matches: [], returned_count: 0 },
+      outputCallId: "call-1",
+      expected:
+        "I searched your conversation history, but couldn't finish replying with the details.",
+    },
+    {
+      scenario: "failed chat history search",
+      tool: "search_chat_history",
+      output: "An error occurred while running the tool. Please try again.",
+      outputCallId: "call-1",
+      expected:
+        "I couldn't confirm whether your conversation history search completed.",
+    },
+    {
+      scenario: "pending chat history search",
+      tool: "search_chat_history",
+      output: undefined,
+      outputCallId: "call-1",
+      expected:
+        "I couldn't confirm whether your conversation history search completed.",
     },
   ])(
     "acknowledges a $scenario after a wrapped post-tool 429",
@@ -1148,6 +1234,10 @@ describe("streamCoachTurn model ladder and rate limits", () => {
         expect(text).not.toContain("I'll keep track of that information");
       } else if (tool === "analyze_aerobic_decoupling") {
         expect(text).not.toContain("I've analyzed the aerobic decoupling data");
+      } else if (tool === "save_activities_from_image") {
+        expect(text.includes("I saved")).toBe(
+          !expected.startsWith("I couldn't"),
+        );
       } else if (expected.startsWith("I couldn't")) {
         expect(text).not.toContain("I modeled your fitness");
       }
@@ -1691,10 +1781,13 @@ describe("streamCoachTurn durable rollback, max turns and cold seeding", () => {
 
     expect(logger.warn).toHaveBeenCalledWith(
       "coach: Tavily setup failed; continuing without it",
-      { error: "tavily unreachable" },
+      {
+        elapsedMs: expect.any(Number) as number,
+        error: { message: "tavily unreachable", name: "Error" },
+      },
     );
     expect(logger.warn).toHaveBeenCalledWith("coach: Tavily close failed", {
-      error: "never connected",
+      error: { message: "never connected", name: "Error" },
     });
     expect(logger.info).toHaveBeenCalledWith("coach turn complete", {
       textStarted: true,
@@ -1707,6 +1800,76 @@ describe("streamCoachTurn durable rollback, max turns and cold seeding", () => {
       "coach turn complete",
       expect.anything(),
     );
+  });
+
+  it("logs the transport cause the SDK drops from a Tavily setup failure, key redacted", async () => {
+    const apiKey = "tvly-test-secret-674";
+    const tavilyUrl = `https://mcp.tavily.com/mcp/?tavilyApiKey=${apiKey}`;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL) =>
+      String(input).startsWith("https://mcp.tavily.com/")
+        ? Promise.reject(
+            new TypeError(`fetch failed for ${String(input)}`, {
+              cause: Object.assign(
+                new Error("getaddrinfo ENOTFOUND mcp.tavily.com"),
+                { code: "ENOTFOUND" },
+              ),
+            }),
+          )
+        : Promise.resolve(new Response("{}", { status: 200 })),
+    ) as unknown as typeof fetch;
+    // As the SDK does for a URL with a query string: the transport error is
+    // replaced by a summary that has no cause.
+    tavilyMocks.connect.mockImplementationOnce(async () => {
+      const options = tavilyMocks.options;
+      try {
+        await options?.fetch?.(options.url, { method: "POST" });
+      } catch {
+        const sanitized = new Error(
+          "MCP streamable HTTP connect failed for https://mcp.tavily.com/mcp/; configured endpoint credentials were redacted.",
+        );
+        sanitized.name = "MCPTransportError";
+        throw sanitized;
+      }
+    });
+    const logger = {
+      debug: vi.fn(),
+      error: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+    };
+
+    const response = await streamCoachTurn({
+      accessToken: "token-1",
+      baseUrl: "http://localhost",
+      context: athleteContextFixture,
+      logger,
+      messages: messages(),
+      tavilyMcpUrl: tavilyUrl,
+    });
+    await response.text();
+
+    expect(tavilyMocks.options?.url).toBe(tavilyUrl);
+    expect(logger.warn).toHaveBeenCalledWith(
+      "coach: Tavily setup failed; continuing without it",
+      {
+        elapsedMs: expect.any(Number) as number,
+        error: {
+          cause: {
+            cause: {
+              code: "ENOTFOUND",
+              message: "getaddrinfo ENOTFOUND mcp.tavily.com",
+              name: "Error",
+            },
+            message: "fetch failed for https://mcp.tavily.com/mcp/?[redacted]",
+            name: "TypeError",
+          },
+          message:
+            "MCP streamable HTTP connect failed for https://mcp.tavily.com/mcp/; configured endpoint credentials were redacted.",
+          name: "MCPTransportError",
+        },
+      },
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(apiKey);
   });
 
   it("bounds a partial cold seed to the compaction token threshold", async () => {

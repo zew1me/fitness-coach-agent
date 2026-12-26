@@ -286,6 +286,54 @@ export const updateActivityInputSchema = z.strictObject({
   fueling_notes: z.string().nullable(),
 });
 
+// Mirrors ImageActivityRow and SaveActivitiesFromImageRequest in
+// backend/services/image_activities.py, so a value the engine would reject fails here, where
+// the coach can still correct it. Null means the image does not show that value.
+const imageActivityRowSchema = z.strictObject({
+  activity_date: z.iso.date(),
+  sport: z.string().trim().min(1).max(64),
+  title: z.string().trim().min(1).max(200).nullable(),
+  duration_seconds: z.number().int().positive().max(172_800).nullable(),
+  distance_meters: z.number().positive().max(1_000_000).nullable(),
+  elevation_gain_meters: z.number().nonnegative().max(20_000).nullable(),
+  avg_hr_bpm: z.number().int().min(30).max(240).nullable(),
+  max_hr_bpm: z.number().int().min(30).max(250).nullable(),
+  avg_power_watts: z.number().int().positive().max(2000).nullable(),
+  tss: z.number().nonnegative().max(2000).nullable(),
+  confirmed_distinct: z.boolean().nullable(),
+  key_change_confirmation: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable(),
+});
+
+export const IMAGE_ACTIVITY_MAX_ROWS = 60;
+export const IMAGE_ACTIVITY_MAX_SPAN_DAYS = 92;
+const DAY_MS = 86_400_000;
+
+export const saveActivitiesFromImageInputSchema = z
+  .strictObject({
+    image_url: z.string().trim().min(1).max(2048).nullable(),
+    source_app: z.string().trim().min(1).max(64).nullable(),
+    activities: z
+      .array(imageActivityRowSchema)
+      .min(1)
+      .max(IMAGE_ACTIVITY_MAX_ROWS),
+  })
+  .refine(
+    ({ activities }) => {
+      const days = activities.map((row) => Date.parse(row.activity_date));
+      return (
+        Math.max(...days) - Math.min(...days) <=
+        IMAGE_ACTIVITY_MAX_SPAN_DAYS * DAY_MS
+      );
+    },
+    {
+      message: `rows span more than ${IMAGE_ACTIVITY_MAX_SPAN_DAYS} days; save them in separate calls by date range`,
+      path: ["activities"],
+    },
+  );
+
 export const resolvePlanWorkoutResponseSchema = z.object({
   workout: calendarPlannedWorkoutSchema,
 });

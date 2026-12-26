@@ -15,6 +15,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { installShiftedClock } from "./harness/clock";
 import {
   evalBackendEnv,
+  evalTraceExportDisabled,
   loadAllowedEnvFile,
   scrubPrivateFixtureCredentials,
   UnsafeTargetError,
@@ -57,6 +58,8 @@ Environment:
   OPENAI_API_KEY    Required. Read from the shell or, allowlisted, from EVAL_ENV_FILE
                     (default .env.local); only OPENAI_*, TAVILY_API_KEY and EVAL_* are read.
   TAVILY_API_KEY    Enables web search; scenarios that require it skip without it.
+  OPENAI_AGENTS_DISABLE_TRACING
+                    Set to 0 to export Agents SDK traces; eval runs leave it off.
   EVAL_JUDGE_MODEL  Overrides the fixed judge model (scores become incomparable).
 `;
 
@@ -178,6 +181,10 @@ async function runAll(
   const results: ScenarioResult[] = [];
   try {
     const { streamCoachTurn } = await import("../lib/agent/orchestrator");
+    // Set on the SDK's trace provider, which the coach's `tracingDisabled: false`
+    // runners cannot override; production tracing is untouched.
+    const { setTracingDisabled } = await import("@openai/agents");
+    setTracingDisabled(evalTraceExportDisabled());
     for (const scenario of scenarios) {
       // Scenarios share one shifted clock, one fetch recorder and one backend process,
       // so they cannot overlap.

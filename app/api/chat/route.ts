@@ -222,7 +222,11 @@ async function extractImageContent(
   token: BrowserTokenResponse,
   imageUrl: string,
   logger: Logger,
-): Promise<{ data: unknown; screenshot_type: string } | null> {
+): Promise<{
+  data: unknown;
+  screenshot_type: string;
+  image_object_key?: string;
+} | null> {
   try {
     const response = await fetch(
       `${requestOrigin(request)}/api/engine/analyze-screenshot`,
@@ -245,9 +249,13 @@ async function extractImageContent(
     const payload = (await response.json()) as {
       data?: unknown;
       screenshot_type?: unknown;
+      image_object_key?: unknown;
     };
     return {
       data: payload.data ?? {},
+      ...(typeof payload.image_object_key === "string"
+        ? { image_object_key: payload.image_object_key }
+        : {}),
       screenshot_type:
         typeof payload.screenshot_type === "string"
           ? payload.screenshot_type

@@ -133,6 +133,49 @@ function toolResultRecord(output: unknown): ToolResult {
     : undefined;
 }
 
+function countOf(result: ToolResult, key: string): number | undefined {
+  const value = result?.[key];
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function workouts(count: number): string {
+  return `${count} workout${count === 1 ? "" : "s"}`;
+}
+
+function imageSaveConfirmationQuestion(result: ToolResult): string {
+  const count = countOf(result, "needs_confirmation_count") ?? 0;
+  return count > 0
+    ? ` I held back ${workouts(count)} that might already be logged. Please identify each additional workout you want saved, including its date and sport, so I can check them individually.`
+    : "";
+}
+
+// Reports only the counts the engine returned, so rows it did not save are never
+// acknowledged as saved.
+function imageSaveAcknowledgement(result: ToolResult): string {
+  const saved = countOf(result, "saved_count");
+  const duplicate = countOf(result, "duplicate_count");
+  const invalid = countOf(result, "invalid_count");
+  const failed = countOf(result, "failed_count");
+  if (
+    saved === undefined ||
+    duplicate === undefined ||
+    invalid === undefined ||
+    failed === undefined
+  ) {
+    return "I couldn't confirm whether the workouts from your image were saved.";
+  }
+  const parts = [`In the latest image batch, I saved ${workouts(saved)}`];
+  if (duplicate > 0)
+    parts.push(
+      `${workouts(duplicate)} ${duplicate === 1 ? "was" : "were"} already logged`,
+    );
+  if (invalid > 0) parts.push(`${workouts(invalid)} could not be saved`);
+  if (failed > 0) parts.push(`I couldn't confirm ${workouts(failed)}`);
+  return `${parts.join("; ")}. This does not summarize any earlier batches.${imageSaveConfirmationQuestion(result)}`;
+}
+
 // Only acknowledge success for tools whose result contract we can check.
 const toolAcknowledgements = new Map<string, (result: ToolResult) => string>([
   [
@@ -167,6 +210,15 @@ const toolAcknowledgements = new Map<string, (result: ToolResult) => string>([
   [
     "record_cycling_ftp",
     (): string => "I couldn't confirm whether your cycling FTP was saved.",
+  ],
+  ["save_activities_from_image", imageSaveAcknowledgement],
+  [
+    "search_chat_history",
+    (result): string =>
+      Array.isArray(result?.["matches"]) &&
+      typeof result["returned_count"] === "number"
+        ? "I searched your conversation history, but couldn't finish replying with the details."
+        : "I couldn't confirm whether your conversation history search completed.",
   ],
   [
     "update_activity",
@@ -315,6 +367,7 @@ function createLeadAgent(
       ...createAgentCoachTools({
         accessToken: turn.accessToken,
         baseUrl: turn.baseUrl,
+        persona: "lead_coach",
         ...(turn.timeZone ? { timeZone: turn.timeZone } : {}),
         ...(turn.extraHeaders ? { extraHeaders: turn.extraHeaders } : {}),
         ...(turn.underlyingSession

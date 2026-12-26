@@ -281,8 +281,31 @@ function signed(value: number | null): string {
   return value > 0 ? `+${value.toFixed(2)}` : value.toFixed(2);
 }
 
+// CommonMark ends a line on \n, \r\n or a lone \r, so all three must flatten.
+function oneLine(text: string): string {
+  return text.replace(/\s*[\r\n]\s*/g, " ");
+}
+
 function cell(text: string): string {
-  return text.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+  return oneLine(text.replace(/\|/g, "\\|"));
+}
+
+/**
+ * Untrusted text as a Markdown code span, which renders literally: no links, HTML or
+ * emphasis. Turn logs carry upstream error text, such as an HTTP reason phrase, into
+ * summary.md and the Actions job summary (#674).
+ */
+function literal(text: string): string {
+  const flat = oneLine(text).trim();
+  if (flat === "") return "(empty)";
+  const longestRun = Math.max(
+    0,
+    ...(flat.match(/`+/g) ?? []).map((run) => run.length),
+  );
+  const fence = "`".repeat(longestRun + 1);
+  // CommonMark strips one space from each side, so an edge backtick cannot join the fence.
+  const pad = flat.startsWith("`") || flat.endsWith("`") ? " " : "";
+  return `${fence}${pad}${flat}${pad}${fence}`;
 }
 
 function failureReasons(result: ScenarioResult): string[] {
@@ -305,7 +328,7 @@ function failureReasons(result: ScenarioResult): string[] {
       ...turn.streamErrors.map(
         (error) => `turn ${index + 1} stream error: ${error}`,
       ),
-      ...turn.logs.map((log) => `turn ${index + 1} log: ${log}`),
+      ...turn.logs.map((log) => `turn ${index + 1} log: ${literal(log)}`),
     ]),
   ];
 }
@@ -336,7 +359,9 @@ function detailSection(results: ScenarioResult[]): string[] {
         `Known gap, remedy #${result.known_gap.issue}: ${result.known_gap.reason}`,
       );
     }
-    lines.push(...reasons.map((reason) => `- ${cell(reason)}`), "");
+    // A list item cannot form a table, so `|` stays unescaped; an escape inside a
+    // turn log's code span would render literally.
+    lines.push(...reasons.map((reason) => `- ${oneLine(reason)}`), "");
   }
   return lines;
 }

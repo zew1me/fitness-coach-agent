@@ -42,7 +42,11 @@ from backend.models.auth import UserContext
 from backend.models.intervals import IntervalsConnectionCreate
 from backend.models.training import Activity, Goal, PlanWorkout, TrainingPlan
 from backend.repos.intervals_repo import IntervalsRepository
-from backend.repos.supabase_repo import RecordNotFoundError, SupabaseRepository
+from backend.repos.supabase_repo import (
+    ImageActivitySnapshot,
+    RecordNotFoundError,
+    SupabaseRepository,
+)
 from backend.services.intervals import IntervalsOAuthService, TokenCipher
 from backend.services.load_rebuild import rebuild_load
 from tests.python.test_fit_laps_sets import _build_interval_ride_fit, _build_zip_bytes
@@ -368,6 +372,67 @@ async def test_user_chat_message_snapshot_counts_live_rows_with_the_same_request
     assert (len(truncated), truncated_total) == (2, 3)
     assert full_total == 3
     assert [message.parts[0]["text"] for message in full] == ["first", "second", "third"]
+
+
+@pytest.mark.asyncio
+async def test_chat_history_search_isolates_athletes_and_applies_live_filters(
+    repo: SupabaseRepository, unique_user: str
+) -> None:
+    """Live PostgREST search enforces athlete isolation, role/date filters, and read-only reads."""
+    from backend.models.chat import ChatHistorySearchRequest
+    from backend.services.chat import ChatService
+
+    other_user = f"test-other-{uuid.uuid4()}"
+    brand_new_user = f"test-empty-{uuid.uuid4()}"
+    service = ChatService(repo=repo, r2_service=cast(Any, object()))
+
+    owner_thread = await repo.get_or_create_chat_thread(unique_user, include_messages=False)
+    other_thread = await repo.get_or_create_chat_thread(other_user, include_messages=False)
+    saved_user_msg = await repo.create_chat_message(
+        thread_id=owner_thread.id,
+        user_id=unique_user,
+        role="user",
+        parts=[{"type": "text", "text": "Swapped Tuesday intervals for Z2 due to travel."}],
+    )
+    await repo.create_chat_message(
+        thread_id=owner_thread.id,
+        user_id=unique_user,
+        role="assistant",
+        parts=[{"type": "text", "text": "Good call keeping Tuesday Z2 easy during travel."}],
+    )
+    await repo.create_chat_message(
+        thread_id=other_thread.id,
+        user_id=other_user,
+        role="user",
+        parts=[{"type": "text", "text": "Other athlete travel swap secret."}],
+    )
+
+    saved_date_utc = saved_user_msg.created_at.astimezone(UTC).date()
+    result = await service.search_messages(
+        unique_user,
+        ChatHistorySearchRequest(
+            query="travel",
+            role="user",
+            after=saved_date_utc,
+            before=saved_date_utc,
+            limit=5,
+        ),
+    )
+    assert [match.message_id for match in result.matches] == [saved_user_msg.id]
+    assert all(match.thread_id == owner_thread.id for match in result.matches)
+
+    cross_thread = await service.search_messages(
+        unique_user,
+        ChatHistorySearchRequest(query="secret", thread_id=uuid.UUID(other_thread.id)),
+    )
+    assert cross_thread.matches == []
+
+    # Searching an athlete with no thread must stay read-only and create nothing.
+    empty = await service.search_messages(
+        brand_new_user, ChatHistorySearchRequest(query="anything")
+    )
+    assert empty.matches == []
+    assert await repo.get_chat_thread(brand_new_user) is None
 
 
 @pytest.mark.asyncio
@@ -1002,6 +1067,182 @@ async def test_power_fit_upload_writes_tss_and_snapshots(
         )
 
 
+async def test_image_workouts_save_once_with_screenshot_provenance(
+    repo: SupabaseRepository, unique_user: str, monkeypatch
+) -> None:
+    """Rows read from one image share its key, record screenshot evidence and save once."""
+    day = date.today() - timedelta(days=2)
+    image_key = f"users/{unique_user}/chat-attachment/training-log.png"
+    await repo.upsert_athlete_profile(
+        AthleteProfile(user_id=unique_user, max_hr_bpm=190, resting_hr_bpm=50)
+    )
+    blank = dict.fromkeys(
+        (
+            "title",
+            "distance_meters",
+            "elevation_gain_meters",
+            "avg_hr_bpm",
+            "max_hr_bpm",
+            "avg_power_watts",
+            "tss",
+            "confirmed_distinct",
+        )
+    )
+    payload = {
+        "image_url": image_key,
+        "source_app": "Garmin Connect",
+        "activities": [
+            {
+                **blank,
+                "activity_date": day.isoformat(),
+                "sport": "Run",
+                "duration_seconds": 1800,
+                "avg_hr_bpm": 150,
+            },
+            {**blank, "activity_date": day.isoformat(), "sport": "Walk", "duration_seconds": 2400},
+        ],
+    }
+    monkeypatch.setattr(api_index, "repo", repo)
+    api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
+        user_id=unique_user, scopes=["metrics:write"], client_id="test", grant_id="test"
+    )
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=api_index.app), base_url="http://testserver"
+        ) as client:
+            response = await client.post("/api/engine/save-activities-from-image", json=payload)
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert (body["saved_count"], body["load_rebuild"]) == (2, "updated")
+            for result in body["results"]:
+                assert result["activity"]["source"] == "screenshot_extract"
+                [source] = await repo.list_live_activity_sources(
+                    unique_user, result["activity"]["id"]
+                )
+                assert (source.provider, source.ingest_format, source.object_key) == (
+                    "unknown",
+                    "screenshot",
+                    image_key,
+                )
+                assert source.raw_extraction is not None
+                assert source.raw_extraction["entered_from"] == "image"
+
+            corrected = await repo.get_activity(unique_user, body["results"][0]["activity"]["id"])
+            corrected.activity_date = day - timedelta(days=1)
+            await repo.update_activity(corrected)
+
+            replay = await client.post("/api/engine/save-activities-from-image", json=payload)
+            assert replay.status_code == 200, replay.text
+            assert (replay.json()["saved_count"], replay.json()["duplicate_count"]) == (0, 2)
+            assert len(await repo.list_activities(unique_user)) == 2
+    finally:
+        await (
+            repo._require_client()
+            .table("athlete_profiles")
+            .delete()
+            .eq("user_id", unique_user)
+            .execute()
+        )
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_image_candidate_snapshot_includes_keyless_row_after_date_correction(
+    repo: SupabaseRepository, unique_user: str, confirmed: bool
+) -> None:
+    day = date.today() - timedelta(days=2)
+    try:
+        await repo.upsert_athlete_profile(AthleteProfile(user_id=unique_user))
+        saved = await repo.create_activity(
+            Activity(
+                user_id=unique_user,
+                activity_date=day - timedelta(days=1),
+                sport="running",
+                duration_seconds=1800,
+                source="screenshot_extract",
+                raw_extraction={
+                    "image_row": {"activity_date": day.isoformat(), "sport": "Run"},
+                    "athlete_confirmed_distinct": confirmed,
+                },
+            )
+        )
+        snapshot = await repo.save_image_activity_batch(
+            unique_user,
+            window=(day, day),
+            image_key=f"users/{unique_user}/chat-attachment/log.png",
+        )
+        assert isinstance(snapshot, ImageActivitySnapshot)
+        assert [activity.id for activity in snapshot.candidates] == [saved.id]
+    finally:
+        await (
+            repo._require_client()
+            .table("athlete_profiles")
+            .delete()
+            .eq("user_id", unique_user)
+            .execute()
+        )
+
+
+@pytest.mark.parametrize("with_image_key", [False, True])
+async def test_concurrent_equal_image_rows_save_each_distinct_workout_once(
+    repo: SupabaseRepository, unique_user: str, monkeypatch, with_image_key: bool
+) -> None:
+    day = date.today() - timedelta(days=2)
+    image_key = f"users/{unique_user}/chat-attachment/log.png" if with_image_key else None
+    await repo.upsert_athlete_profile(AthleteProfile(user_id=unique_user))
+    monkeypatch.setattr(api_index, "repo", repo)
+    api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
+        user_id=unique_user, scopes=["metrics:write"], client_id="test", grant_id="test"
+    )
+    row = {"activity_date": day.isoformat(), "sport": "Run", "duration_seconds": 1800}
+    payload = {"image_url": image_key, "activities": [row, row]}
+    save_batch = repo.save_image_activity_batch
+    both_planned = asyncio.Barrier(2)
+    snapshots: list[str] = []
+
+    async def synchronize_writes(*args, **kwargs):
+        if (snapshot := kwargs.get("expected_snapshot")) is not None:
+            snapshots.append(snapshot)
+            if len(snapshots) <= 2:
+                # Both requests must plan to insert before either reaches the live RPC.
+                await asyncio.wait_for(both_planned.wait(), timeout=10)
+        return await save_batch(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "save_image_activity_batch", synchronize_writes)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=api_index.app), base_url="http://testserver"
+        ) as client:
+            responses = await asyncio.gather(
+                *(
+                    client.post("/api/engine/save-activities-from-image", json=payload)
+                    for _ in range(2)
+                )
+            )
+        assert len(snapshots) == 2 and snapshots[0] == snapshots[1]
+        assert all(response.status_code == 200 for response in responses), [
+            response.text for response in responses
+        ]
+        first, second = sorted((r.json() for r in responses), key=lambda r: r["saved_count"])
+        assert (first["saved_count"], first["duplicate_count"]) == (0, 2)
+        assert (second["saved_count"], second["duplicate_count"]) == (2, 0)
+        ids = {r["activity"]["id"] for r in second["results"]}
+        assert ids == {r["existing_activity"]["id"] for r in first["results"]}
+        assert len(ids) == 2
+        assert {activity.id for activity in await repo.list_activities(unique_user)} == ids
+        for activity_id in ids:
+            [source] = await repo.list_live_activity_sources(unique_user, activity_id)
+            assert (source.ingest_format, source.object_key) == ("screenshot", image_key)
+    finally:
+        await (
+            repo._require_client()
+            .table("athlete_profiles")
+            .delete()
+            .eq("user_id", unique_user)
+            .execute()
+        )
+
+
 async def test_same_day_tss_edit_invalidates_in_flight_load_write(
     repo: SupabaseRepository, unique_user: str
 ) -> None:
@@ -1190,7 +1431,11 @@ async def test_guarded_rematch_checks_activity_revision_in_database(
         completion_source="auto_matched",
         expected_activity_updated_at=current.updated_at,
     )
-    assert workout.actual_activity_id == activity_id
+    assert (workout.status, workout.actual_activity_id, workout.completion_source) == (
+        "completed",
+        activity_id,
+        "auto_matched",
+    )
     assert (await repo.get_activity(unique_user, activity_id)).planned_workout_id == w1
 
 
@@ -1229,6 +1474,65 @@ async def test_guarded_rematch_preserves_workout_claimed_after_scoring(
         expected_activity_updated_at=second.updated_at,
     )
     assert result.actual_activity_id == second.id
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status_at_write"),
+    [
+        pytest.param("completed", "completed", id="confirmed"),
+        pytest.param("skipped", "skipped", id="skipped"),
+        pytest.param("completed", "scheduled", id="scheduled-with-link"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_guarded_rematch_preserves_a_workout_that_became_ineligible(
+    repo: SupabaseRepository, unique_user: str, outcome: str, status_at_write: str
+) -> None:
+    w1, _w2, activity_id = await _seed_two_workouts_and_activity(repo, unique_user)
+    candidate = await repo.get_plan_workout(unique_user, w1)
+    revision = (await repo.get_activity(unique_user, activity_id)).updated_at
+    assert (candidate.status, candidate.actual_activity_id) == ("scheduled", None)
+    assert revision is not None
+
+    other_id = None
+    if outcome == "completed":
+        other = await repo.create_activity(
+            Activity(user_id=unique_user, sport="cycling", activity_date=candidate.workout_date)
+        )
+        assert other.id is not None
+        other_id = other.id
+    await repo.resolve_plan_workout_atomic(
+        user_id=unique_user, workout_id=w1, outcome=outcome, activity_id=other_id, source="athlete"
+    )
+    if status_at_write != outcome:
+        # Isolate the link gate: a scheduled row must still be rejected if it already has a link.
+        await (
+            repo._require_client()
+            .table("plan_workouts")
+            .update({"status": status_at_write})
+            .eq("user_id", unique_user)
+            .eq("id", w1)
+            .execute()
+        )
+
+    with pytest.raises(PostgRESTAPIError) as exc:
+        await repo.match_plan_workout_to_activity(
+            user_id=unique_user,
+            workout_id=w1,
+            activity_id=activity_id,
+            completion_source="auto_matched",
+            expected_activity_updated_at=revision,
+        )
+    assert exc.value.code == "40001"
+    workout = await repo.get_plan_workout(unique_user, w1)
+    assert (workout.status, workout.actual_activity_id, workout.completion_source) == (
+        status_at_write,
+        other_id,
+        "athlete_confirmed",
+    )
+    assert (await repo.get_activity(unique_user, activity_id)).planned_workout_id is None
+    if other_id is not None:
+        assert (await repo.get_activity(unique_user, other_id)).planned_workout_id == w1
 
 
 @pytest.mark.asyncio

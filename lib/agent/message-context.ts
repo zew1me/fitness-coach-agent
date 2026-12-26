@@ -8,6 +8,7 @@ const EXTRACTED_IMAGE_PREFIX = "Extracted image content from ";
 type ImageExtraction = {
   data: unknown;
   screenshot_type: string;
+  image_object_key?: string;
 };
 
 type ImageExtractionRequest = {
@@ -90,10 +91,14 @@ function hasExtractionForFilename(
 }
 
 function extractedImageText(
-  filename: string,
+  image: ImageExtractionRequest,
   extraction: ImageExtraction,
 ): string {
-  return `${EXTRACTED_IMAGE_PREFIX}${filename} (${extraction.screenshot_type}):\n${JSON.stringify(
+  // Include only the engine-validated object key, never the client attachment URL.
+  const reference = extraction.image_object_key
+    ? `; image_object_key=${extraction.image_object_key}`
+    : "";
+  return `${EXTRACTED_IMAGE_PREFIX}${image.filename} (${extraction.screenshot_type}${reference}):\n${JSON.stringify(
     extraction.data,
     null,
     2,
@@ -189,7 +194,7 @@ export async function appendImageExtractionsToMessages(
       return;
     }
     const texts = textsByMessage.get(entry.messageIndex) ?? [];
-    texts.push(extractedImageText(entry.image.filename, extraction));
+    texts.push(extractedImageText(entry.image, extraction));
     textsByMessage.set(entry.messageIndex, texts);
   });
 

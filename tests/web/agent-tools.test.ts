@@ -83,6 +83,7 @@ describe("coachToolDefinitions", () => {
       "find_plan_workout",
       "resolve_plan_workout",
       "save_activity_from_text",
+      "save_activities_from_image",
       "update_activity",
       "process_uploaded_file",
       "save_recovery_data",
@@ -99,6 +100,7 @@ describe("coachToolDefinitions", () => {
       "recalibrate_thresholds",
       "analyze_aerobic_decoupling",
       "analyze_hrv_baseline",
+      "search_chat_history",
     ]);
   });
 
@@ -756,6 +758,214 @@ describe("coachToolDefinitions engine routing", () => {
         url: "https://coach.test/api/engine/save-activity-from-text",
       },
     ]);
+  });
+
+  it("saves only image workouts shown as done (#700)", () => {
+    const description =
+      coachToolDefinitions.save_activities_from_image.description;
+    expect(description).toContain(
+      "never save a planned or scheduled session it does not show as completed",
+    );
+  });
+
+  it("warns that image retries can be ambiguous", () => {
+    const description =
+      coachToolDefinitions.save_activities_from_image.description;
+    expect(description).toContain("retries are not always safe");
+    expect(description).toContain(
+      "disclose every workout in possible_existing_activities",
+    );
+    expect(description).toContain("If no confirmation_token is returned");
+    expect(description).toContain(
+      "Only if the athlete confirms another workout",
+    );
+    expect(description).toContain(
+      "confirmation_token as key_change_confirmation",
+    );
+  });
+
+  it("validates image workout rows against the engine bounds (#700)", () => {
+    const schema = coachToolDefinitions.save_activities_from_image.inputSchema;
+    const row = {
+      activity_date: "2026-12-08",
+      sport: "E-Bike Ride",
+      title: "Morning commute",
+      duration_seconds: 1500,
+      distance_meters: 9000,
+      elevation_gain_meters: null,
+      avg_hr_bpm: 120,
+      max_hr_bpm: null,
+      avg_power_watts: null,
+      tss: null,
+      confirmed_distinct: null,
+      key_change_confirmation: null,
+    };
+    const input = {
+      image_url: "https://pub.example.r2.dev/users/a/chat-attachment/log.png",
+      source_app: "Garmin Connect",
+      activities: [row],
+    };
+
+    expect(schema.parse(input)).toEqual(input);
+    expect(schema.safeParse({ ...input, activities: [] }).success).toBe(false);
+    expect(
+      schema.safeParse({ ...input, activities: Array(61).fill(row) }).success,
+    ).toBe(false);
+    const spanning = (activityDate: string): unknown => ({
+      ...input,
+      activities: [row, { ...row, activity_date: activityDate }],
+    });
+    expect(schema.safeParse(spanning("2026-09-07")).success).toBe(true);
+    expect(schema.safeParse(spanning("2026-09-06")).success).toBe(false);
+    for (const invalid of [
+      { activity_date: "Dec 8" },
+      { sport: " " },
+      { duration_seconds: 0 },
+      { avg_hr_bpm: 400 },
+      { key_change_confirmation: "not a token" },
+      { rpe: 5 },
+    ]) {
+      expect(
+        schema.safeParse({ ...input, activities: [{ ...row, ...invalid }] })
+          .success,
+      ).toBe(false);
+    }
+    // Nullable, not optional: OpenAI strict schemas require every nested key.
+    const withoutTitle = Object.fromEntries(
+      Object.entries(row).filter(([key]) => key !== "title"),
+    );
+    expect(
+      schema.safeParse({ ...input, activities: [withoutTitle] }).success,
+    ).toBe(false);
+  });
+
+  it("dispatches image workout saves one at a time (#700)", async () => {
+    const order: string[] = [];
+    const release: Array<() => void> = [];
+    const fetchImpl = (
+      url: RequestInfo | URL,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const body = JSON.parse(String(init?.body)) as {
+        source_app: string;
+        user_id?: string;
+      };
+      expect(String(url)).toBe(
+        "https://coach.test/api/engine/save-activities-from-image",
+      );
+      expect(body.user_id).toBeUndefined();
+      order.push(`start ${body.source_app}`);
+      return new Promise((resolve) => {
+        release.push(() => {
+          order.push(`end ${body.source_app}`);
+          resolve(
+            new Response(JSON.stringify({ saved_count: 1 }), { status: 200 }),
+          );
+        });
+      });
+    };
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const save = tools["save_activities_from_image"] as {
+      execute: (input: unknown) => Promise<unknown>;
+    };
+    const call = (sourceApp: string): Promise<unknown> =>
+      save.execute({
+        image_url: null,
+        source_app: sourceApp,
+        user_id: "spoofed",
+        activities: [],
+      });
+
+    const first = call("first");
+    const second = call("second");
+    await vi.waitFor(() => expect(order).toEqual(["start first"]));
+    release.shift()!();
+    await expect(first).resolves.toEqual({ saved_count: 1 });
+    await vi.waitFor(() =>
+      expect(order).toEqual(["start first", "end first", "start second"]),
+    );
+    release.shift()!();
+    await expect(second).resolves.toEqual({ saved_count: 1 });
+  });
+
+  it("blocks the next image save if an earlier outcome is unknown", async () => {
+    let calls = 0;
+    const fetchImpl = (): Promise<Response> => {
+      calls += 1;
+      return Promise.resolve(
+        calls === 1
+          ? new Response("unavailable", { status: 503 })
+          : new Response(JSON.stringify({ saved_count: 0 }), { status: 200 }),
+      );
+    };
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const save = tools["save_activities_from_image"] as {
+      execute: (input: unknown) => Promise<unknown>;
+    };
+    const input = { image_url: null, source_app: null, activities: [] };
+
+    const failed = save.execute(input);
+    const next = save.execute(input);
+
+    await expect(failed).rejects.toThrow(/HTTP 503/);
+    await expect(next).rejects.toThrow(/earlier save could not be confirmed/);
+    expect(calls).toBe(1);
+  });
+
+  it("allows a corrected image save in the same context after a pre-write 4xx rejection", async () => {
+    let calls = 0;
+    const fetchImpl = (): Promise<Response> => {
+      calls += 1;
+      return Promise.resolve(
+        calls === 1
+          ? new Response("span too wide", { status: 422 })
+          : new Response(JSON.stringify({ saved_count: 2 }), { status: 200 }),
+      );
+    };
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const save = tools["save_activities_from_image"] as {
+      execute: (input: unknown) => Promise<unknown>;
+    };
+    const input = { image_url: null, source_app: null, activities: [] };
+
+    await expect(save.execute(input)).rejects.toThrow(/HTTP 422/);
+    await expect(save.execute(input)).resolves.toEqual({ saved_count: 2 });
+    expect(calls).toBe(2);
+  });
+
+  it("still blocks follow-up image saves after a 408 request timeout", async () => {
+    let calls = 0;
+    const fetchImpl = (): Promise<Response> => {
+      calls += 1;
+      return Promise.resolve(new Response("timeout", { status: 408 }));
+    };
+    const tools = createCoachTools({
+      accessToken: "token",
+      baseUrl: "https://coach.test",
+      fetchImpl,
+    });
+    const save = tools["save_activities_from_image"] as {
+      execute: (input: unknown) => Promise<unknown>;
+    };
+    const input = { image_url: null, source_app: null, activities: [] };
+
+    await expect(save.execute(input)).rejects.toThrow(/HTTP 408/);
+    await expect(save.execute(input)).rejects.toThrow(
+      /earlier save could not be confirmed/,
+    );
+    expect(calls).toBe(1);
   });
 
   it("validates and dispatches explicit activity corrections", async () => {
@@ -2184,6 +2394,155 @@ describe("createAgentCoachTools input validation errors", () => {
       expect(() =>
         schema.parse({ entries: [{ ...baseEntry, source: "İ".repeat(64) }] }),
       ).not.toThrow();
+    });
+  });
+
+  describe("search_chat_history (#637)", () => {
+    const schema = coachToolDefinitions.search_chat_history.inputSchema;
+    const baseInput = {
+      query: "Limber 11",
+      role: null,
+      thread_id: null,
+      after: null,
+      before: null,
+      limit: null,
+    };
+
+    it("validates structured search parameters and enforces caps and strict keys", () => {
+      expect(schema.parse(baseInput)).toEqual(baseInput);
+      expect(
+        schema.parse({
+          query: "  May FTP  ",
+          role: "user",
+          thread_id: "11111111-1111-4111-8111-111111111111",
+          after: "2026-05-01",
+          before: "2026-05-31",
+          limit: 20,
+        }),
+      ).toEqual({
+        query: "May FTP",
+        role: "user",
+        thread_id: "11111111-1111-4111-8111-111111111111",
+        after: "2026-05-01",
+        before: "2026-05-31",
+        limit: 20,
+      });
+
+      expect(schema.safeParse({ ...baseInput, query: "   " }).success).toBe(
+        false,
+      );
+      expect(
+        schema.safeParse({ ...baseInput, query: "a".repeat(201) }).success,
+      ).toBe(false);
+      expect(schema.safeParse({ ...baseInput, limit: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseInput, limit: 21 }).success).toBe(false);
+      expect(
+        schema.safeParse({ ...baseInput, thread_id: "not-a-uuid" }).success,
+      ).toBe(false);
+      expect(
+        schema.safeParse({
+          ...baseInput,
+          after: "2026-06-10",
+          before: "2026-06-01",
+        }).success,
+      ).toBe(false);
+      // Strict schema rejects model-supplied user_id and persona overrides.
+      expect(
+        schema.safeParse({ ...baseInput, user_id: "other-athlete" }).success,
+      ).toBe(false);
+      expect(
+        schema.safeParse({ ...baseInput, persona: "recovery" }).success,
+      ).toBe(false);
+    });
+
+    it("routes to /api/engine/search-chat-history and enforces server-bound persona", async () => {
+      const { fetchImpl, requests } = createRecordingFetch({
+        content_notice: "Quoted historical conversation excerpts only",
+        query: "Limber 11",
+        persona: "lead_coach",
+        matches: [],
+        returned_count: 0,
+        has_more: false,
+        truncated_by_char_budget: false,
+        scan_truncated: false,
+      });
+      const leadTools = createCoachTools({
+        accessToken: "token-123",
+        baseUrl: "http://api.test",
+        fetchImpl,
+      });
+      const searchTool = leadTools["search_chat_history"] as unknown as {
+        execute: (input: unknown) => Promise<unknown>;
+      };
+
+      await searchTool.execute({
+        ...baseInput,
+        user_id: "spoofed-user",
+        persona: "recovery",
+      });
+
+      expect(requests).toEqual([
+        {
+          url: "http://api.test/api/engine/search-chat-history",
+          body: {
+            ...baseInput,
+            persona: "lead_coach",
+          },
+        },
+      ]);
+
+      const recoveryTools = createCoachTools({
+        accessToken: "token-123",
+        baseUrl: "http://api.test",
+        fetchImpl,
+        persona: "recovery",
+      });
+      const recoverySearch = recoveryTools[
+        "search_chat_history"
+      ] as unknown as {
+        execute: (input: unknown) => Promise<unknown>;
+      };
+
+      await recoverySearch.execute({
+        ...baseInput,
+        persona: "lead_coach",
+      });
+
+      expect(requests[1]).toEqual({
+        url: "http://api.test/api/engine/search-chat-history",
+        body: {
+          ...baseInput,
+          persona: "recovery",
+        },
+      });
+    });
+
+    it("stays enabled while tool rounds remain and disables once exhausted", async () => {
+      const agentTools = createAgentCoachTools({
+        accessToken: "token-123",
+        baseUrl: "http://api.test",
+      });
+      const searchTool = agentTools.find(
+        (candidate) => candidate.name === "search_chat_history",
+      ) as FunctionTool<CoachAgentRunContext>;
+      const budget = new ToolRoundBudget(1);
+      const runContext = new RunContext<CoachAgentRunContext>({
+        hasActivityFileAttachment: false,
+        toolCalled: false,
+        toolRounds: budget,
+      });
+
+      const isEnabled = searchTool.isEnabled as unknown as (
+        ctx: RunContext<CoachAgentRunContext>,
+        agent: unknown,
+      ) => Promise<boolean>;
+
+      expect(await isEnabled(runContext, {})).toBe(true);
+
+      budget.noteModelCall();
+      budget.noteToolStart("search_chat_history");
+
+      expect(await isEnabled(runContext, {})).toBe(false);
     });
   });
 });
