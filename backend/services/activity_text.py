@@ -340,9 +340,19 @@ def _set_if_not_none(target: dict[str, Any], key: str, value: Any) -> None:
         target[key] = value
 
 
+def _max_hr_valid_for_date(profile: AthleteProfile, activity_date: date | None) -> bool:
+    return (
+        activity_date is None
+        or profile.max_hr_measured_at is None
+        or profile.max_hr_measured_at <= activity_date
+    )
+
+
 def _thresholds_used(
     profile: AthleteProfile,
     threshold: SportThreshold | None,
+    *,
+    activity_date: date | None = None,
 ) -> dict[str, int | float]:
     values: dict[str, int | float] = {}
     if threshold is not None:
@@ -354,7 +364,8 @@ def _thresholds_used(
         _set_if_not_none(values, "lt2_power_w", threshold.lt2_power_watts)
         _set_if_not_none(values, "lt2_hr_bpm", threshold.lt2_hr_bpm)
         _set_if_not_none(values, "lthr_bpm", threshold.lt2_hr_bpm)
-    _set_if_not_none(values, "hr_max_bpm", profile.max_hr_bpm)
+    if _max_hr_valid_for_date(profile, activity_date):
+        _set_if_not_none(values, "hr_max_bpm", profile.max_hr_bpm)
     _set_if_not_none(values, "hr_resting_bpm", profile.resting_hr_bpm)
     _set_if_not_none(values, "body_mass_kg", profile.weight_kg)
     return values
@@ -600,6 +611,18 @@ def _tss_measurements(activity: Activity) -> tuple[int | None, int | None, int |
     return activity.duration_seconds, activity.normalized_power_watts, activity.avg_hr_bpm
 
 
+def _refresh_secondary_load_metrics(activity: Activity, summary: dict[str, Any]) -> None:
+    duration_seconds = activity.duration_seconds
+    if duration_seconds is None or duration_seconds <= 0:
+        return
+    if activity.avg_power_watts is not None:
+        work_kj = round(activity.avg_power_watts * duration_seconds / 1000, 1)
+        summary["load"]["work_kj"] = work_kj
+        summary["power"]["work_kj"] = work_kj
+    if activity.rpe is not None:
+        summary["load"]["session_rpe_load"] = round((duration_seconds / 60) * activity.rpe, 1)
+
+
 def _add_load_metrics(activity: Activity, summary: dict[str, Any], profile: AthleteProfile) -> None:
     duration_seconds, normalized_power, avg_hr = _tss_measurements(activity)
     if duration_seconds is None or duration_seconds <= 0:
@@ -631,15 +654,15 @@ def _add_load_metrics(activity: Activity, summary: dict[str, Any], profile: Athl
         summary["estimates"]["estimated_tss_power"] = tss
         summary["estimates"]["estimated_tss_power_confidence"] = 0.82
 
-    if activity.avg_power_watts is not None:
-        work_kj = round(activity.avg_power_watts * duration_seconds / 1000, 1)
-        summary["load"]["work_kj"] = work_kj
-        summary["power"]["work_kj"] = work_kj
+    _refresh_secondary_load_metrics(activity, summary)
 
-    if activity.rpe is not None:
-        summary["load"]["session_rpe_load"] = round((duration_seconds / 60) * activity.rpe, 1)
-
-    if activity.tss is None and avg_hr and profile.resting_hr_bpm and profile.max_hr_bpm:
+    if (
+        activity.tss is None
+        and avg_hr
+        and profile.resting_hr_bpm
+        and profile.max_hr_bpm
+        and _max_hr_valid_for_date(profile, activity.activity_date)
+    ):
         tss_hr = round(
             compute_tss(
                 duration_seconds,
@@ -998,14 +1021,13 @@ async def merge_activity_text_update(
         and updated.avg_pace_sec_per_km == existing.avg_pace_sec_per_km
         and updated.sport == existing.sport
         and updated.activity_date == existing.activity_date
+        and (updated.raw_extraction or {}).get("text_declared_sport")
+        == (existing.raw_extraction or {}).get("text_declared_sport")
     )
     if fit_inputs_unchanged:
         # A notes-only edit must not replace a historical FIT score (or refusal)
         # with a generic estimate based on today's profile and thresholds.
-        if updated.duration_seconds and updated.rpe is not None:
-            summary["load"]["session_rpe_load"] = round(
-                updated.duration_seconds / 60 * updated.rpe, 1
-            )
+        _refresh_secondary_load_metrics(updated, summary)
     elif has_image_tss(existing) and _tss_measurements(updated) == _tss_measurements(existing):
         # Reclassifying the sport does not replace a screenshot score. Still refresh work and RPE.
         summary["load"]["primary_load"] = updated.tss
@@ -1021,7 +1043,9 @@ def recompute_activity_load(
     summary = activity.activity_summary
     _clear_derived_load_metrics(activity, summary)
     threshold = _threshold_for_sport(thresholds, activity.sport)
-    summary["thresholds_used"] = _thresholds_used(profile, threshold)
+    summary["thresholds_used"] = _thresholds_used(
+        profile, threshold, activity_date=activity.activity_date
+    )
     _add_load_metrics(activity, summary, profile)
 
 

@@ -26,7 +26,11 @@ logger = logging.getLogger(__name__)
 
 
 async def score_uploaded_fit(
-    repo: SupabaseRepository, activity: Activity, now: datetime
+    repo: SupabaseRepository,
+    activity: Activity,
+    now: datetime,
+    *,
+    allow_hr_fallback_on_threshold_error: bool = True,
 ) -> Activity:
     """Score when evidence is available; an optional context-read failure must not lose a file."""
     if not (duration := activity.duration_seconds) or duration < 0:
@@ -43,7 +47,12 @@ async def score_uploaded_fit(
         return _with_fit_load(activity, "unusable_activity_date")
 
     try:
-        load = await _score_with_athlete_context(repo, activity, duration)
+        load = await _score_with_athlete_context(
+            repo,
+            activity,
+            duration,
+            allow_hr_fallback_on_threshold_error=allow_hr_fallback_on_threshold_error,
+        )
     except (httpx.HTTPError, PostgRESTAPIError, RepositoryNotConfiguredError):
         # The measurement row is still valuable; only the optional load context degrades.
         logger.exception("FIT load context read failed user_id=%s", activity.user_id)
@@ -56,7 +65,10 @@ async def rescore_corrected_fit(
 ) -> None:
     """Re-score with historical thresholds without discarding an athlete's summary edits."""
     scored = await score_uploaded_fit(
-        repo, activity.model_copy(update={"tss": None, "intensity_factor": None}), now
+        repo,
+        activity.model_copy(update={"tss": None, "intensity_factor": None}),
+        now,
+        allow_hr_fallback_on_threshold_error=False,
     )
     scoring_load = scored.activity_summary["load"]
     if scoring_load.get("unscored_reason") == "load_context_unavailable":
@@ -88,24 +100,30 @@ async def rescore_corrected_fit(
 
 
 async def _score_with_athlete_context(
-    repo: SupabaseRepository, activity: Activity, duration: int
+    repo: SupabaseRepository,
+    activity: Activity,
+    duration: int,
+    *,
+    allow_hr_fallback_on_threshold_error: bool = True,
 ) -> FitLoad | str:
     power = activity.sport == "cycling" and (activity.normalized_power_watts or 0) > 0
     pace = _has_running_pace(activity)
     load, threshold_unavailable = await _try_threshold_load(repo, activity, duration, power or pace)
     if load is not None:
         return load
+    if threshold_unavailable and not allow_hr_fallback_on_threshold_error:
+        return "load_context_unavailable"
     if (activity.avg_hr_bpm or 0) > 0:
         hr_load = await _score_with_hr_context(repo, activity, duration)
         if isinstance(hr_load, FitLoad) or not threshold_unavailable:
             return hr_load
     if threshold_unavailable:
         return "load_context_unavailable"
-    if power:
-        return "missing_cycling_ftp"
-    if pace:
-        return "missing_running_threshold_pace"
-    return "missing_usable_sensor_data"
+    return (
+        "missing_cycling_ftp"
+        if power
+        else ("missing_running_threshold_pace" if pace else "missing_usable_sensor_data")
+    )
 
 
 async def _try_threshold_load(

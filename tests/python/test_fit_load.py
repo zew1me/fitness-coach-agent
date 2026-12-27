@@ -9,7 +9,11 @@ from backend.engine.gpx_parser import ParsedActivity
 from backend.engine.tss import normalized_power_from_records
 from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.training import Activity, PlanWorkout, TrainingPlan
-from backend.repos.supabase_repo import RecordNotFoundError, SupabaseRepository
+from backend.repos.supabase_repo import (
+    RecordNotFoundError,
+    SupabaseRepository,
+    TrainingLoadUnavailableError,
+)
 from backend.services.fit_load import rescore_corrected_fit, score_uploaded_fit
 
 _START = datetime(2026, 7, 12, 10, tzinfo=UTC)
@@ -357,3 +361,42 @@ async def test_threshold_failure_uses_hr_or_reports_unavailable(hr: int | None) 
     else:
         assert scored.tss is None
         assert scored.activity_summary["load"]["unscored_reason"] == "load_context_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("sport", "extra_fields", "method", "thresholds_used"),
+    [
+        ("cycling", {"normalized_power_watts": 200}, "tss_power", {"ftp_w": 250}),
+        ("running", {"avg_pace_sec_per_km": 300}, "tss_pace", {"lt2_pace_s_per_km": 300}),
+    ],
+)
+async def test_rescore_fails_closed_instead_of_downgrading_to_hr_on_threshold_error(
+    sport: str,
+    extra_fields: dict[str, int],
+    method: str,
+    thresholds_used: dict[str, int],
+) -> None:
+    repo = AsyncMock(spec=SupabaseRepository)
+    repo.get_sport_threshold_on_or_before.side_effect = httpx.ReadTimeout("unavailable")
+    repo.get_athlete_profile.return_value = AthleteProfile(
+        user_id="athlete", resting_hr_bpm=50, max_hr_bpm=190
+    )
+    existing = _activity(
+        sport=sport,
+        tss=64.0,
+        intensity_factor=0.8 if sport == "cycling" else None,
+        activity_summary={
+            "load": {"primary_load": 64.0, "method": method},
+            "power": {"intensity_factor": 0.8} if sport == "cycling" else {},
+            "thresholds_used": dict(thresholds_used),
+        },
+        **extra_fields,
+    )
+
+    with pytest.raises(TrainingLoadUnavailableError):
+        await rescore_corrected_fit(repo, existing, _NOW)
+
+    assert existing.tss == 64.0
+    assert existing.activity_summary["load"]["method"] == method
+    assert existing.activity_summary["thresholds_used"] == thresholds_used
+    repo.get_athlete_profile.assert_not_awaited()

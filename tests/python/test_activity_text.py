@@ -1179,3 +1179,118 @@ async def test_fit_notes_edit_preserves_load_and_provenance(tss: float | None) -
     )
     assert result.activity.tss == tss
     assert result.activity.activity_summary["load"] == {**load, "session_rpe_load": 240.0}
+
+
+@pytest.mark.asyncio
+async def test_fit_duration_edit_respects_max_hr_measured_after_activity() -> None:
+    existing = Activity(
+        id="fit-duration-future-max-hr",
+        user_id="athlete-1",
+        sport="hiking",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        avg_hr_bpm=150,
+        tss=None,
+        source="fit_upload",
+        raw_extraction={"fit_session_count": 1, "avg_hr_source": "fit_1hz_records"},
+        activity_summary={"load": {"unscored_reason": "max_hr_measured_after_activity"}},
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(
+            moving_duration_seconds=5400,
+            moving_duration_seconds_confidence=0.99,
+        )
+
+    result = await merge_activity_text_update(
+        existing,
+        "Duration was 90 minutes.",
+        profile=AthleteProfile(
+            user_id="athlete-1",
+            resting_hr_bpm=50,
+            max_hr_bpm=190,
+            max_hr_measured_at=date(2026, 8, 1),
+        ),
+        thresholds=[],
+        extractor=extractor,
+    )
+
+    assert result.activity.duration_seconds == 5400
+    assert result.activity.tss is None
+    assert "tss_hr" not in result.activity.activity_summary["load"]
+    assert "hr_max_bpm" not in result.activity.activity_summary["thresholds_used"]
+
+
+@pytest.mark.asyncio
+async def test_fit_same_bucket_discipline_correction_clears_stale_pace_tss() -> None:
+    existing = Activity(
+        id="fit-run-to-skate",
+        user_id="athlete-1",
+        sport="running",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        avg_pace_sec_per_km=300,
+        avg_hr_bpm=150,
+        tss=100.0,
+        source="fit_upload",
+        raw_extraction={"fit_session_count": 1, "declared_sport": "running"},
+        activity_summary={
+            "load": {
+                "primary_load": 100.0,
+                "method": "tss_pace",
+                "tss_pace": 100.0,
+                "inputs": {"duration_seconds": 3600, "avg_pace_sec_per_km": 300},
+            }
+        },
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(sport="inline_skating", sport_confidence=0.95)
+
+    result = await merge_activity_text_update(
+        existing,
+        "That was actually inline skating, not running.",
+        profile=AthleteProfile(user_id="athlete-1", resting_hr_bpm=50, max_hr_bpm=190),
+        thresholds=[],
+        extractor=extractor,
+    )
+
+    assert result.activity.sport == "running"
+    assert "tss_pace" not in result.activity.activity_summary["load"]
+    assert "inputs" not in result.activity.activity_summary["load"]
+    assert result.activity.activity_summary["load"]["tss_hr"] == result.activity.tss
+
+
+@pytest.mark.asyncio
+async def test_fit_avg_power_edit_refreshes_work_kj_without_replacing_tss() -> None:
+    existing = Activity(
+        id="fit-work-kj",
+        user_id="athlete-1",
+        sport="cycling",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        avg_power_watts=180,
+        normalized_power_watts=200,
+        tss=64.0,
+        source="fit_upload",
+        raw_extraction={"fit_session_count": 1},
+        activity_summary={
+            "load": {"primary_load": 64.0, "method": "tss_power", "work_kj": 648.0},
+            "power": {"avg_w": 180, "normalized_w": 200, "work_kj": 648.0},
+        },
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(avg_power_watts=200, avg_power_watts_confidence=0.95)
+
+    result = await merge_activity_text_update(
+        existing,
+        "Average power was 200 W.",
+        profile=AthleteProfile(user_id="athlete-1"),
+        thresholds=[],
+        extractor=extractor,
+    )
+
+    assert result.activity.tss == 64.0
+    assert result.activity.activity_summary["load"]["work_kj"] == 720.0
+    assert result.activity.activity_summary["power"]["work_kj"] == 720.0

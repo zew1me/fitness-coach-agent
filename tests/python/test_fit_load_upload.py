@@ -219,7 +219,7 @@ def _real_case(parsed: ParsedActivity) -> str | None:
         return None
     if parsed.sport == "cycling" and parsed.normalized_power_source == "fit_1hz_records":
         return "record_power_ride"
-    if not parsed.avg_hr_bpm:
+    if not parsed.avg_hr_bpm or not 50 < parsed.avg_hr_bpm <= 190:
         return None
     if parsed.sport == "cycling" and not (parsed.normalized_power_watts or parsed.avg_power_watts):
         return "hr_only_ride"
