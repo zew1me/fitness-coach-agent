@@ -496,6 +496,49 @@ async def test_text_sport_correction_preserves_screenshot_tss(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("image_tss", "text_fields", "estimated_tss", "rescored_tss"),
+    [
+        pytest.param(42, {"normalized_power_watts": 200}, 32, 50, id="estimate-replaces-tss"),
+        pytest.param(32, {"normalized_power_watts": 200}, 32, 50, id="same-number-new-source"),
+        pytest.param(42, {"moving_duration_seconds": 2400}, None, None, id="no-estimate"),
+    ],
+)
+async def test_text_metric_edit_replaces_image_tss_provenance_before_sport_correction(
+    correction_repo, monkeypatch, image_tss, text_fields, estimated_tss, rescored_tss
+) -> None:
+    screenshot = _imported_screenshot(correction_repo.activity.user_id, tss=image_tss)
+    assert screenshot.raw_extraction is not None
+    image_row = screenshot.raw_extraction["image_row"]
+    assert image_row["tss"] == image_tss
+    correction_repo.activity = screenshot
+    correction_repo.thresholds = [
+        SportThreshold(user_id=screenshot.user_id, sport="cycling", lt2_power_watts=250),
+        SportThreshold(user_id=screenshot.user_id, sport="running", lt2_power_watts=200),
+    ]
+
+    metric_edit = await _correct_from_text(
+        monkeypatch, activity_text.ActivityTextExtraction(**text_fields)
+    )
+    assert metric_edit.status_code == 200, metric_edit.text
+    corrected = await correct(sport="running")
+    assert corrected.status_code == 200, corrected.text
+    body = corrected.json()
+    assert body["changed_fields"] == ["sport"]
+
+    for activity, expected in (
+        (body["activity"], rescored_tss),
+        (metric_edit.json()["activity"], estimated_tss),
+    ):
+        assert activity["tss"] == expected
+        load = activity["activity_summary"]["load"]
+        assert load.get("primary_load") == expected
+        assert load.get("tss_power") == expected
+        assert activity["raw_extraction"]["image_row"] == image_row
+        assert "tss_source" not in activity["raw_extraction"]
+
+
+@pytest.mark.asyncio
 async def test_fit_correction_does_not_erase_load_on_context_error(
     correction_repo, monkeypatch
 ) -> None:

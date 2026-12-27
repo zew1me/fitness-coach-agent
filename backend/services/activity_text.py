@@ -931,6 +931,9 @@ def has_image_tss(activity: Activity) -> bool:
 def _clear_derived_load_metrics(activity: Activity, summary: dict[str, Any]) -> None:
     activity.tss = None
     activity.intensity_factor = None
+    if activity.raw_extraction is not None:
+        # The marker describes the current score, not the original image_row evidence.
+        activity.raw_extraction.pop("tss_source", None)
     for key in (
         "primary_load",
         "session_rpe_load",
