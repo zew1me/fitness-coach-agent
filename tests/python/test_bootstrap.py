@@ -714,6 +714,12 @@ def test_vercel_remove_env_vars_deletes_matching_preview_key(monkeypatch) -> Non
             ("GET", "/v10/projects/project-id/env?teamId=team-id"): {
                 "envs": [
                     {"id": "env-preview", "key": "APP_BASE_URL", "target": ["preview"]},
+                    {
+                        "id": "env-branch",
+                        "key": "APP_BASE_URL",
+                        "target": ["preview"],
+                        "gitBranch": "feature-branch",
+                    },
                     {"id": "env-prod", "key": "APP_BASE_URL", "target": ["production"]},
                 ]
             },

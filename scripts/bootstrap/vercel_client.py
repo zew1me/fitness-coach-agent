@@ -143,35 +143,39 @@ class VercelClient:
             if not ev.get("gitBranch") and ev.get("key") and scope in ev.get("target", [])
         }
 
+    def _remove_matching_var(self, ev: dict, target: list[str]) -> str | None:
+        env_targets = ev.get("target", [])
+        matching_scope = next((scope for scope in target if scope in env_targets), None)
+        if matching_scope is None:
+            return None
+        remaining_targets = [t for t in env_targets if t not in target]
+        if self._dry_run:
+            action = "update" if remaining_targets else "delete"
+            print(f"  [dry-run] Would {action} {ev.get('key')} ({matching_scope})")
+            return None
+        if remaining_targets:
+            self._api(
+                "PATCH",
+                f"/v10/projects/{self._project_id}/env/{ev['id']}",
+                {"target": remaining_targets},
+            )
+            return "updated"
+        self._api("DELETE", f"/v10/projects/{self._project_id}/env/{ev['id']}")
+        return "deleted"
+
     def remove_env_vars(self, target: list[str], keys: list[str]) -> None:
-        """Delete environment variables matching the given target scopes and keys."""
-        existing_vars = self._env_vars()
+        """Delete project-wide environment variables matching the given target scopes and keys."""
         deleted = 0
         updated = 0
 
-        for ev in existing_vars:
-            env_key = ev.get("key")
-            if env_key not in keys:
+        for ev in self._env_vars():
+            if ev.get("gitBranch") or ev.get("key") not in keys:
                 continue
-            for scope in target:
-                env_targets = ev.get("target", [])
-                if scope not in env_targets:
-                    continue
-                remaining_targets = [t for t in env_targets if t not in target]
-                if self._dry_run:
-                    action = "update" if remaining_targets else "delete"
-                    print(f"  [dry-run] Would {action} {env_key} ({scope})")
-                elif remaining_targets:
-                    self._api(
-                        "PATCH",
-                        f"/v10/projects/{self._project_id}/env/{ev['id']}",
-                        {"target": remaining_targets},
-                    )
-                    updated += 1
-                else:
-                    self._api("DELETE", f"/v10/projects/{self._project_id}/env/{ev['id']}")
-                    deleted += 1
-                break
+            outcome = self._remove_matching_var(ev, target)
+            if outcome == "deleted":
+                deleted += 1
+            elif outcome == "updated":
+                updated += 1
 
         if deleted or updated:
             print(f"  Vercel env vars: {deleted} deleted, {updated} updated ({target}).")
