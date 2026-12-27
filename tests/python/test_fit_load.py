@@ -339,3 +339,21 @@ async def test_scoring_does_not_count_a_recording_actually_in_the_future() -> No
     assert scored.tss is None
     assert scored.activity_summary["load"]["unscored_reason"] == "unusable_activity_date"
     repo.get_athlete_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("hr", [150, None, 40])
+async def test_threshold_failure_uses_hr_or_reports_unavailable(hr: int | None) -> None:
+    repo = AsyncMock(spec=SupabaseRepository)
+    repo.get_sport_threshold_on_or_before.side_effect = httpx.ReadTimeout("unavailable")
+    repo.get_athlete_profile.return_value = AthleteProfile(
+        user_id="athlete", resting_hr_bpm=50, max_hr_bpm=190
+    )
+    scored = await score_uploaded_fit(
+        repo, _activity(normalized_power_watts=200, avg_hr_bpm=hr), _NOW
+    )
+    if hr == 150:
+        assert scored.tss is not None
+        assert scored.activity_summary["load"]["method"] == "tss_hr"
+    else:
+        assert scored.tss is None
+        assert scored.activity_summary["load"]["unscored_reason"] == "load_context_unavailable"

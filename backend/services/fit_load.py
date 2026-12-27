@@ -92,23 +92,45 @@ async def _score_with_athlete_context(
 ) -> FitLoad | str:
     power = activity.sport == "cycling" and (activity.normalized_power_watts or 0) > 0
     pace = _has_running_pace(activity)
-    if power or pace:
-        threshold = await repo.get_sport_threshold_on_or_before(
-            activity.user_id, activity.sport, activity.activity_date
-        )
-        if load := _score_fit_with_threshold(activity, duration, threshold):
-            return load
+    load, threshold_unavailable = await _try_threshold_load(repo, activity, duration, power or pace)
+    if load is not None:
+        return load
     if (activity.avg_hr_bpm or 0) > 0:
-        try:
-            profile = await repo.get_athlete_profile(activity.user_id)
-        except RecordNotFoundError:
-            return "missing_athlete_profile"
-        return _score_fit_with_hr(activity, duration, profile)
+        hr_load = await _score_with_hr_context(repo, activity, duration)
+        if isinstance(hr_load, FitLoad) or not threshold_unavailable:
+            return hr_load
+    if threshold_unavailable:
+        return "load_context_unavailable"
     if power:
         return "missing_cycling_ftp"
     if pace:
         return "missing_running_threshold_pace"
     return "missing_usable_sensor_data"
+
+
+async def _try_threshold_load(
+    repo: SupabaseRepository, activity: Activity, duration: int, eligible: bool
+) -> tuple[FitLoad | None, bool]:
+    if not eligible:
+        return None, False
+    try:
+        threshold = await repo.get_sport_threshold_on_or_before(
+            activity.user_id, activity.sport, activity.activity_date
+        )
+    except (httpx.HTTPError, PostgRESTAPIError, RepositoryNotConfiguredError):
+        logger.exception("FIT threshold context read failed user_id=%s", activity.user_id)
+        return None, True
+    return _score_fit_with_threshold(activity, duration, threshold), False
+
+
+async def _score_with_hr_context(
+    repo: SupabaseRepository, activity: Activity, duration: int
+) -> FitLoad | str:
+    try:
+        profile = await repo.get_athlete_profile(activity.user_id)
+    except RecordNotFoundError:
+        return "missing_athlete_profile"
+    return _score_fit_with_hr(activity, duration, profile)
 
 
 @dataclass(frozen=True)
