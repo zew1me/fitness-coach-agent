@@ -384,7 +384,8 @@ def test_main_bootstrap_helper_provisions_missing_reminders_and_skips_when_subje
     assert "bun run setup:reminders -- --env preview" in capsys.readouterr().out
 
 
-def test_resolve_bootstrap_reminder_subject_prefers_explicit_setting() -> None:
+def test_resolve_bootstrap_reminder_subject_prefers_explicit_setting(monkeypatch) -> None:
+    monkeypatch.setenv("WEB_PUSH_VAPID_SUBJECT", "mailto:from-shell@example.com")
     settings = BootstrapSettings(
         cf_api_token="cf",
         cf_account_id="acct",
@@ -406,6 +407,7 @@ def test_resolve_bootstrap_reminder_subject_prefers_explicit_setting() -> None:
         openai_api_key="oa",
         tavily_api_key="tv",
         production_domain="coach.example.dev",
+        web_push_vapid_subject="",
     )
     assert (
         bootstrap_main._resolve_bootstrap_reminder_subject(domain_settings, "", "coach.vercel.app")

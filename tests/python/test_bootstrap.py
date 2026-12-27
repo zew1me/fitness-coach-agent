@@ -1128,6 +1128,23 @@ def test_verify_vercel_cli_auth_reports_missing_cli(monkeypatch) -> None:
         verify_vercel_cli_auth()
 
 
+def test_load_vercel_project_metadata_normalizes_json_nulls(monkeypatch) -> None:
+    monkeypatch.setattr(
+        bootstrap_config,
+        "_read_vercel_project_json",
+        lambda: {"projectId": None, "orgId": None},
+    )
+    with pytest.raises(RuntimeError, match="projectId"):
+        bootstrap_config.load_vercel_project_metadata()
+
+    monkeypatch.setattr(
+        bootstrap_config,
+        "_read_vercel_project_json",
+        lambda: {"projectId": " proj-1 ", "orgId": None},
+    )
+    assert bootstrap_config.load_vercel_project_metadata() == ("proj-1", "")
+
+
 def test_sync_vercel_env_vars_removes_preview_app_base_url_before_upsert() -> None:
     calls: list[tuple[str, list[str], dict | list[str]]] = []
 

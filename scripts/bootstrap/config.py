@@ -131,8 +131,10 @@ class BootstrapSettings(BaseSettings):
 def load_vercel_project_metadata() -> tuple[str, str]:
     """Read `(project_id, team_id)` from `.vercel/project.json`."""
     vercel_meta = _read_vercel_project_json()
-    project_id = str(vercel_meta.get("projectId", "")).strip()
-    team_id = str(vercel_meta.get("orgId", "")).strip()
+    raw_project_id = vercel_meta.get("projectId")
+    raw_team_id = vercel_meta.get("orgId")
+    project_id = raw_project_id.strip() if isinstance(raw_project_id, str) else ""
+    team_id = raw_team_id.strip() if isinstance(raw_team_id, str) else ""
     if not project_id:
         raise RuntimeError(
             ".vercel/project.json not found or missing projectId. "
