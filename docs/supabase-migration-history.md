@@ -1243,15 +1243,18 @@ locks the athlete's currently owned `push_subscriptions` (in `id` order, matchin
 verifies `workout_reminders_enabled = true`, verifies `workout_reminder_time` and `time_zone`
 still match the window the scheduler selected (returning `schedule_changed` without claiming
 if edited mid-run), requires at least one owned subscription for every claim outcome, rechecks
-(intentionally without locking `training_plans` or `plan_workouts`) that the active plan and
+after locking the athlete profile and active plan rows, in one statement snapshot, that the active plan and
 the day's workout eligibility still match the snapshot (verifying open scheduled unmatched
 non-rest workout IDs for `sending` (the ledger retains only the first 20), verifying all non-rest workouts are resolved for
 `already_done`, and verifying no non-rest workouts appeared for `nothing_scheduled`), inserts
 the `(user_id, local_date)` ledger row with `on conflict do nothing`, and returns the live
 subscriptions to dispatch to. Rejects opt-outs, schedule edits, shared-browser takeovers, plan
-replacements, and workout status/match edits committed before claim validation; changes
-committed after the unlocked plan/workout recheck or after the claim returns do not cancel the
-claim or an already-authorized dispatch.
+replacements, and workout status/match edits committed before claim validation. Plan creation
+serializes on the profile and direct active-plan updates on the plan row until the claim commits;
+workout rows remain unlocked. Workout edits after the recheck and any changes after the claim
+returns cannot cancel the claim or an already-authorized dispatch.
 
-**All environments:** Additive; apply before deploying the updated scheduler claim call.
+**All environments:** Additive; apply before deploying the updated scheduler claim call. If an
+earlier version of this unmerged migration was applied locally, recreate the claim function from
+the final migration before testing; migration history alone will not replay its changed body.
 `anon` and `authenticated` hold no execute privilege; only `service_role` can execute it.

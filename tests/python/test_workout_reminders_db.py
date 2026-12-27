@@ -804,6 +804,7 @@ def _wait_until_lock_blocked(observer: psycopg.Connection, pid: int) -> None:
         ("opt_out", "opted_out"),
         ("schedule_edit", "schedule_changed"),
         ("browser_takeover", "no_subscription"),
+        ("plan_replacement", "plan_changed"),
     ],
 )
 def test_atomic_claim_blocks_on_uncommitted_writes_and_rejects_after_commit(
@@ -852,6 +853,22 @@ def test_atomic_claim_blocks_on_uncommitted_writes_and_rejects_after_commit(
                         "update {}.notification_preferences"
                         " set workout_reminder_time = '09:00'::time where user_id = %s"
                     ).format(sql.Identifier(schema)),
+                    (user,),
+                )
+            elif scenario == "plan_replacement":
+                # create_training_plan_atomic takes this lock before replacing the plan.
+                writer.execute(
+                    "select 1 from public.athlete_profiles where user_id = %s for update", (user,)
+                )
+                writer.execute(
+                    "update public.training_plans set status = 'superseded' where id = %s",
+                    (plan_id,),
+                )
+                writer.execute(
+                    "insert into public.training_plans"
+                    " (user_id, title, plan_type, status, start_date, end_date, created_at)"
+                    " values (%s, 'New', 'weekly', 'active', '2026-12-01', '2026-12-31',"
+                    " '2026-12-02')",
                     (user,),
                 )
             else:
@@ -927,3 +944,51 @@ def test_atomic_claim_validates_workouts_beyond_ledger_cap(db: psycopg.Cursor) -
         (user,),
     )
     assert db.fetchone() == (ids[:20],)
+
+
+def test_atomic_claim_rejects_superseded_plan_with_old_workout_still_present(
+    db: psycopg.Cursor,
+) -> None:
+    user = _athlete(db)
+    db.execute(
+        "insert into public.training_plans"
+        " (user_id, title, plan_type, status, start_date, end_date, created_at)"
+        " values (%s, 'Old', 'weekly', 'superseded', '2026-12-01', '2026-12-31',"
+        " '2026-12-01') returning id",
+        (user,),
+    )
+    old = db.fetchone()[0]
+    db.execute(
+        "insert into public.training_plans"
+        " (user_id, title, plan_type, status, start_date, end_date, created_at)"
+        " values (%s, 'New', 'weekly', 'active', '2026-12-01', '2026-12-31', '2026-12-02')",
+        (user,),
+    )
+    db.execute(
+        "insert into public.plan_workouts"
+        " (plan_id, user_id, workout_date, day_of_week, week_number, sport, title, workout_type)"
+        " values (%s, %s, '2026-12-21', 0, 1, 'running', 'Old run', 'tempo') returning id",
+        (old, user),
+    )
+    workout = db.fetchone()[0]
+    db.execute(
+        "insert into public.notification_preferences"
+        " (user_id, workout_reminders_enabled, workout_reminder_time, time_zone)"
+        " values (%s, true, '07:00', 'UTC')",
+        (user,),
+    )
+    db.execute(
+        "insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)"
+        " values (%s, %s, %s, %s)",
+        (user, f"https://fcm.googleapis.com/fcm/send/{uuid4()}", P256DH, AUTH),
+    )
+    db.execute(
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending',"
+        " %s::uuid[], 10, %s, '07:00'::time, 'UTC')",
+        (user, [workout], old),
+    )
+    assert db.fetchone() == ({"status": "plan_changed"},)
+    db.execute(
+        "select count(*) from public.workout_reminder_deliveries where user_id = %s", (user,)
+    )
+    assert db.fetchone() == (0,)

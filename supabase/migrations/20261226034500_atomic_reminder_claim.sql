@@ -4,10 +4,9 @@
 -- reminder day. Serializes with opt-out, schedule edits, and shared-browser subscription
 -- transfers at claim time via FOR SHARE so changes committed before validation reject the
 -- claim instead of dispatching stale targets (changes committed after the claim returns
--- cannot cancel an already-authorized dispatch). Active-plan and workout-eligibility checks
--- are intentionally unlocked reads that detect changes committed before those checks run;
--- plan replacements or workout edits committed in the narrow window after the recheck and
--- before the ledger insert do not cancel the claim.
+-- cannot cancel an already-authorized dispatch). The athlete profile and active plan rows
+-- serialize plan replacement through the ledger claim. Workout edits remain unlocked;
+-- edits committed after the eligibility snapshot cannot cancel the claim.
 create function public.claim_workout_reminder_day(
   p_user_id text,
   p_local_date date,
@@ -27,10 +26,14 @@ declare
   v_reminder_time time;
   v_time_zone text;
   v_current_plan_id uuid;
+  v_has_non_rest boolean;
   v_open_workout_ids uuid[];
   v_expected_workout_ids uuid[];
   v_claimed text;
 begin
+  -- Parent first: plan replacement and profile deletion lock this row before child rows.
+  perform 1 from public.athlete_profiles where user_id = p_user_id for share;
+
   -- Lock currently owned browsers in id order first, matching enable_workout_reminders
   -- so concurrent opt-in/transfer/delete transactions never deadlock with claims.
   with locked_subs as (
@@ -82,69 +85,41 @@ begin
     return jsonb_build_object('status', 'no_subscription');
   end if;
 
-  -- Re-verify the active plan and current day's workout eligibility still match the
-  -- snapshot (unlocked read; changes committed after this recheck do not cancel the claim).
-  select tp.id
-  into v_current_plan_id
-  from public.training_plans as tp
-  where tp.user_id = p_user_id
-    and tp.status = 'active'
-  order by tp.created_at desc, tp.id desc
-  limit 1;
+  -- Plan creation takes FOR UPDATE on the profile before replacing the active plan.
+  -- Lock active rows too: direct status changes do not use the creation RPC.
+  perform 1 from public.training_plans
+  where user_id = p_user_id and status = 'active'
+  order by id for share;
+
+  -- Evaluate plan identity and workout eligibility in one statement snapshot. Separate
+  -- READ COMMITTED statements could mix a superseded plan with its old workout rows.
+  select
+    (select tp.id from public.training_plans as tp
+     where tp.user_id = p_user_id and tp.status = 'active'
+     order by tp.created_at desc, tp.id desc limit 1),
+    exists (select 1 from public.plan_workouts as w
+            where w.user_id = p_user_id and w.plan_id = p_expected_active_plan_id
+              and w.workout_date = p_local_date and w.workout_type <> 'rest'),
+    coalesce((select array_agg(w.id order by w.id) from public.plan_workouts as w
+              where w.user_id = p_user_id and w.plan_id = p_expected_active_plan_id
+                and w.workout_date = p_local_date and w.workout_type <> 'rest'
+                and w.status = 'scheduled' and w.actual_activity_id is null), '{}'::uuid[])
+  into v_current_plan_id, v_has_non_rest, v_open_workout_ids;
+
   if v_current_plan_id is distinct from p_expected_active_plan_id then
     return jsonb_build_object('status', 'plan_changed');
   end if;
   if p_outcome = 'nothing_scheduled' then
-    if p_expected_active_plan_id is not null
-      and exists (
-        select 1
-        from public.plan_workouts as w
-        where w.user_id = p_user_id
-          and w.plan_id = p_expected_active_plan_id
-          and w.workout_date = p_local_date
-          and w.workout_type <> 'rest'
-      )
-    then
+    if v_has_non_rest then
       return jsonb_build_object('status', 'plan_changed');
     end if;
   elsif p_outcome = 'already_done' then
-    if p_expected_active_plan_id is null
-      or not exists (
-        select 1
-        from public.plan_workouts as w
-        where w.user_id = p_user_id
-          and w.plan_id = p_expected_active_plan_id
-          and w.workout_date = p_local_date
-          and w.workout_type <> 'rest'
-      )
-      or exists (
-        select 1
-        from public.plan_workouts as w
-        where w.user_id = p_user_id
-          and w.plan_id = p_expected_active_plan_id
-          and w.workout_date = p_local_date
-          and w.workout_type <> 'rest'
-          and w.status = 'scheduled'
-          and w.actual_activity_id is null
-      )
+    if p_expected_active_plan_id is null or not v_has_non_rest
+      or cardinality(v_open_workout_ids) > 0
     then
       return jsonb_build_object('status', 'plan_changed');
     end if;
   elsif p_outcome = 'sending' then
-    select coalesce(array_agg(open_w.id order by open_w.id), '{}'::uuid[])
-    into v_open_workout_ids
-    from (
-      select w.id
-      from public.plan_workouts as w
-      where w.user_id = p_user_id
-        and w.plan_id = p_expected_active_plan_id
-        and w.workout_date = p_local_date
-        and w.workout_type <> 'rest'
-        and w.status = 'scheduled'
-        and w.actual_activity_id is null
-      order by w.id
-    ) as open_w;
-
     select coalesce(array_agg(expected_id order by expected_id), '{}'::uuid[])
     into v_expected_workout_ids
     from unnest(coalesce(p_plan_workout_ids, '{}'::uuid[])) as expected_id;
