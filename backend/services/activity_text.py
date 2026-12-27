@@ -1055,6 +1055,19 @@ async def merge_activity_text_update(
     updated = existing.model_copy(deep=True)
     summary = _activity_summary_for_update(existing)
     rejected_updates = _apply_text_update_fields(updated, summary, extraction)
+    # FIT pace is derived from duration and distance; retain it on notes-only edits.
+    if (
+        existing.source == "fit_upload"
+        and updated.duration_seconds != existing.duration_seconds
+        and updated.duration_seconds is not None
+        and updated.distance_meters is not None
+        and updated.distance_meters > 0
+        and existing.avg_pace_sec_per_km is not None
+    ):
+        updated.avg_pace_sec_per_km = round(
+            updated.duration_seconds * 1000 / updated.distance_meters
+        )
+        summary["pace"]["avg_sec_per_km"] = updated.avg_pace_sec_per_km
 
     raw_extraction = copy.deepcopy(updated.raw_extraction) if updated.raw_extraction else {}
     if extraction.sport_bucket is not None:

@@ -1585,3 +1585,39 @@ async def test_fit_duration_edit_enforces_fit_eligibility_and_records_unscored_r
     assert "tss_hr" not in result.activity.activity_summary["load"]
     assert result.activity.activity_summary["load"]["unscored_reason"] == expected_reason
     assert result.activity.activity_summary["thresholds_used"] == {}
+
+
+async def test_fit_duration_edit_refreshes_pace_from_distance() -> None:
+    existing = Activity(
+        user_id="athlete-1",
+        sport="running",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        distance_meters=12000,
+        avg_pace_sec_per_km=300,
+        tss=100,
+        source="fit_upload",
+        raw_extraction={"fit_session_count": 1, "declared_sport": "running"},
+        activity_summary={"pace": {"avg_sec_per_km": 300}},
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(moving_duration_seconds=5400)
+
+    result = await merge_activity_text_update(
+        existing,
+        "90 minutes",
+        profile=AthleteProfile(user_id="athlete-1"),
+        thresholds=[
+            SportThreshold(
+                user_id="athlete-1",
+                sport="running",
+                lt2_pace_sec_per_km=300,
+                effective_from=date(2026, 7, 1),
+            )
+        ],
+        extractor=extractor,
+    )
+    assert result.activity.avg_pace_sec_per_km == 450
+    assert result.activity.activity_summary["pace"]["avg_sec_per_km"] == 450
+    assert result.activity.tss == 66.7
