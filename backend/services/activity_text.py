@@ -925,7 +925,13 @@ def _apply_text_update_fields(
 
 
 def has_image_tss(activity: Activity) -> bool:
-    return activity.tss is not None and (activity.raw_extraction or {}).get("tss_source") == "image"
+    raw = activity.raw_extraction or {}
+    if activity.tss is None or raw.get("tss_source") != "image":
+        return False
+    # Before the provenance fix every text edit recomputed TSS without clearing the
+    # image marker. Even an equal numeric value could be an estimate, so legacy rows
+    # with text edits are ambiguous. New preserving edits explicitly mark their provenance.
+    return not raw.get("text_updates") or raw.get("image_tss_preserved_after_text") is True
 
 
 def _clear_derived_load_metrics(activity: Activity, summary: dict[str, Any]) -> None:
@@ -934,6 +940,7 @@ def _clear_derived_load_metrics(activity: Activity, summary: dict[str, Any]) -> 
     if activity.raw_extraction is not None:
         # The marker describes the current score, not the original image_row evidence.
         activity.raw_extraction.pop("tss_source", None)
+        activity.raw_extraction.pop("image_tss_preserved_after_text", None)
     for key in (
         "primary_load",
         "session_rpe_load",
@@ -981,8 +988,9 @@ async def merge_activity_text_update(
     updated.summary_schema_version = SUMMARY_SCHEMA_VERSION
     updated.activity_summary = summary
 
-    if has_image_tss(updated) and _tss_measurements(updated) == _tss_measurements(existing):
+    if has_image_tss(existing) and _tss_measurements(updated) == _tss_measurements(existing):
         # Reclassifying the sport does not replace a screenshot score. Still refresh work and RPE.
+        raw_extraction["image_tss_preserved_after_text"] = True
         summary["load"]["primary_load"] = updated.tss
         _add_load_metrics(updated, summary, profile)
     else:

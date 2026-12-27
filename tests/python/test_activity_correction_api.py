@@ -607,3 +607,49 @@ async def test_correction_cannot_update_another_athletes_activity(correction_rep
 
     assert response.status_code == 404
     assert correction_repo.events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("image_tss", [32, 42], ids=["equal-estimate", "different-estimate"])
+@pytest.mark.parametrize("text_route", [False, True], ids=["structured", "text"])
+async def test_legacy_text_update_does_not_validate_stale_image_marker(
+    correction_repo, monkeypatch, image_tss, text_route
+) -> None:
+    screenshot = _imported_screenshot(correction_repo.activity.user_id, tss=image_tss)
+    screenshot.normalized_power_watts = 200
+    screenshot.tss = 32  # Legacy text rescoring at cycling FTP 250 left the image marker behind.
+    screenshot.activity_summary["load"] = {"primary_load": 32, "tss_power": 32}
+    assert screenshot.raw_extraction is not None
+    screenshot.raw_extraction["text_updates"] = [{"source": "text_extract"}]
+    correction_repo.activity = screenshot
+    correction_repo.thresholds = [
+        SportThreshold(user_id=screenshot.user_id, sport="running", lt2_power_watts=200)
+    ]
+
+    if text_route:
+        response = await _correct_from_text(
+            monkeypatch, activity_text.ActivityTextExtraction(sport="running")
+        )
+    else:
+        response = await correct(sport="running")
+    assert response.status_code == 200, response.text
+    activity = response.json()["activity"]
+    assert activity["tss"] == 50
+    assert activity["activity_summary"]["load"]["primary_load"] == 50
+    assert "tss_source" not in activity["raw_extraction"]
+    assert activity["raw_extraction"]["image_row"]["tss"] == image_tss
+
+
+@pytest.mark.asyncio
+async def test_current_text_preservation_remains_trusted_on_later_sport_change(
+    correction_repo, monkeypatch
+) -> None:
+    screenshot = _imported_screenshot(correction_repo.activity.user_id, tss=42)
+    correction_repo.activity = screenshot
+    first = await _correct_from_text(monkeypatch, activity_text.ActivityTextExtraction(rpe=6))
+    assert first.status_code == 200, first.text
+    assert first.json()["activity"]["raw_extraction"]["image_tss_preserved_after_text"] is True
+
+    corrected = await correct(sport="running")
+    assert corrected.status_code == 200, corrected.text
+    assert corrected.json()["activity"]["tss"] == 42
