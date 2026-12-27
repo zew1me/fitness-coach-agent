@@ -812,6 +812,11 @@ def _fit_average_hr(
         return session.avg_hr, "fit_session"
     if (
         len(session.sessions) == 1
+        # Without both durations, or when they differ, record timestamps cannot
+        # establish which seconds belong to the active timer.
+        and session.have_elapsed
+        and session.have_timer
+        and session.elapsed_total == session.timer_total
         and duration_seconds
         and duration_seconds > 0
         and (bpm := _fit_record_average_hr(fit, duration_seconds))

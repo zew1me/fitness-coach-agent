@@ -8,7 +8,9 @@ running threshold is available. Skating and skiing share the running load bucket
 use running pace thresholds. Without a sport-specific input pair, the upload can use average
 HR and the athlete's resting and max HR. The session's HR average is preferred; if it is
 absent, one-second HR intervals can supply the average if they cover at least 90% of the
-workout duration. Missing samples and pauses are not interpolated. The FIT source records
+workout duration and the session reports equal elapsed and timer durations. Missing duration
+evidence or a pause makes record-derived HR ineligible: timestamp gaps alone cannot identify
+active time. Missing samples are not interpolated. The FIT source records
 whether average HR and normalized power came from the session or from the records, without
 storing the streams.
 

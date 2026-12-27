@@ -366,7 +366,11 @@ def test_parse_fit_uses_only_sufficient_record_heart_rate(
     start = datetime(2026, 7, 12, 10, tzinfo=UTC)
     _patch_fitparse["session"] = [
         _fit_message(
-            sport="hiking", start_time=start, total_timer_time=60, avg_heart_rate=session_hr
+            sport="hiking",
+            start_time=start,
+            total_timer_time=60,
+            total_elapsed_time=60,
+            avg_heart_rate=session_hr,
         )
     ]
     _patch_fitparse["record"] = [
@@ -1494,3 +1498,23 @@ def test_parse_fit_positional_step_fallback_never_displaces_an_indexed_step(
     assert isinstance(activity, ParsedActivity)
     assert activity.laps is not None
     assert [lap.intensity for lap in activity.laps] == [intensity or "active", "recovery"]
+
+
+@pytest.mark.parametrize("elapsed", [None, 120])
+def test_parse_fit_does_not_score_record_hr_when_timer_coverage_is_ambiguous(
+    _patch_fitparse: dict[str, list[_FakeMessage]], tmp_path: Path, elapsed: int | None
+) -> None:
+    start = datetime(2026, 7, 12, 10, tzinfo=UTC)
+    _patch_fitparse["session"] = [
+        _fit_message(
+            sport="hiking", start_time=start, total_timer_time=60, total_elapsed_time=elapsed
+        )
+    ]
+    _patch_fitparse["record"] = [
+        _fit_message(timestamp=start + timedelta(seconds=second), heart_rate=150)
+        for second in range(61)
+    ]
+    activity = parse_fit(tmp_path / "hike.fit")
+    assert isinstance(activity, ParsedActivity)
+    assert activity.avg_hr_bpm is None
+    assert activity.avg_hr_source is None

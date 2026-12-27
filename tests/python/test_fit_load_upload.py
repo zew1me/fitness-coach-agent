@@ -53,9 +53,13 @@ def _sensor_fit(sport: str, *, record_power: int | None = None) -> bytes:
             )
         )
     payload.extend(
-        _fit_def(2, 18, [(2, 4, _UINT32), (5, 1, _ENUM), (8, 4, _UINT32), (9, 4, _UINT32)])
+        _fit_def(
+            2,
+            18,
+            [(2, 4, _UINT32), (5, 1, _ENUM), (7, 4, _UINT32), (8, 4, _UINT32), (9, 4, _UINT32)],
+        )
     )
-    payload.extend(struct.pack("<BIBII", 2, start_ts, _SPORT_IDS[sport], 60_000, 15_000))
+    payload.extend(struct.pack("<BIBIII", 2, start_ts, _SPORT_IDS[sport], 60_000, 60_000, 15_000))
     return _wrap_fit(bytes(payload))
 
 
