@@ -182,8 +182,10 @@ superseded plans is preserved.
 
 - **Automatic matching (#713)** only considers workouts on the active plan, both after an
   activity save and during compliance reconciliation. The link RPC also share-locks the
-  plan while it is active; if replacement has locked or superseded it, matching skips the
-  stale candidate. Existing historical links and explicit workout resolutions are unaffected.
+  plan while it is active; if replacement has locked or superseded it, matching rejects the
+  stale candidate, and `get-compliance-summary` reloads the active plan (bounded) before
+  summarizing or returns `no_active_plan`. Existing historical links and explicit workout
+  resolutions are unaffected.
 - **Generate** (`POST /api/engine/generate-plan-structure`) = _new plan_. It inserts a
   new `training_plans` row, supersedes the prior active plan (status flip), and then
   **cleans up** the superseded plan's future scheduled workouts via

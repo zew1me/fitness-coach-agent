@@ -1459,6 +1459,127 @@ async def test_match_that_locks_the_active_plan_first_survives_replacement_and_c
     assert (await repo.get_activity(unique_user, activity_id)).planned_workout_id == workout_id
 
 
+async def test_compliance_summary_reloads_when_plan_is_superseded_before_match_commit(
+    repo: SupabaseRepository,
+    unique_user: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    today = datetime.now(UTC).date()
+    workout_day = today - timedelta(days=2)
+    await repo.upsert_athlete_profile(
+        AthleteProfile(user_id=unique_user, primary_sports=["cycling"], coaching_state="active")
+    )
+    try:
+        old_plan = await repo.create_training_plan(
+            TrainingPlan(
+                user_id=unique_user,
+                title="Original plan",
+                plan_type="weekly",
+                start_date=today - timedelta(days=7),
+                end_date=today + timedelta(days=7),
+            )
+        )
+        (old_workout,) = await repo.create_plan_workouts(
+            [
+                PlanWorkout(
+                    plan_id=old_plan.id or "",
+                    user_id=unique_user,
+                    workout_date=workout_day,
+                    day_of_week=workout_day.weekday(),
+                    week_number=1,
+                    sport="cycling",
+                    title="Old endurance ride",
+                    workout_type="endurance",
+                )
+            ]
+        )
+        activity = await repo.create_activity(
+            Activity(user_id=unique_user, sport="cycling", activity_date=workout_day)
+        )
+
+        replacement_start = today - timedelta(days=3)
+        replacement_workout_id: str | None = None
+        original_match = repo.match_plan_workout_to_activity
+
+        async def supersede_before_first_match(**kwargs: Any) -> PlanWorkout:
+            nonlocal replacement_workout_id
+            if replacement_workout_id is None and kwargs["workout_id"] == old_workout.id:
+                new_plan = await repo.create_training_plan(
+                    TrainingPlan(
+                        user_id=unique_user,
+                        title="Replacement plan",
+                        plan_type="weekly",
+                        start_date=replacement_start,
+                        end_date=today + timedelta(days=7),
+                    )
+                )
+                (new_workout,) = await repo.create_plan_workouts(
+                    [
+                        PlanWorkout(
+                            plan_id=new_plan.id or "",
+                            user_id=unique_user,
+                            workout_date=workout_day,
+                            day_of_week=workout_day.weekday(),
+                            week_number=1,
+                            sport="cycling",
+                            title="New endurance ride",
+                            workout_type="endurance",
+                        )
+                    ]
+                )
+                replacement_workout_id = new_workout.id
+            return await original_match(**kwargs)
+
+        monkeypatch.setattr(repo, "match_plan_workout_to_activity", supersede_before_first_match)
+        monkeypatch.setattr(api_index, "repo", repo)
+        previous_override = api_index.app.dependency_overrides.get(api_index.require_user_context)
+        had_override = api_index.require_user_context in api_index.app.dependency_overrides
+        api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
+            user_id=unique_user,
+            scopes=["plans:write"],
+            client_id="db-test",
+            grant_id="grant-1",
+        )
+        try:
+            async with AsyncClient(
+                transport=ASGITransport(app=api_index.app), base_url="http://testserver"
+            ) as client:
+                response = await client.post("/api/engine/get-compliance-summary", json={})
+        finally:
+            if had_override:
+                api_index.app.dependency_overrides[api_index.require_user_context] = cast(
+                    Callable[..., Any], previous_override
+                )
+            else:
+                api_index.app.dependency_overrides.pop(api_index.require_user_context, None)
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["status"] == "ok"
+        assert body["window"]["start"] == replacement_start.isoformat()
+        assert body["totals"]["completed"] == 1
+        assert body["totals"]["unconfirmed"] == 0
+        assert body["unconfirmed_sessions"] == []
+        assert replacement_workout_id is not None
+        assert (await repo.get_plan_workout(unique_user, old_workout.id or "")).status == (
+            "scheduled"
+        )
+        assert (
+            await repo.get_plan_workout(unique_user, replacement_workout_id)
+        ).actual_activity_id == activity.id
+        assert (await repo.get_activity(unique_user, activity.id or "")).planned_workout_id == (
+            replacement_workout_id
+        )
+    finally:
+        await (
+            repo._require_client()
+            .table("athlete_profiles")
+            .delete()
+            .eq("user_id", unique_user)
+            .execute()
+        )
+
+
 @pytest.mark.asyncio
 async def test_resolve_refuses_activity_already_linked_to_another_workout(
     repo: SupabaseRepository, unique_user: str

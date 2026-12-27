@@ -153,6 +153,7 @@ from backend.services.auth import (
     OAuthLoginRequiredError,
 )
 from backend.services.chat import ChatService, ChatUnavailableError
+from backend.services.compliance import WorkoutMatch
 from backend.services.course import AthleteCourseContext, build_course_payload
 from backend.services.fit_load import rescore_corrected_fit, score_uploaded_fit
 from backend.services.goal_service import (
@@ -4819,11 +4820,92 @@ async def _try_match_activity_to_plan(
         return None
 
 
-@app.post("/api/engine/get-compliance-summary")
-async def get_compliance_summary(
-    user_context: UserContext = Depends(require_user_context),
-) -> Mapping[str, object]:
-    """Read-time reconciliation + planned-versus-done summary for the coach."""
+_COMPLIANCE_PLAN_RELOAD_ATTEMPTS = 3
+_NO_ACTIVE_PLAN_RESPONSE: dict[str, str] = {
+    "status": "no_active_plan",
+    "message": "No active training plan; generate one to track compliance.",
+}
+
+
+def _is_plan_unavailable_match_conflict(exc: PostgRESTAPIError) -> bool:
+    """Return True when the match RPC rejected the active plan row itself."""
+    message = getattr(exc, "message", None)
+    return isinstance(message, str) and "training plan" in message.casefold()
+
+
+async def _persist_compliance_matches(
+    user_id: str,
+    plan_id: str,
+    matches: list[WorkoutMatch],
+) -> tuple[list[WorkoutMatch], TrainingPlan | None, PostgRESTAPIError | None]:
+    """Persist reconciliation matches for ``plan_id`` and detect plan invalidation."""
+    persisted_matches: list[WorkoutMatch] = []
+    for match in matches:
+        try:
+            await _persist_workout_match(
+                user_id,
+                match.workout,
+                match.activity,
+                # In addition to the plan lock, recheck workout eligibility and
+                # the activity revision so a skip or correction is never overwritten.
+                expected_revision=match.activity.updated_at,
+            )
+        except (RecordNotFoundError, RuntimeError, PostgRESTAPIError) as exc:
+            # A 40001 from a changing plan, workout or activity is an expected
+            # reconciliation conflict; any other SQLSTATE still reaches the shared handler.
+            if isinstance(exc, PostgRESTAPIError) and exc.code != "40001":
+                raise
+            if isinstance(exc, PostgRESTAPIError):
+                reloaded_plan = await repo.get_active_plan(user_id)
+                plan_changed = reloaded_plan is None or reloaded_plan.id != plan_id
+                if plan_changed or _is_plan_unavailable_match_conflict(exc):
+                    return persisted_matches, reloaded_plan, exc
+            # A stale match (e.g. the workout or activity was deleted/reassigned/resolved
+            # since the match was computed) must not abort the whole summary —
+            # skip it and reconcile it again on the next read.
+            logger.exception(
+                "get_compliance_summary: skipping stale match user_id=%s "
+                "plan_workout_id=%s activity_id=%s",
+                user_id,
+                match.workout.id,
+                match.activity.id,
+            )
+            continue
+        persisted_matches.append(match)
+    return persisted_matches, None, None
+
+
+def _apply_persisted_matches(
+    planned: list[PlanWorkout],
+    activities: list[Activity],
+    persisted_matches: list[WorkoutMatch],
+) -> tuple[list[PlanWorkout], list[Activity]]:
+    """Reflect newly persisted matches in memory without a second round-trip."""
+    workout_to_activity = {m.workout.id: m.activity.id for m in persisted_matches}
+    activity_to_workout = {m.activity.id: m.workout.id for m in persisted_matches}
+    updated_planned = [
+        w.model_copy(
+            update={
+                "status": "completed",
+                "actual_activity_id": workout_to_activity[w.id],
+                "completion_source": "auto_matched",
+            }
+        )
+        if w.id in workout_to_activity
+        else w
+        for w in planned
+    ]
+    updated_activities = [
+        a.model_copy(update={"planned_workout_id": activity_to_workout[a.id]})
+        if a.id in activity_to_workout
+        else a
+        for a in activities
+    ]
+    return updated_planned, updated_activities
+
+
+async def _load_and_reconcile_compliance(user_id: str, today: date) -> Mapping[str, object]:
+    """Reconcile matches against the active plan, reloading if the plan changes mid-write."""
     from backend.services.compliance import (
         MATCH_MAX_DAY_OFFSET,
         build_compliance_summary,
@@ -4831,19 +4913,15 @@ async def get_compliance_summary(
         match_activities_to_workouts,
     )
 
-    user_id = user_context.user_id
-    today = datetime.now(UTC).date()
-
-    try:
-        plan = await repo.get_active_plan(user_id)
+    match_margin = timedelta(days=MATCH_MAX_DAY_OFFSET)
+    plan: TrainingPlan | None = None
+    for attempt in range(_COMPLIANCE_PLAN_RELOAD_ATTEMPTS):
+        if plan is None:
+            plan = await repo.get_active_plan(user_id)
         if plan is None or plan.id is None:
-            return {
-                "status": "no_active_plan",
-                "message": "No active training plan; generate one to track compliance.",
-            }
+            return dict(_NO_ACTIVE_PLAN_RESPONSE)
 
         start, _ = compliance_window(plan.start_date, today)
-        match_margin = timedelta(days=MATCH_MAX_DAY_OFFSET)
         planned, activities = await asyncio.gather(
             repo.list_plan_workouts_between(
                 user_id, start=start, end=today + match_margin, plan_id=plan.id
@@ -4854,73 +4932,69 @@ async def get_compliance_summary(
         )
 
         matches = match_activities_to_workouts(planned, activities, today=today)
-        persisted_matches = []
-        for match in matches:
-            try:
-                await _persist_workout_match(
+        persisted_matches, reloaded_plan, plan_conflict = await _persist_compliance_matches(
+            user_id, plan.id, matches
+        )
+        if plan_conflict is not None:
+            if reloaded_plan is None or reloaded_plan.id is None:
+                logger.info(
+                    "get_compliance_summary: active plan cleared mid-reconciliation "
+                    "user_id=%s prior_plan_id=%s",
                     user_id,
-                    match.workout,
-                    match.activity,
-                    # In addition to the plan lock, recheck workout eligibility and
-                    # the activity revision so a skip or correction is never overwritten.
-                    expected_revision=match.activity.updated_at,
+                    plan.id,
                 )
-            except (RecordNotFoundError, RuntimeError, PostgRESTAPIError) as exc:
-                # A 40001 from a changing plan, workout or activity is an expected
-                # reconciliation conflict; any other SQLSTATE still reaches the shared handler.
-                if isinstance(exc, PostgRESTAPIError) and exc.code != "40001":
-                    raise
-                # A stale match (e.g. the workout or activity was deleted/reassigned/resolved
-                # since the match was computed) must not abort the whole summary —
-                # skip it and reconcile it again on the next read.
-                logger.exception(
-                    "get_compliance_summary: skipping stale match user_id=%s "
-                    "plan_workout_id=%s activity_id=%s",
+                return dict(_NO_ACTIVE_PLAN_RESPONSE)
+            if attempt + 1 >= _COMPLIANCE_PLAN_RELOAD_ATTEMPTS:
+                logger.warning(
+                    "get_compliance_summary: active plan remained unavailable during "
+                    "reconciliation user_id=%s plan_id=%s reloaded_plan_id=%s",
                     user_id,
-                    match.workout.id,
-                    match.activity.id,
+                    plan.id,
+                    reloaded_plan.id,
                 )
-                continue
-            persisted_matches.append(match)
-
-        # Reflect the persisted matches in memory so the summary is built from
-        # post-reconciliation state without a second round-trip.
-        workout_to_activity = {m.workout.id: m.activity.id for m in persisted_matches}
-        activity_to_workout = {m.activity.id: m.workout.id for m in persisted_matches}
-        planned = [
-            w.model_copy(
-                update={
-                    "status": "completed",
-                    "actual_activity_id": workout_to_activity[w.id],
-                    "completion_source": "auto_matched",
-                }
+                raise plan_conflict
+            logger.info(
+                "get_compliance_summary: reloading compliance after plan invalidation "
+                "user_id=%s prior_plan_id=%s reloaded_plan_id=%s attempt=%d",
+                user_id,
+                plan.id,
+                reloaded_plan.id,
+                attempt + 1,
             )
-            if w.id in workout_to_activity
-            else w
-            for w in planned
-        ]
-        activities = [
-            a.model_copy(update={"planned_workout_id": activity_to_workout[a.id]})
-            if a.id in activity_to_workout
-            else a
-            for a in activities
-        ]
+            # If replacement is still holding the plan lock uncommitted, re-read on
+            # the next iteration instead of reusing the pre-commit plan snapshot.
+            plan = reloaded_plan if reloaded_plan.id != plan.id else None
+            continue
+
+        planned, activities = _apply_persisted_matches(planned, activities, persisted_matches)
+        summary = build_compliance_summary(plan, planned, activities, today=today)
+        logger.info(
+            "compliance summary user_id=%s plan_id=%s matches=%d pct=%s unconfirmed=%d",
+            user_id,
+            plan.id,
+            len(persisted_matches),
+            summary["compliance_pct"],
+            summary["totals"]["unconfirmed"],
+        )
+        return summary
+
+    raise HTTPException(status_code=503, detail="Failed to load compliance data.")
+
+
+@app.post("/api/engine/get-compliance-summary")
+async def get_compliance_summary(
+    user_context: UserContext = Depends(require_user_context),
+) -> Mapping[str, object]:
+    """Read-time reconciliation + planned-versus-done summary for the coach."""
+    user_id = user_context.user_id
+    today = datetime.now(UTC).date()
+    try:
+        return await _load_and_reconcile_compliance(user_id, today)
     except RepositoryNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except httpx.HTTPError as exc:  # PostgREST → centralized _handle_postgrest_error
         logger.exception("get_compliance_summary failed user_id=%s", user_id)
         raise HTTPException(status_code=503, detail="Failed to load compliance data.") from exc
-
-    summary = build_compliance_summary(plan, planned, activities, today=today)
-    logger.info(
-        "compliance summary user_id=%s plan_id=%s matches=%d pct=%s unconfirmed=%d",
-        user_id,
-        plan.id,
-        len(persisted_matches),
-        summary["compliance_pct"],
-        summary["totals"]["unconfirmed"],
-    )
-    return summary
 
 
 class FindPlanWorkoutRequest(BaseModel):
