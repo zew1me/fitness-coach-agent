@@ -18,12 +18,23 @@ class FakeVercelReminderClient:
             scope: set(keys) for scope, keys in (existing or {}).items()
         }
         self.domain = domain
+        self.creates: list[tuple[list[str], dict[str, str]]] = []
         self.removals: list[tuple[list[str], list[str]]] = []
         self.upserts: list[tuple[list[str], dict[str, str]]] = []
         self.closed = False
 
     def existing_env_keys(self, scope: str) -> set[str]:
         return set(self.existing.get(scope, set()))
+
+    def create_env_vars(self, target: list[str], vars: dict[str, str]) -> None:
+        for scope in target:
+            existing = self.existing.setdefault(scope, set())
+            conflict = next((key for key in vars if key in existing), None)
+            if conflict is not None:
+                raise RuntimeError(f"ENV_ALREADY_EXISTS: {conflict} ({scope})")
+        self.creates.append((list(target), dict(vars)))
+        for scope in target:
+            self.existing.setdefault(scope, set()).update(vars.keys())
 
     def remove_env_vars(self, target: list[str], keys: list[str]) -> None:
         self.removals.append((list(target), list(keys)))
@@ -152,11 +163,15 @@ def test_provision_creates_distinct_keys_per_env_and_is_idempotent() -> None:
     preview_plan = wr.provision_reminder_env(vercel, "preview", opts)
     prod_plan = wr.provision_reminder_env(vercel, "prod", opts)
 
-    assert len(vercel.upserts) == 2
-    assert vercel.upserts[0][0] == ["preview"]
-    assert vercel.upserts[1][0] == ["production"]
+    # Initial provisioning uses create-only writes and never PATCHes/upserts existing vars.
+    assert vercel.upserts == []
+    assert len(vercel.creates) == 2
+    assert vercel.creates[0][0] == ["preview"]
+    assert vercel.creates[1][0] == ["production"]
     preview_vars = preview_plan.to_upsert
     prod_vars = prod_plan.to_upsert
+    assert preview_plan.to_create == preview_vars
+    assert preview_plan.to_update == {}
     assert set(preview_vars) == {
         "WEB_PUSH_VAPID_PUBLIC_KEY",
         "WEB_PUSH_VAPID_PRIVATE_KEY",
@@ -171,7 +186,34 @@ def test_provision_creates_distinct_keys_per_env_and_is_idempotent() -> None:
     rerun = wr.provision_reminder_env(vercel, "prod", opts)
     assert rerun.to_upsert == {}
     assert set(rerun.kept) == set(prod_vars)
-    assert len(vercel.upserts) == 2
+    assert len(vercel.creates) == 2
+    assert vercel.upserts == []
+
+
+def test_provision_aborts_if_concurrent_run_creates_missing_credentials_first() -> None:
+    class ConcurrentCreateClient(FakeVercelReminderClient):
+        def existing_env_keys(self, scope: str) -> set[str]:
+            keys = super().existing_env_keys(scope)
+            # Another run creates the credentials after our initial presence check.
+            self.existing.setdefault(scope, set()).update(
+                {
+                    "WEB_PUSH_VAPID_PUBLIC_KEY",
+                    "WEB_PUSH_VAPID_PRIVATE_KEY",
+                    "WEB_PUSH_VAPID_SUBJECT",
+                    "CRON_SECRET",
+                }
+            )
+            return keys
+
+    client = ConcurrentCreateClient()
+    with pytest.raises(RuntimeError, match="ENV_ALREADY_EXISTS"):
+        wr.provision_reminder_env(
+            client,
+            "prod",
+            wr.ReminderProvisionOptions(subject="mailto:ops@example.com"),
+        )
+    assert client.creates == []
+    assert client.upserts == []
 
 
 def test_provision_refuses_half_configured_vapid_without_rotate_flag() -> None:
@@ -188,9 +230,10 @@ def test_provision_refuses_half_configured_vapid_without_rotate_flag() -> None:
         wr.ReminderProvisionOptions(subject="https://coach.example.dev", rotate_vapid=True),
     )
     assert rotated.rotated_vapid is True
-    assert "WEB_PUSH_VAPID_PUBLIC_KEY" in rotated.to_upsert
-    assert "WEB_PUSH_VAPID_PRIVATE_KEY" in rotated.to_upsert
+    assert "WEB_PUSH_VAPID_PUBLIC_KEY" in rotated.to_update
+    assert "WEB_PUSH_VAPID_PRIVATE_KEY" in rotated.to_create
     assert len(vercel.upserts) == 1
+    assert len(vercel.creates) == 1
 
 
 def test_rotate_flags_and_explicit_subject_only_touch_requested_vars() -> None:
@@ -216,6 +259,10 @@ def test_rotate_flags_and_explicit_subject_only_touch_requested_vars() -> None:
     assert vapid_plan.rotated_vapid is True
     assert vapid_plan.rotated_cron_secret is False
     assert vapid_client.removals == [(["production"], ["WEB_PUSH_VAPID_PRIVATE_KEY"])]
+    assert len(vapid_client.upserts) == 1
+    assert set(vapid_client.upserts[0][1]) == {"WEB_PUSH_VAPID_PUBLIC_KEY"}
+    assert len(vapid_client.creates) == 1
+    assert set(vapid_client.creates[0][1]) == {"WEB_PUSH_VAPID_PRIVATE_KEY"}
 
     # Rotate CRON_SECRET only: VAPID pair and subject stay untouched.
     cron_client = FakeVercelReminderClient(existing={"production": all_keys})
@@ -249,7 +296,7 @@ def test_rotate_flags_and_explicit_subject_only_touch_requested_vars() -> None:
 
 def test_partial_vapid_rotation_failure_is_rejected_on_normal_rerun() -> None:
     class FailingOnPrivateWrite(FakeVercelReminderClient):
-        def upsert_env_vars(self, target: list[str], vars: dict[str, str]) -> None:
+        def create_env_vars(self, target: list[str], vars: dict[str, str]) -> None:
             for key in vars:
                 if key == "WEB_PUSH_VAPID_PRIVATE_KEY":
                     raise RuntimeError("transient write error")
@@ -314,8 +361,9 @@ def test_main_bootstrap_helper_provisions_missing_reminders_and_skips_when_subje
     assert bootstrap_main._ensure_workout_reminder_env_vars(
         client, "prod", "https://coach.example.dev"
     )
-    assert len(client.upserts) == 1
-    assert set(client.upserts[0][1]) == {
+    assert client.upserts == []
+    assert len(client.creates) == 1
+    assert set(client.creates[0][1]) == {
         "WEB_PUSH_VAPID_PUBLIC_KEY",
         "WEB_PUSH_VAPID_PRIVATE_KEY",
         "WEB_PUSH_VAPID_SUBJECT",
@@ -325,7 +373,8 @@ def test_main_bootstrap_helper_provisions_missing_reminders_and_skips_when_subje
     assert bootstrap_main._ensure_workout_reminder_env_vars(
         client, "prod", "https://coach.example.dev"
     )
-    assert len(client.upserts) == 1
+    assert len(client.creates) == 1
+    assert client.upserts == []
     assert "kept existing (production)" in capsys.readouterr().out
 
     # When no subject can be resolved and Vercel does not already have one, warn and skip.

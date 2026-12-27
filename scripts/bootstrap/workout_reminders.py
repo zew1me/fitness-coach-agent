@@ -54,6 +54,8 @@ _VALIDATION_FALLBACK_SUBJECT = "https://example.invalid"
 class VercelReminderClient(Protocol):
     def existing_env_keys(self, scope: str) -> set[str]: ...
 
+    def create_env_vars(self, target: list[str], vars: dict[str, str]) -> None: ...
+
     def remove_env_vars(self, target: list[str], keys: list[str]) -> None: ...
 
     def upsert_env_vars(self, target: list[str], vars: dict[str, str]) -> None: ...
@@ -70,10 +72,15 @@ class ReminderProvisionOptions:
 @dataclass(frozen=True)
 class ReminderEnvPlan:
     scope: str
-    to_upsert: dict[str, str]
+    to_create: dict[str, str]
+    to_update: dict[str, str]
     kept: tuple[str, ...]
     rotated_vapid: bool
     rotated_cron_secret: bool
+
+    @property
+    def to_upsert(self) -> dict[str, str]:
+        return {**self.to_update, **self.to_create}
 
 
 @dataclass(frozen=True)
@@ -173,7 +180,7 @@ def _plan_vapid_pair(
     *,
     rotate_vapid: bool,
     validation_subject: str,
-) -> tuple[dict[str, str], list[str], bool]:
+) -> tuple[dict[str, str], dict[str, str], list[str], bool]:
     has_pub = VAPID_PUBLIC_KEY_ENV in existing_keys
     has_priv = VAPID_PRIVATE_KEY_ENV in existing_keys
     if has_pub != has_priv and not rotate_vapid:
@@ -184,7 +191,7 @@ def _plan_vapid_pair(
             f"{missing} is missing. Re-run with --rotate-vapid to write a matching pair."
         )
     if has_pub and has_priv and not rotate_vapid:
-        return {}, [VAPID_PUBLIC_KEY_ENV, VAPID_PRIVATE_KEY_ENV], False
+        return {}, {}, [VAPID_PUBLIC_KEY_ENV, VAPID_PRIVATE_KEY_ENV], False
 
     public_key, private_key = generate_vapid_keypair()
     VapidKeys.from_config(
@@ -192,30 +199,34 @@ def _plan_vapid_pair(
         private_key=private_key,
         subject=validation_subject or _VALIDATION_FALLBACK_SUBJECT,
     )
-    return (
-        {
-            VAPID_PUBLIC_KEY_ENV: public_key,
-            VAPID_PRIVATE_KEY_ENV: private_key,
-        },
-        [],
-        bool(has_pub or has_priv),
-    )
+    # Private key is always written create-only: either absent already or explicitly removed
+    # before writing during rotation so a partial failure or concurrent write cannot slip by.
+    to_create: dict[str, str] = {VAPID_PRIVATE_KEY_ENV: private_key}
+    to_update: dict[str, str] = {}
+    if has_pub:
+        to_update[VAPID_PUBLIC_KEY_ENV] = public_key
+    else:
+        to_create = {VAPID_PUBLIC_KEY_ENV: public_key, VAPID_PRIVATE_KEY_ENV: private_key}
+    return to_create, to_update, [], bool(has_pub or has_priv)
 
 
 def _plan_subject(
     scope: str,
     existing_keys: set[str],
     options: ReminderProvisionOptions,
-) -> tuple[dict[str, str], list[str]]:
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
     has_subject = VAPID_SUBJECT_ENV in existing_keys
     if has_subject and not options.explicit_subject:
-        return {}, [VAPID_SUBJECT_ENV]
+        return {}, {}, [VAPID_SUBJECT_ENV]
     if not options.subject:
         raise RuntimeError(
             f"Could not resolve {VAPID_SUBJECT_ENV} for Vercel ({scope}). "
             "Pass --subject mailto:<address> or --subject https://<domain>."
         )
-    return {VAPID_SUBJECT_ENV: validate_vapid_subject(options.subject)}, []
+    validated = validate_vapid_subject(options.subject)
+    if has_subject:
+        return {}, {VAPID_SUBJECT_ENV: validated}, []
+    return {VAPID_SUBJECT_ENV: validated}, {}, []
 
 
 def plan_reminder_env_updates(
@@ -223,19 +234,27 @@ def plan_reminder_env_updates(
     existing_keys: set[str],
     options: ReminderProvisionOptions,
 ) -> ReminderEnvPlan:
-    """Determine which reminder env vars to create/update vs keep in Vercel."""
-    to_upsert: dict[str, str] = {}
+    """Determine which reminder env vars to create, update, or keep in Vercel."""
+    to_create: dict[str, str] = {}
+    to_update: dict[str, str] = {}
     kept: list[str] = []
 
-    subject_updates, subject_kept = _plan_subject(scope, existing_keys, options)
-    vapid_updates, vapid_kept, rotated_vapid = _plan_vapid_pair(
+    subject_create, subject_update, subject_kept = _plan_subject(scope, existing_keys, options)
+    subject_value = (
+        subject_create.get(VAPID_SUBJECT_ENV)
+        or subject_update.get(VAPID_SUBJECT_ENV)
+        or options.subject
+    )
+    vapid_create, vapid_update, vapid_kept, rotated_vapid = _plan_vapid_pair(
         scope,
         existing_keys,
         rotate_vapid=options.rotate_vapid,
-        validation_subject=subject_updates.get(VAPID_SUBJECT_ENV, options.subject),
+        validation_subject=subject_value,
     )
-    to_upsert.update(vapid_updates)
-    to_upsert.update(subject_updates)
+    to_create.update(vapid_create)
+    to_create.update(subject_create)
+    to_update.update(vapid_update)
+    to_update.update(subject_update)
     kept.extend(vapid_kept)
     kept.extend(subject_kept)
 
@@ -243,13 +262,16 @@ def plan_reminder_env_updates(
     rotated_cron_secret = False
     if has_cron and not options.rotate_cron_secret:
         kept.append(CRON_SECRET_ENV)
+    elif has_cron:
+        to_update[CRON_SECRET_ENV] = generate_cron_secret()
+        rotated_cron_secret = True
     else:
-        to_upsert[CRON_SECRET_ENV] = generate_cron_secret()
-        rotated_cron_secret = has_cron
+        to_create[CRON_SECRET_ENV] = generate_cron_secret()
 
     return ReminderEnvPlan(
         scope=scope,
-        to_upsert=to_upsert,
+        to_create=to_create,
+        to_update=to_update,
         kept=tuple(kept),
         rotated_vapid=rotated_vapid,
         rotated_cron_secret=rotated_cron_secret,
@@ -270,8 +292,12 @@ def provision_reminder_env(
         # failure leaves a half-configured pair that normal reruns detect and reject instead
         # of silently treating a mismatched public/private pair as valid.
         vercel.remove_env_vars([scope], [VAPID_PRIVATE_KEY_ENV])
-    if plan.to_upsert:
-        vercel.upsert_env_vars([scope], plan.to_upsert)
+    if plan.to_update:
+        vercel.upsert_env_vars([scope], plan.to_update)
+    if plan.to_create:
+        # Create-only POSTs abort on conflict if another run already created the var after
+        # our presence check, preventing silent credential overwrite without rotation flags.
+        vercel.create_env_vars([scope], plan.to_create)
     return plan
 
 

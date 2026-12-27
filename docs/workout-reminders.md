@@ -125,7 +125,8 @@ Nothing sends until these are in place. Until then the run endpoint answers
    `bun run setup:prod`) also call the same idempotent helper.
 
    To intentionally replace existing credentials in one environment, pass `--rotate-vapid` or
-   `--rotate-cron-secret` (with `--env preview` or `--env prod`). Rotating a VAPID key pair
+   `--rotate-cron-secret` (with `--env preview` or `--env prod`), running only one rotation at
+   a time per environment. Rotating a VAPID key pair
    invalidates every existing browser subscription in that environment (push services answer
    403): the settings UI resubscribes when the athlete next saves, and after five failed sends
    in a row the old subscription is deleted.

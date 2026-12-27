@@ -248,6 +248,28 @@ class VercelClient:
             )
         return "updated"
 
+    def create_env_vars(self, target: list[str], vars: dict[str, str]) -> None:
+        """Create new project-wide env vars without updating existing ones.
+
+        Sends direct ``POST`` requests so a concurrent creation for the same ``(key, target)``
+        fails with a conflict instead of silently overwriting credentials.
+        """
+        created = 0
+        for key, value in vars.items():
+            var_type = "sensitive" if key in SENSITIVE_ENV_KEYS else "encrypted"
+            for scope in target:
+                if self._dry_run:
+                    print(f"  [dry-run] Would create {key} ({scope}) [{var_type}]")
+                else:
+                    self._api(
+                        "POST",
+                        f"/v10/projects/{self._project_id}/env",
+                        {"key": key, "value": value, "target": [scope], "type": var_type},
+                    )
+                created += 1
+
+        print(f"  Vercel env vars: {created} created ({target}).")
+
     def upsert_env_vars(self, target: list[str], vars: dict[str, str]) -> None:
         """Create or update Vercel environment variables for the given target scopes.
 

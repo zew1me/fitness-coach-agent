@@ -888,6 +888,67 @@ def test_vercel_upsert_marks_reminder_secrets_sensitive_and_keeps_public_keys_re
     }
 
 
+def test_vercel_create_env_vars_posts_directly_without_patching(monkeypatch) -> None:
+    calls: list[tuple[str, str, dict | None]] = []
+    fake_run = _make_fake_vercel_run(
+        calls,
+        {("POST", "/v10/projects/project-id/env?teamId=team-id"): {}},
+        capture_body=True,
+    )
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", fake_run)
+
+    client = VercelClient("project-id", "team-id")
+    client.create_env_vars(
+        ["production"],
+        {
+            "WEB_PUSH_VAPID_PUBLIC_KEY": "pub-key",
+            "WEB_PUSH_VAPID_PRIVATE_KEY": "priv-key",
+        },
+    )
+    client.close()
+
+    assert calls == [
+        (
+            "POST",
+            "/v10/projects/project-id/env?teamId=team-id",
+            {
+                "key": "WEB_PUSH_VAPID_PUBLIC_KEY",
+                "target": ["production"],
+                "type": "encrypted",
+                "value": "pub-key",
+            },
+        ),
+        (
+            "POST",
+            "/v10/projects/project-id/env?teamId=team-id",
+            {
+                "key": "WEB_PUSH_VAPID_PRIVATE_KEY",
+                "target": ["production"],
+                "type": "sensitive",
+                "value": "priv-key",
+            },
+        ),
+    ]
+
+
+def test_vercel_create_env_vars_aborts_on_conflict_instead_of_overwriting(monkeypatch) -> None:
+    methods: list[str] = []
+
+    def fake_run(cmd: list[str], **_kwargs):
+        method = cmd[cmd.index("--method") + 1]
+        methods.append(method)
+        return SimpleNamespace(returncode=1, stdout="", stderr="ENV_ALREADY_EXISTS")
+
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", fake_run)
+
+    client = VercelClient("project-id", "team-id")
+    with pytest.raises(RuntimeError, match="ENV_ALREADY_EXISTS"):
+        client.create_env_vars(["production"], {"CRON_SECRET": "new-secret"})
+    client.close()
+
+    assert methods == ["POST"]
+
+
 def test_vercel_upsert_splits_multi_target_env_var_instead_of_clobbering_other_scopes(
     monkeypatch,
 ) -> None:
