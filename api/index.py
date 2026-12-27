@@ -4757,7 +4757,7 @@ async def _persist_workout_match(
     *,
     expected_revision: datetime | None = None,
 ) -> None:
-    """Link a confident plan↔activity match on both sides."""
+    """Link both sides only if the selected plan is still active at write time."""
     revision_filter = (
         {"expected_activity_updated_at": expected_revision} if expected_revision else {}
     )
@@ -4781,11 +4781,15 @@ async def _try_match_activity_to_plan(
     from backend.services.compliance import MATCH_MAX_DAY_OFFSET, match_activities_to_workouts
 
     try:
+        plan = await repo.get_active_plan(user_id)
+        if plan is None or plan.id is None:
+            return None
         window = timedelta(days=MATCH_MAX_DAY_OFFSET)
         planned = await repo.list_plan_workouts_between(
             user_id,
             start=activity.activity_date - window,
             end=activity.activity_date + window,
+            plan_id=plan.id,
         )
         matches = match_activities_to_workouts(planned, [activity], today=datetime.now(UTC).date())
         if not matches:
@@ -4832,7 +4836,7 @@ async def get_compliance_summary(
 
     try:
         plan = await repo.get_active_plan(user_id)
-        if plan is None:
+        if plan is None or plan.id is None:
             return {
                 "status": "no_active_plan",
                 "message": "No active training plan; generate one to track compliance.",
@@ -4841,7 +4845,9 @@ async def get_compliance_summary(
         start, _ = compliance_window(plan.start_date, today)
         match_margin = timedelta(days=MATCH_MAX_DAY_OFFSET)
         planned, activities = await asyncio.gather(
-            repo.list_plan_workouts_between(user_id, start=start, end=today + match_margin),
+            repo.list_plan_workouts_between(
+                user_id, start=start, end=today + match_margin, plan_id=plan.id
+            ),
             repo.list_activities_between(
                 user_id, start=start - match_margin, end=today + match_margin
             ),
@@ -4855,15 +4861,13 @@ async def get_compliance_summary(
                     user_id,
                     match.workout,
                     match.activity,
-                    # Recheck under lock that the workout is still open and the activity
-                    # unchanged, so a skip or correction made after this read is never
-                    # replaced by an automatic completion.
+                    # In addition to the plan lock, recheck workout eligibility and
+                    # the activity revision so a skip or correction is never overwritten.
                     expected_revision=match.activity.updated_at,
                 )
             except (RecordNotFoundError, RuntimeError, PostgRESTAPIError) as exc:
-                # Caught locally rather than by the shared PostgREST handler only for the
-                # guarded RPC's 40001 (the workout or activity changed since this read);
-                # any other SQLSTATE still propagates to it.
+                # A 40001 from a changing plan, workout or activity is an expected
+                # reconciliation conflict; any other SQLSTATE still reaches the shared handler.
                 if isinstance(exc, PostgRESTAPIError) and exc.code != "40001":
                     raise
                 # A stale match (e.g. the workout or activity was deleted/reassigned/resolved

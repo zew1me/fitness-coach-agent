@@ -108,8 +108,8 @@ class InMemoryActivityRepository:
             self.existing_keys.add(activity.source_file_key)
         return persisted
 
-    async def list_plan_workouts_between(self, *_args: object, **_kwargs: object) -> list[object]:
-        return []
+    async def get_active_plan(self, _user_id: str) -> None:
+        return None
 
 
 async def _post_sync(

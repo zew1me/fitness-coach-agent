@@ -8,7 +8,7 @@ from httpx import ASGITransport, AsyncClient, ConnectError
 from api import index as api_index
 from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.auth import UserContext
-from backend.models.training import Activity, PlanWorkout
+from backend.models.training import Activity, PlanWorkout, TrainingPlan
 from backend.repos.supabase_repo import ActivityUpdateConflictError, RecordNotFoundError
 from backend.services import activity_text
 from backend.services.image_activities import ImageActivityRow, build_image_activity
@@ -94,11 +94,25 @@ class CorrectionRepo:
         )
         return self.activity
 
+    async def get_active_plan(self, user_id: str) -> TrainingPlan:
+        return TrainingPlan(
+            id="plan-1",
+            user_id=user_id,
+            title="Training plan",
+            plan_type="weekly",
+            start_date=DAY,
+            end_date=DAY + timedelta(days=6),
+        )
+
     async def list_plan_workouts_between(
-        self, user_id: str, *, start: date, end: date
+        self, user_id: str, *, start: date, end: date, plan_id: str
     ) -> list[PlanWorkout]:
         assert user_id == self.activity.user_id
-        return [w for w in self.workouts.values() if start <= w.workout_date <= end]
+        return [
+            w
+            for w in self.workouts.values()
+            if w.plan_id == plan_id and start <= w.workout_date <= end
+        ]
 
     async def match_plan_workout_to_activity(
         self,

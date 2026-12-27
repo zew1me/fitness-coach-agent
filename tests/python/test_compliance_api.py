@@ -89,8 +89,14 @@ class ComplianceRepository:
     async def get_active_plan(self, user_id: str) -> TrainingPlan | None:
         return self.plan
 
-    async def list_plan_workouts_between(self, user_id, *, start, end) -> list[PlanWorkout]:
-        return [w for w in self.workouts if start <= w.workout_date <= end]
+    async def list_plan_workouts_between(
+        self, user_id, *, start, end, plan_id: str | None = None
+    ) -> list[PlanWorkout]:
+        return [
+            w
+            for w in self.workouts
+            if start <= w.workout_date <= end and (plan_id is None or w.plan_id == plan_id)
+        ]
 
     async def list_activities_between(self, user_id, *, start, end) -> list[Activity]:
         return [a for a in self.activities if start <= a.activity_date <= end]
@@ -232,6 +238,82 @@ class TestGetComplianceSummary:
         assert repo.activity_updates[0].planned_workout_id == "workout-1"
         # The unmatched running workout surfaces as a nudgeable session.
         assert [s["id"] for s in body["unconfirmed_sessions"]] == ["workout-2"]
+
+    async def test_summary_reconciles_only_active_workouts_and_keeps_history(self, monkeypatch):
+        historical = _workout(
+            id="old-completed",
+            plan_id="old-plan",
+            status="completed",
+            actual_activity_id="old-activity",
+        )
+        repo = ComplianceRepository(
+            plan=_plan(),
+            workouts=[
+                _workout(workout_date=TODAY - timedelta(days=3)),
+                _workout(id="old-better-match", plan_id="old-plan"),
+                _workout(id="old-unconfirmed", plan_id="old-plan", sport="running"),
+                historical,
+            ],
+            activities=[
+                _activity(),
+                _activity(id="old-activity", planned_workout_id=historical.id),
+                _activity(id="unplanned-run", sport="running"),
+            ],
+        )
+        monkeypatch.setattr(api_index, "repo", repo)
+
+        response = await _post("/api/engine/get-compliance-summary", {})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["totals"] == {
+            "planned": 1,
+            "completed": 1,
+            "unconfirmed": 0,
+            "skipped": 0,
+            "upcoming": 0,
+            "unplanned_activities": 1,
+        }
+        assert [a["id"] for a in body["unplanned_activities"]] == ["unplanned-run"]
+        assert body["compliance_pct"] == 100.0
+        assert [workout_id for workout_id, _ in repo.workout_updates] == ["workout-1"]
+        assert [(a.id, a.planned_workout_id) for a in repo.activity_updates] == [
+            ("activity-1", "workout-1")
+        ]
+
+    async def test_summary_does_not_credit_a_candidate_superseded_after_scoring(self, monkeypatch):
+        replacement = _plan().model_copy(update={"id": "replacement"})
+        old_workout = _workout()
+        new_workout = _workout(id="new-workout", plan_id="replacement")
+
+        class ReplacedSinceReadRepository(ComplianceRepository):
+            async def match_plan_workout_to_activity(self, **kwargs: Any) -> PlanWorkout:
+                if kwargs["workout_id"] == old_workout.id:
+                    self.plan = replacement
+                    raise PostgRESTAPIError(
+                        {
+                            "code": "40001",
+                            "message": "Training plan was superseded",
+                        }
+                    )
+                return await super().match_plan_workout_to_activity(**kwargs)
+
+        repo = ReplacedSinceReadRepository(
+            plan=_plan(), workouts=[old_workout, new_workout], activities=[_activity()]
+        )
+        monkeypatch.setattr(api_index, "repo", repo)
+
+        stale = await _post("/api/engine/get-compliance-summary", {})
+        assert stale.status_code == 200
+        assert stale.json()["totals"]["completed"] == 0
+        assert stale.json()["totals"]["unplanned_activities"] == 1
+        assert repo.workout_updates == []
+        assert repo.activity_updates == []
+
+        fresh = await _post("/api/engine/get-compliance-summary", {})
+        assert fresh.status_code == 200
+        assert fresh.json()["totals"]["completed"] == 1
+        assert fresh.json()["totals"]["unplanned_activities"] == 0
+        assert [workout_id for workout_id, _ in repo.workout_updates] == ["new-workout"]
 
     async def test_summary_is_idempotent_when_already_matched(self, monkeypatch) -> None:
         repo = ComplianceRepository(
@@ -745,7 +827,7 @@ class TestWriteTimeMatchHook:
             ) -> Activity:
                 return activity.model_copy(update={"id": "activity-1"})
 
-            async def list_plan_workouts_between(self, user_id, *, start, end):
+            async def list_plan_workouts_between(self, user_id, *, start, end, plan_id=None):
                 raise RuntimeError("matching backend down")
 
         monkeypatch.setattr(api_index, "repo", BrokenMatchRepository(plan=_plan()))

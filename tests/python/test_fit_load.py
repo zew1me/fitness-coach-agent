@@ -109,7 +109,8 @@ async def test_upload_persists_advisory_strength_evidence(monkeypatch, scenario:
     assert "needs_confirmation" not in result
     repo.match_plan_workout_to_activity.assert_not_awaited()
     if scenario == "file_sets":
-        repo.get_active_plan.assert_not_awaited()
+        # Only post-save matching reads the plan; FIT sport evidence comes from the sets.
+        repo.get_active_plan.assert_awaited_once_with("athlete")
 
 
 @pytest.mark.parametrize(

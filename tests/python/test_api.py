@@ -4318,8 +4318,9 @@ async def test_activity_date_update_unlinks_old_workout_and_matches_new_date(mon
             return self.updated_activity
 
         async def list_plan_workouts_between(
-            self, user_id: str, *, start: date, end: date
+            self, user_id: str, *, start: date, end: date, plan_id: str | None = None
         ) -> list[PlanWorkout]:
+            assert plan_id == "plan-1"
             self.match_windows.append((start, end))
             return [
                 PlanWorkout(
@@ -4362,6 +4363,15 @@ async def test_activity_date_update_unlinks_old_workout_and_matches_new_date(mon
         )
 
     repository = ActivityRepository()
+    active_plan = TrainingPlan(
+        id="plan-1",
+        user_id="athlete-1",
+        title="Training plan",
+        plan_type="weekly",
+        start_date=date(2026, 7, 5),
+        end_date=date(2026, 7, 11),
+    )
+    monkeypatch.setattr(repository, "get_active_plan", AsyncMock(return_value=active_plan))
     restore_override = _override_require_user_context(
         UserContext(
             user_id="athlete-1",
