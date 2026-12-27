@@ -79,6 +79,9 @@ still controls only coach-reply notifications; reminders have their own switch.
 
 **Security and privacy.**
 
+- OAuth clients need `profile:write` to change reminder preferences or register a browser.
+  Registration also requires `plans:read`, because the destination receives workout details.
+
 - The three tables are server-only (RLS on, no client policies, no browser grants).
 - Push endpoints and receiver keys are capabilities. They are never logged or returned to the
   browser; per-push diagnostic logs carry only the athlete ID, push service host, outcome and

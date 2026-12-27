@@ -1118,7 +1118,7 @@ async def _enable_workout_reminders(
 @app.put("/api/notifications/preferences")
 async def update_notification_preferences(
     payload: NotificationPreferencesUpdate,
-    user_context: UserContext = Depends(require_user_context),
+    user_context: UserContext = Depends(require_scope("profile:write")),
 ) -> Mapping[str, object]:
     user_id = user_context.user_id
     current, count = await _notifications_call(
@@ -1164,7 +1164,8 @@ async def update_notification_preferences(
 @app.post("/api/notifications/push-subscriptions")
 async def register_push_subscription(
     payload: PushSubscriptionRegistration,
-    user_context: UserContext = Depends(require_user_context),
+    user_context: UserContext = Depends(require_scope("profile:write")),
+    _: UserContext = Depends(require_scope("plans:read")),
 ) -> Mapping[str, object]:
     user_id = user_context.user_id
     try:

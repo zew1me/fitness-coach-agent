@@ -22,7 +22,10 @@ CRON_SECRET = "s3cret-cron-value-0123456789"
 
 def _user_context() -> UserContext:
     return UserContext(
-        user_id="athlete-1", scopes=["profile:read"], client_id="test-client", grant_id="grant-1"
+        user_id="athlete-1",
+        scopes=["profile:read", "profile:write", "plans:read"],
+        client_id="test-client",
+        grant_id="grant-1",
     )
 
 
@@ -104,6 +107,54 @@ async def _call(method: str, path: str, **kwargs: Any) -> httpx.Response:
     transport = ASGITransport(app=api_index.app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         return await client.request(method, path, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body", "scopes", "missing_scope"),
+    [
+        (
+            "PUT",
+            "/api/notifications/preferences",
+            {"workout_reminders_enabled": False},
+            ["profile:read"],
+            "profile:write",
+        ),
+        (
+            "POST",
+            "/api/notifications/push-subscriptions",
+            {"endpoint": ENDPOINT, "keys": {"p256dh": "key", "auth": "key"}},
+            ["profile:read"],
+            "profile:write",
+        ),
+        (
+            "POST",
+            "/api/notifications/push-subscriptions",
+            {"endpoint": ENDPOINT, "keys": {"p256dh": "key", "auth": "key"}},
+            ["profile:write"],
+            "plans:read",
+        ),
+    ],
+)
+async def test_notification_writes_require_authorized_scopes(
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    path: str,
+    body: dict[str, Any],
+    scopes: list[str],
+    missing_scope: str,
+) -> None:
+    repo = NotificationsRepo()
+    monkeypatch.setattr(api_index, "notifications_repo", repo)
+    api_index.app.dependency_overrides[api_index.require_user_context] = lambda: UserContext(
+        user_id="athlete-1", scopes=scopes
+    )
+    try:
+        response = await _call(method, path, json=body)
+    finally:
+        api_index.app.dependency_overrides.pop(api_index.require_user_context, None)
+    assert response.status_code == 403
+    assert f'scope="{missing_scope}"' in response.headers["www-authenticate"]
+    assert not repo.registered and not repo.upserts and not repo.ensured_profiles
 
 
 # ── Preferences ──────────────────────────────────────────────
