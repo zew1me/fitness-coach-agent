@@ -92,6 +92,10 @@ class BootstrapSettings(BaseSettings):
     intervals_client_secret: str = ""
     intervals_token_encryption_secret: str = ""
 
+    # Workout reminders (#665, Web Push VAPID contact). Optional: mailto: or https:// URL.
+    # When blank, bootstrap falls back to https://<production-domain> if resolvable.
+    web_push_vapid_subject: str = ""
+
     # Sentry observability. Two distinct DSNs (separate Sentry Client Keys):
     #   sentry_dsn        — server/edge/python (SENTRY_DSN); treated as a secret.
     #   sentry_public_dsn — browser (NEXT_PUBLIC_SENTRY_DSN); inlined into the client
@@ -124,6 +128,19 @@ class BootstrapSettings(BaseSettings):
         return (init_settings, dotenv_settings, env_settings, file_secret_settings)
 
 
+def load_vercel_project_metadata() -> tuple[str, str]:
+    """Read `(project_id, team_id)` from `.vercel/project.json`."""
+    vercel_meta = _read_vercel_project_json()
+    project_id = str(vercel_meta.get("projectId", "")).strip()
+    team_id = str(vercel_meta.get("orgId", "")).strip()
+    if not project_id:
+        raise RuntimeError(
+            ".vercel/project.json not found or missing projectId. "
+            "Run `vercel link` first to connect this directory to a Vercel project."
+        )
+    return project_id, team_id
+
+
 def load_settings() -> tuple[BootstrapSettings, str, str]:
     """Load bootstrap settings and Vercel project metadata.
 
@@ -132,12 +149,5 @@ def load_settings() -> tuple[BootstrapSettings, str, str]:
     # Required fields are populated from the environment and .env.bootstrap at runtime,
     # which the type checker cannot see through pydantic-settings' __init__.
     settings = BootstrapSettings()  # type: ignore[call-arg]
-    vercel_meta = _read_vercel_project_json()
-    project_id = vercel_meta.get("projectId", "")
-    team_id = vercel_meta.get("orgId", "")
-    if not project_id:
-        raise RuntimeError(
-            ".vercel/project.json not found or missing projectId. "
-            "Run `vercel link` first to connect this directory to a Vercel project."
-        )
+    project_id, team_id = load_vercel_project_metadata()
     return settings, project_id, team_id

@@ -5,13 +5,16 @@ instead of a bearer token. The CLI must be installed and logged in.
 """
 
 import json
+import os
 import subprocess
+from dataclasses import dataclass
 
 # Environment variable keys that contain secrets and must be marked sensitive.
 # Sensitive vars are write-only in the Vercel dashboard (values are never shown).
 SENSITIVE_ENV_KEYS: frozenset[str] = frozenset(
     {
         "APP_JWT_SECRET",
+        "CRON_SECRET",
         "SUPABASE_SERVICE_ROLE_KEY",
         "OPENAI_API_KEY",
         "TAVILY_API_KEY",
@@ -21,8 +24,55 @@ SENSITIVE_ENV_KEYS: frozenset[str] = frozenset(
         "R2_SECRET_ACCESS_KEY",
         "SENTRY_DSN",
         "SENTRY_AUTH_TOKEN",
+        "WEB_PUSH_VAPID_PRIVATE_KEY",
     }
 )
+
+
+def _vercel_cli_env() -> dict[str, str]:
+    """Environment for `vercel` CLI subprocesses with update prompts disabled."""
+    return {**os.environ, "NO_UPDATE_NOTIFIER": "1"}
+
+
+def verify_vercel_cli_auth() -> str:
+    """Confirm the local `vercel` CLI is installed and authenticated.
+
+    Returns a short identity description (never a token), or raises RuntimeError
+    instructing the operator to install or run `vercel login`.
+    """
+    try:
+        result = subprocess.run(
+            ["vercel", "whoami", "--non-interactive"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=_vercel_cli_env(),
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            "Vercel CLI (`vercel`) is not installed. Install it and run `vercel login`."
+        ) from exc
+
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip()
+        suffix = f" ({detail})" if detail else ""
+        raise RuntimeError(
+            "Vercel CLI is not authenticated. Run `vercel login` to sign in via "
+            f"OAuth in your browser, then retry.{suffix}"
+        )
+
+    lines = [
+        line.strip().lstrip("> ").strip()
+        for line in result.stdout.splitlines()
+        if line.strip() and not line.strip().startswith("Vercel CLI ")
+    ]
+    return " | ".join(lines) if lines else "authenticated"
+
+
+@dataclass(frozen=True)
+class _ExistingEnvMatch:
+    env_id: str
+    targets: tuple[str, ...]
 
 
 class VercelClient:
@@ -57,6 +107,7 @@ class VercelClient:
             capture_output=True,
             text=True,
             check=False,
+            env=_vercel_cli_env(),
         )
         if result.returncode != 0:
             raise RuntimeError(
@@ -83,6 +134,14 @@ class VercelClient:
 
     def _env_vars(self) -> list[dict]:
         return self._api("GET", f"/v10/projects/{self._project_id}/env").get("envs", [])
+
+    def existing_env_keys(self, scope: str) -> set[str]:
+        """Return project-wide env var keys currently configured for `scope`."""
+        return {
+            str(ev["key"])
+            for ev in self._env_vars()
+            if not ev.get("gitBranch") and ev.get("key") and scope in ev.get("target", [])
+        }
 
     def remove_env_vars(self, target: list[str], keys: list[str]) -> None:
         """Delete environment variables matching the given target scopes and keys."""
@@ -117,20 +176,78 @@ class VercelClient:
         if deleted or updated:
             print(f"  Vercel env vars: {deleted} deleted, {updated} updated ({target}).")
 
+    def _upsert_one_scope(
+        self,
+        *,
+        key: str,
+        value: str,
+        scope: str,
+        var_type: str,
+        match: _ExistingEnvMatch | None,
+    ) -> str:
+        """Create, update, or split one project-wide env var for a single scope."""
+        if match is None:
+            if self._dry_run:
+                print(f"  [dry-run] Would create {key} ({scope}) [{var_type}]")
+            else:
+                self._api(
+                    "POST",
+                    f"/v10/projects/{self._project_id}/env",
+                    {"key": key, "value": value, "target": [scope], "type": var_type},
+                )
+            return "created"
+
+        remaining = [t for t in match.targets if t != scope]
+        if remaining:
+            # Preserve other target environments (e.g. a shared preview+production var)
+            # instead of dropping them by PATCHing target=[scope].
+            if self._dry_run:
+                print(
+                    f"  [dry-run] Would split {key} ({scope}) from {remaining} "
+                    f"and create [{var_type}]"
+                )
+            else:
+                self._api(
+                    "PATCH",
+                    f"/v10/projects/{self._project_id}/env/{match.env_id}",
+                    {"target": remaining},
+                )
+                self._api(
+                    "POST",
+                    f"/v10/projects/{self._project_id}/env",
+                    {"key": key, "value": value, "target": [scope], "type": var_type},
+                )
+            return "created"
+
+        if self._dry_run:
+            print(f"  [dry-run] Would update {key} ({scope}) [{var_type}]")
+        else:
+            self._api(
+                "PATCH",
+                f"/v10/projects/{self._project_id}/env/{match.env_id}",
+                {"value": value, "target": [scope], "type": var_type},
+            )
+        return "updated"
+
     def upsert_env_vars(self, target: list[str], vars: dict[str, str]) -> None:
         """Create or update Vercel environment variables for the given target scopes.
 
         target should be ["preview"] or ["production"].
-        Idempotent: fetches existing vars and PATCHes by ID rather than creating duplicates.
+        Idempotent: fetches existing vars and PATCHes single-target vars in place (or splits
+        multi-target vars to preserve other scopes) rather than creating duplicates.
         Keys listed in SENSITIVE_ENV_KEYS are stored as type "sensitive" so their values
         are write-only in the Vercel dashboard.
         """
-        existing_vars = self._env_vars()
-
-        existing_lookup: dict[tuple[str, str], str] = {}
-        for ev in existing_vars:
-            for t in ev.get("target", []):
-                existing_lookup[(ev["key"], t)] = ev["id"]
+        existing_lookup: dict[tuple[str, str], _ExistingEnvMatch] = {}
+        for ev in self._env_vars():
+            if ev.get("gitBranch"):
+                continue
+            targets = tuple(str(t) for t in ev.get("target", []))
+            for t in targets:
+                existing_lookup[(str(ev["key"]), t)] = _ExistingEnvMatch(
+                    env_id=str(ev["id"]),
+                    targets=targets,
+                )
 
         created = 0
         updated = 0
@@ -138,32 +255,17 @@ class VercelClient:
         for key, value in vars.items():
             var_type = "sensitive" if key in SENSITIVE_ENV_KEYS else "encrypted"
             for scope in target:
-                env_id = existing_lookup.get((key, scope))
-                if env_id:
-                    if self._dry_run:
-                        print(f"  [dry-run] Would update {key} ({scope}) [{var_type}]")
-                    else:
-                        self._api(
-                            "PATCH",
-                            f"/v10/projects/{self._project_id}/env/{env_id}",
-                            {"value": value, "target": [scope], "type": var_type},
-                        )
-                    updated += 1
-                else:
-                    if self._dry_run:
-                        print(f"  [dry-run] Would create {key} ({scope}) [{var_type}]")
-                    else:
-                        self._api(
-                            "POST",
-                            f"/v10/projects/{self._project_id}/env",
-                            {
-                                "key": key,
-                                "value": value,
-                                "target": [scope],
-                                "type": var_type,
-                            },
-                        )
+                outcome = self._upsert_one_scope(
+                    key=key,
+                    value=value,
+                    scope=scope,
+                    var_type=var_type,
+                    match=existing_lookup.get((key, scope)),
+                )
+                if outcome == "created":
                     created += 1
+                else:
+                    updated += 1
 
         print(f"  Vercel env vars: {created} created, {updated} updated ({target}).")
 
