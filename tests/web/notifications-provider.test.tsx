@@ -436,6 +436,74 @@ describe("NotificationsProvider", () => {
     expect(createdNotifications).toHaveLength(0);
   });
 
+  it.each(["timeout", "pageshow"])(
+    "unlocks a stalled logout on %s",
+    async (recovery) => {
+      vi.useFakeTimers();
+      Object.defineProperty(window, "PushManager", {
+        configurable: true,
+        value: class {},
+      });
+      Object.defineProperty(navigator, "serviceWorker", {
+        configurable: true,
+        value: { getRegistration: vi.fn(() => Promise.resolve(undefined)) },
+      });
+      const submit = vi
+        .spyOn(HTMLFormElement.prototype, "submit")
+        .mockImplementation(() => {});
+      try {
+        render(
+          <NotificationsProvider>
+            <Harness />
+          </NotificationsProvider>,
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+        const form = screen
+          .getByRole("menuitem", { name: "Sign out" })
+          .closest("form")!;
+        await act(async () => {
+          fireEvent.submit(form);
+          fireEvent.submit(form);
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(submit).toHaveBeenCalledOnce();
+        expect(
+          (
+            screen.getByRole("menuitem", {
+              name: "Signing out…",
+            }) as HTMLButtonElement
+          ).disabled,
+        ).toBe(true);
+        if (recovery === "timeout") {
+          act(() => {
+            vi.advanceTimersByTime(15_000);
+          });
+        } else {
+          act(() => {
+            window.dispatchEvent(
+              new PageTransitionEvent("pageshow", { persisted: true }),
+            );
+          });
+        }
+        expect(
+          (
+            screen.getByRole("menuitem", {
+              name: "Sign out",
+            }) as HTMLButtonElement
+          ).disabled,
+        ).toBe(false);
+        fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+        expect(screen.queryByRole("menuitem", { name: "Sign out" })).toBeNull();
+      } finally {
+        vi.useRealTimers();
+        Reflect.deleteProperty(window, "PushManager");
+        Reflect.deleteProperty(navigator, "serviceWorker");
+      }
+    },
+  );
+
   it("unsubscribes browser push and includes push_endpoint when signing out", async () => {
     const unsubscribe = vi.fn(() => Promise.resolve(true));
     const getRegistration = vi.fn(() =>

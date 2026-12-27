@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import type { AthleteProfile } from "../lib/types";
@@ -10,6 +10,9 @@ import { isPushSupported, unsubscribeFromPush } from "../lib/web-push";
 import styles from "./coach-chat.module.css";
 import { useNotifications } from "./notifications-provider";
 import { ThemeSwitcher } from "./theme-switcher";
+
+// Allow time for the logout POST and redirect before unlocking a stalled navigation.
+const LOGOUT_NAVIGATION_TIMEOUT_MS = 15_000;
 
 function accountLabel(profile: AthleteProfile | null): string {
   if (profile === null) return "Account";
@@ -68,9 +71,11 @@ async function submitLogoutWithPushCleanup(
 function LogoutMenuForm({
   signingOut,
   onStartSignOut,
+  onNavigationStarted,
 }: Readonly<{
   signingOut: boolean;
-  onStartSignOut: () => void;
+  onStartSignOut: () => boolean;
+  onNavigationStarted: () => void;
 }>): ReactNode {
   return (
     <form
@@ -80,9 +85,10 @@ function LogoutMenuForm({
       onSubmit={(event) => {
         if (!isPushSupported()) return;
         event.preventDefault();
-        if (signingOut) return;
-        onStartSignOut();
-        void submitLogoutWithPushCleanup(event.currentTarget);
+        if (!onStartSignOut()) return;
+        void submitLogoutWithPushCleanup(event.currentTarget).finally(
+          onNavigationStarted,
+        );
       }}
     >
       {/* No data-menu-item: closing the menu on click unmounts this form before the
@@ -107,13 +113,15 @@ function AccountMenu({
   onMenuItemClick,
   signingOut,
   onStartSignOut,
+  onNavigationStarted,
 }: Readonly<{
   profile: AthleteProfile | null;
   onOpenProfile: () => void;
   extraItems: ReactNode | undefined;
   onMenuItemClick: () => void;
   signingOut: boolean;
-  onStartSignOut: () => void;
+  onStartSignOut: () => boolean;
+  onNavigationStarted: () => void;
 }>): ReactNode {
   return (
     <div
@@ -149,7 +157,11 @@ function AccountMenu({
         Profile
       </button>
       {extraItems}
-      <LogoutMenuForm onStartSignOut={onStartSignOut} signingOut={signingOut} />
+      <LogoutMenuForm
+        onNavigationStarted={onNavigationStarted}
+        onStartSignOut={onStartSignOut}
+        signingOut={signingOut}
+      />
     </div>
   );
 }
@@ -167,6 +179,27 @@ export function AccountMenuButton({
   const [signingOut, setSigningOut] = useState(false);
   const signingOutRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const navigationStartedRef = useRef(false);
+  const unlockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    function unlock(): void {
+      if (!navigationStartedRef.current) return;
+      if (unlockTimerRef.current !== null) clearTimeout(unlockTimerRef.current);
+      unlockTimerRef.current = null;
+      navigationStartedRef.current = false;
+      signingOutRef.current = false;
+      setSigningOut(false);
+    }
+    function onPageShow(event: PageTransitionEvent): void {
+      if (event.persisted) unlock();
+    }
+    window.addEventListener("pageshow", onPageShow);
+    return (): void => {
+      window.removeEventListener("pageshow", onPageShow);
+      if (unlockTimerRef.current !== null) clearTimeout(unlockTimerRef.current);
+    };
+  }, []);
 
   return (
     <div className={styles.accountMenuWrap}>
@@ -217,8 +250,19 @@ export function AccountMenuButton({
             onOpenProfile();
           }}
           onStartSignOut={() => {
+            if (signingOutRef.current) return false;
             signingOutRef.current = true;
             setSigningOut(true);
+            return true;
+          }}
+          onNavigationStarted={() => {
+            navigationStartedRef.current = true;
+            unlockTimerRef.current = setTimeout(() => {
+              navigationStartedRef.current = false;
+              signingOutRef.current = false;
+              setSigningOut(false);
+              unlockTimerRef.current = null;
+            }, LOGOUT_NAVIGATION_TIMEOUT_MS);
           }}
           profile={profile}
           signingOut={signingOut}
