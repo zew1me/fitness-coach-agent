@@ -373,6 +373,17 @@ class NotificationsRepository:
             .execute()
         )
 
+    async def delete_push_subscription_for_user_endpoint(self, user_id: str, endpoint: str) -> None:
+        """Delete one browser's push subscription for this athlete on sign-out."""
+        await (
+            self._require_client()
+            .table("push_subscriptions")
+            .delete()
+            .eq("user_id", user_id)
+            .eq("endpoint", endpoint)
+            .execute()
+        )
+
     async def prune_days_before(self, cutoff: date) -> None:
         await (
             self._require_client()

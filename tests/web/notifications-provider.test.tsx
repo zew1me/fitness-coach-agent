@@ -435,4 +435,69 @@ describe("NotificationsProvider", () => {
     fireEvent.click(screen.getByRole("button", { name: "Trigger reply" }));
     expect(createdNotifications).toHaveLength(0);
   });
+
+  it("unsubscribes browser push and includes push_endpoint when signing out", async () => {
+    const unsubscribe = vi.fn(() => Promise.resolve(true));
+    const getRegistration = vi.fn(() =>
+      Promise.resolve({
+        pushManager: {
+          getSubscription: vi.fn(() =>
+            Promise.resolve({
+              endpoint: "https://fcm.googleapis.com/fcm/send/shared-browser",
+              unsubscribe,
+            }),
+          ),
+        },
+      }),
+    );
+    Object.defineProperty(window, "PushManager", {
+      configurable: true,
+      value: class {},
+      writable: true,
+    });
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: { getRegistration },
+      writable: true,
+    });
+    const submitSpy = vi
+      .spyOn(HTMLFormElement.prototype, "submit")
+      .mockImplementation(() => {});
+
+    try {
+      render(
+        <NotificationsProvider>
+          <Harness />
+        </NotificationsProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+      const signOutButton = screen.getByRole("menuitem", { name: "Sign out" });
+      const form = signOutButton.closest("form");
+      expect(form).not.toBeNull();
+
+      await act(async () => {
+        fireEvent.submit(form as HTMLFormElement);
+        // Clicking the account menu toggle while signing out must not unmount the form.
+        fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getRegistration).toHaveBeenCalledWith("/");
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      expect(submitSpy).toHaveBeenCalledOnce();
+      expect(form?.isConnected).toBe(true);
+      const hidden = (form as HTMLFormElement).elements.namedItem(
+        "push_endpoint",
+      ) as HTMLInputElement;
+      expect(hidden.value).toBe(
+        "https://fcm.googleapis.com/fcm/send/shared-browser",
+      );
+    } finally {
+      submitSpy.mockRestore();
+      Reflect.deleteProperty(window, "PushManager");
+      Reflect.deleteProperty(navigator, "serviceWorker");
+    }
+  });
 });

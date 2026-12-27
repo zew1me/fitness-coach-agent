@@ -1,7 +1,9 @@
 """Workout reminder settings, push registration and the scheduled run endpoint (#665)."""
 
+import asyncio
 import os
 from datetime import datetime
+from http.cookies import SimpleCookie
 from typing import Any
 
 import httpx
@@ -9,10 +11,13 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from httpx import ASGITransport, AsyncClient
+from postgrest.exceptions import APIError as PostgRESTAPIError
 
 import api.index as api_index
-from backend.models.auth import UserContext
+from backend.models.auth import BrowserSessionContext, UserContext
 from backend.models.notifications import NotificationPreferences
+from backend.repos.notifications_repo import NotificationsRepositoryNotConfiguredError
+from backend.services.auth import OAuthLoginRequiredError
 from backend.services.web_push import VapidKeys, b64url_encode
 from backend.services.workout_reminders import ReminderRunSummary
 
@@ -44,6 +49,7 @@ class NotificationsRepo:
         self.subscriptions = subscriptions
         self.upserts: list[tuple[str, dict[str, Any]]] = []
         self.registered: list[tuple[str, str, str, str]] = []
+        self.deleted_endpoints: list[tuple[str, str]] = []
         self.ensured_profiles: list[str] = []
 
     async def ensure_athlete_profile(self, user_id: str) -> None:
@@ -81,6 +87,10 @@ class NotificationsRepo:
         self.registered.append((user_id, endpoint, p256dh, auth))
         self.subscriptions += 1
 
+    async def delete_push_subscription_for_user_endpoint(self, user_id: str, endpoint: str) -> None:
+        self.deleted_endpoints.append((user_id, endpoint))
+        self.subscriptions = max(0, self.subscriptions - 1)
+
 
 @pytest.fixture()
 def vapid(monkeypatch: pytest.MonkeyPatch) -> str:
@@ -88,6 +98,7 @@ def vapid(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(api_index.settings, "web_push_vapid_public_key", public)
     monkeypatch.setattr(api_index.settings, "web_push_vapid_private_key", private)
     monkeypatch.setattr(api_index.settings, "web_push_vapid_subject", "mailto:coach@example.test")
+    monkeypatch.setattr(api_index.settings, "cron_secret", CRON_SECRET)
     return public
 
 
@@ -103,9 +114,17 @@ def signed_in() -> None:
     api_index.app.dependency_overrides[api_index.require_user_context] = _user_context
 
 
-async def _call(method: str, path: str, **kwargs: Any) -> httpx.Response:
+async def _call(
+    method: str,
+    path: str,
+    *,
+    cookies: dict[str, str] | None = None,
+    **kwargs: Any,
+) -> httpx.Response:
     transport = ASGITransport(app=api_index.app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+    async with AsyncClient(
+        transport=transport, base_url="http://testserver", cookies=cookies
+    ) as client:
         return await client.request(method, path, **kwargs)
 
 
@@ -189,6 +208,41 @@ async def test_push_is_reported_unavailable_without_vapid_keys(
 
     assert body["push_available"] is False
     assert body["vapid_public_key"] is None
+
+
+@pytest.mark.usefixtures("signed_in", "vapid")
+async def test_push_is_reported_unavailable_and_enable_refused_without_cron_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(api_index.settings, "cron_secret", "")
+    repo = NotificationsRepo(
+        NotificationPreferences(
+            user_id="athlete-1", workout_reminders_enabled=True, time_zone="UTC"
+        ),
+        subscriptions=1,
+    )
+    monkeypatch.setattr(api_index, "notifications_repo", repo)
+
+    body = (await _call("GET", "/api/notifications/preferences")).json()
+    assert body["push_available"] is False
+    assert body["vapid_public_key"] is None
+
+    enable_response = await _call(
+        "PUT",
+        "/api/notifications/preferences",
+        json={"workout_reminders_enabled": True, "time_zone": "UTC"},
+    )
+    assert enable_response.status_code == 503
+    assert repo.upserts == []
+
+    # Opting out still works even when CRON_SECRET is missing.
+    disable_response = await _call(
+        "PUT",
+        "/api/notifications/preferences",
+        json={"workout_reminders_enabled": False},
+    )
+    assert disable_response.status_code == 200
+    assert disable_response.json()["workout_reminders_enabled"] is False
 
 
 async def test_preferences_require_sign_in() -> None:
@@ -521,3 +575,149 @@ async def test_scheduler_does_nothing_without_vapid_keys(
     assert response.status_code == 200
     assert response.json() == {"status": "disabled"}
     assert recorded_runs == []
+
+
+# ── Sign-out browser push cleanup ────────────────────────────
+
+
+async def test_logout_deletes_current_browser_push_subscription_for_signed_in_athlete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = NotificationsRepo(subscriptions=1)
+    monkeypatch.setattr(api_index, "notifications_repo", repo)
+    monkeypatch.setattr(
+        api_index.auth_service,
+        "get_browser_session_from_cookie",
+        lambda raw: BrowserSessionContext(user_id="athlete-1", email="athlete@example.com")
+        if raw == "valid-cookie"
+        else (_ for _ in ()).throw(OAuthLoginRequiredError("expired")),
+    )
+
+    response = await _call(
+        "POST",
+        "/api/oauth/browser-session/logout",
+        cookies={api_index.auth_service.browser_session_cookie_name: "valid-cookie"},
+        data={"push_endpoint": ENDPOINT},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert repo.deleted_endpoints == [("athlete-1", ENDPOINT)]
+
+
+@pytest.mark.parametrize(
+    ("cookie", "endpoint"),
+    [
+        (None, ENDPOINT),
+        ("invalid-cookie", ENDPOINT),
+        ("valid-cookie", ""),
+        ("valid-cookie", "https://evil.example/push/123"),
+    ],
+)
+async def test_logout_ignores_unauthenticated_or_invalid_push_endpoints(
+    monkeypatch: pytest.MonkeyPatch,
+    cookie: str | None,
+    endpoint: str,
+) -> None:
+    repo = NotificationsRepo(subscriptions=1)
+    monkeypatch.setattr(api_index, "notifications_repo", repo)
+    monkeypatch.setattr(
+        api_index.auth_service,
+        "get_browser_session_from_cookie",
+        lambda raw: BrowserSessionContext(user_id="athlete-1", email="athlete@example.com")
+        if raw == "valid-cookie"
+        else (_ for _ in ()).throw(OAuthLoginRequiredError("expired")),
+    )
+
+    cookies = {api_index.auth_service.browser_session_cookie_name: cookie} if cookie else {}
+    response = await _call(
+        "POST",
+        "/api/oauth/browser-session/logout",
+        cookies=cookies,
+        data={"push_endpoint": endpoint},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert repo.deleted_endpoints == []
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        NotificationsRepositoryNotConfiguredError("unconfigured"),
+        PostgRESTAPIError({"code": "42P01", "message": "relation does not exist"}),
+    ],
+)
+async def test_logout_still_clears_cookie_when_push_cleanup_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    exc: Exception,
+) -> None:
+    class FailingDeleteRepo(NotificationsRepo):
+        async def delete_push_subscription_for_user_endpoint(
+            self, user_id: str, endpoint: str
+        ) -> None:
+            raise exc
+
+    monkeypatch.setattr(api_index, "notifications_repo", FailingDeleteRepo())
+    monkeypatch.setattr(
+        api_index.auth_service,
+        "get_browser_session_from_cookie",
+        lambda _raw: BrowserSessionContext(user_id="athlete-1", email="athlete@example.com"),
+    )
+
+    response = await _call(
+        "POST",
+        "/api/oauth/browser-session/logout",
+        cookies={api_index.auth_service.browser_session_cookie_name: "valid-cookie"},
+        data={"push_endpoint": ENDPOINT},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    cookie_name = api_index.auth_service.browser_session_cookie_name
+    parsed = SimpleCookie()
+    for header_value in response.headers.get_list("set-cookie"):
+        parsed.load(header_value)
+    assert cookie_name in parsed
+    morsel = parsed[cookie_name]
+    assert morsel.value == ""
+    assert morsel["max-age"] == "0"
+    assert morsel["path"] == "/"
+
+
+async def test_logout_still_clears_cookie_when_push_cleanup_times_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class HangingDeleteRepo(NotificationsRepo):
+        async def delete_push_subscription_for_user_endpoint(
+            self, user_id: str, endpoint: str
+        ) -> None:
+            await asyncio.sleep(5.0)
+
+    monkeypatch.setattr(api_index, "_LOGOUT_PUSH_CLEANUP_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(api_index, "notifications_repo", HangingDeleteRepo())
+    monkeypatch.setattr(
+        api_index.auth_service,
+        "get_browser_session_from_cookie",
+        lambda _raw: BrowserSessionContext(user_id="athlete-1", email="athlete@example.com"),
+    )
+
+    response = await _call(
+        "POST",
+        "/api/oauth/browser-session/logout",
+        cookies={api_index.auth_service.browser_session_cookie_name: "valid-cookie"},
+        data={"push_endpoint": ENDPOINT},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    cookie_name = api_index.auth_service.browser_session_cookie_name
+    parsed = SimpleCookie()
+    for header_value in response.headers.get_list("set-cookie"):
+        parsed.load(header_value)
+    assert cookie_name in parsed
+    morsel = parsed[cookie_name]
+    assert morsel.value == ""
+    assert morsel["max-age"] == "0"
+    assert morsel["path"] == "/"

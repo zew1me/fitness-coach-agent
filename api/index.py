@@ -605,9 +605,59 @@ async def oauth_browser_session(
     return {"ok": True}
 
 
+_MAX_PUSH_ENDPOINT_LENGTH = 2048
+_LOGOUT_PUSH_CLEANUP_TIMEOUT_SECONDS = 2.0
+
+
+async def _remove_browser_push_subscription_on_logout(
+    coach_browser_session: str | None,
+    push_endpoint: str | None,
+) -> None:
+    """Best-effort delete of the current browser's push subscription on sign-out (#665).
+
+    Catches PostgRESTAPIError locally (an intentional exception to AGENTS.md's centralized
+    handler rule) and bounds the wait so sign-out always clears the session cookie and
+    redirects even when reminder tables are unmigrated or Supabase is stalled/unavailable.
+    """
+    endpoint = (push_endpoint or "").strip()
+    if (
+        not coach_browser_session
+        or not endpoint
+        or len(endpoint) > _MAX_PUSH_ENDPOINT_LENGTH
+        or not is_allowed_push_endpoint(endpoint)
+    ):
+        return
+    try:
+        browser_session = auth_service.get_browser_session_from_cookie(coach_browser_session)
+    except OAuthLoginRequiredError:
+        return
+    try:
+        await asyncio.wait_for(
+            notifications_repo.delete_push_subscription_for_user_endpoint(
+                browser_session.user_id, endpoint
+            ),
+            timeout=_LOGOUT_PUSH_CLEANUP_TIMEOUT_SECONDS,
+        )
+    except (
+        NotificationsRepositoryNotConfiguredError,
+        PostgRESTAPIError,
+        httpx.HTTPError,
+        TimeoutError,
+    ) as exc:
+        logger.warning(
+            "logout push subscription cleanup skipped user_id=%s error_type=%s",
+            browser_session.user_id,
+            type(exc).__name__,
+        )
+
+
 @app.post("/api/oauth/browser-session/logout")
-async def oauth_browser_session_logout() -> Response:
+async def oauth_browser_session_logout(
+    coach_browser_session: str | None = Cookie(default=None),
+    push_endpoint: str | None = Form(default=None),
+) -> Response:
     logger.info("browser session logout")
+    await _remove_browser_push_subscription_on_logout(coach_browser_session, push_endpoint)
     response = RedirectResponse("/login?return_to=/", status_code=303)
     response.delete_cookie(
         key=auth_service.browser_session_cookie_name,
@@ -1014,6 +1064,13 @@ def _vapid_keys() -> VapidKeys | None:
     )
 
 
+def _reminders_available_keys() -> VapidKeys | None:
+    """VAPID keys when both Web Push and the scheduled runner secret are configured."""
+    if not settings.cron_secret:
+        return None
+    return _vapid_keys()
+
+
 class NotificationPreferencesUpdate(BaseModel):
     """Partial update: omitted fields keep their stored value."""
 
@@ -1060,7 +1117,7 @@ class PushSubscriptionRegistration(BaseModel):
 def _notification_preferences_payload(
     preferences: NotificationPreferences, *, push_subscription_count: int
 ) -> dict[str, object]:
-    keys = _vapid_keys()
+    keys = _reminders_available_keys()
     return {
         "workout_reminders_enabled": preferences.workout_reminders_enabled,
         "workout_reminder_time": preferences.workout_reminder_time.strftime("%H:%M"),
@@ -1130,7 +1187,7 @@ async def update_notification_preferences(
     )
     fields = payload.model_dump(mode="json", exclude_none=True)
     if payload.workout_reminders_enabled:
-        if _vapid_keys() is None:
+        if _reminders_available_keys() is None:
             raise HTTPException(
                 status_code=503, detail="Workout reminders are not available right now."
             )

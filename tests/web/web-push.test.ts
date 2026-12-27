@@ -5,6 +5,7 @@ import {
   isPushSupported,
   SERVICE_WORKER_URL,
   subscribeToPush,
+  unsubscribeFromPush,
 } from "../../lib/web-push";
 
 // A 65-byte uncompressed P-256 point, base64url (the shape of a real VAPID public key).
@@ -12,6 +13,7 @@ const VAPID_KEY = `B${"A".repeat(86)}`;
 const OTHER_KEY = `B${"Q".repeat(86)}`;
 
 type FakeSubscription = {
+  endpoint: string;
   options: { applicationServerKey: ArrayBuffer | null };
   toJSON: () => PushSubscriptionJSON;
   unsubscribe: ReturnType<typeof vi.fn>;
@@ -22,6 +24,7 @@ function fakeSubscription(
   endpoint = "https://fcm.googleapis.com/fcm/send/abc",
 ): FakeSubscription {
   return {
+    endpoint,
     options: { applicationServerKey: base64UrlToBytes(key).buffer },
     toJSON: () => ({
       endpoint,
@@ -125,6 +128,71 @@ describe("subscribeToPush", () => {
 
     await expect(subscribeToPush(VAPID_KEY)).rejects.toThrow(
       "incomplete push subscription",
+    );
+  });
+});
+
+describe("unsubscribeFromPush", () => {
+  it("unsubscribes the active browser push subscription and returns its endpoint", async () => {
+    const existing = fakeSubscription(VAPID_KEY);
+    const getRegistration = vi.fn(() =>
+      Promise.resolve({
+        pushManager: {
+          getSubscription: vi.fn(() => Promise.resolve(existing)),
+        },
+      }),
+    );
+    vi.stubGlobal("window", { PushManager: class {} });
+    vi.stubGlobal("navigator", { serviceWorker: { getRegistration } });
+
+    const endpoint = await unsubscribeFromPush();
+
+    expect(getRegistration).toHaveBeenCalledWith("/");
+    expect(existing.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(endpoint).toBe("https://fcm.googleapis.com/fcm/send/abc");
+  });
+
+  it("returns null when no registration or subscription exists", async () => {
+    const getRegistration = vi.fn(() => Promise.resolve(undefined));
+    vi.stubGlobal("window", { PushManager: class {} });
+    vi.stubGlobal("navigator", { serviceWorker: { getRegistration } });
+
+    expect(await unsubscribeFromPush()).toBeNull();
+  });
+
+  it("still returns the endpoint when local unsubscribe fails", async () => {
+    const existing = fakeSubscription(VAPID_KEY);
+    existing.unsubscribe.mockRejectedValueOnce(new Error("unsubscribe failed"));
+    const getRegistration = vi.fn(() =>
+      Promise.resolve({
+        pushManager: {
+          getSubscription: vi.fn(() => Promise.resolve(existing)),
+        },
+      }),
+    );
+    vi.stubGlobal("window", { PushManager: class {} });
+    vi.stubGlobal("navigator", { serviceWorker: { getRegistration } });
+
+    expect(await unsubscribeFromPush()).toBe(
+      "https://fcm.googleapis.com/fcm/send/abc",
+    );
+  });
+
+  it("returns the already-discovered endpoint when unsubscribe hangs past timeout", async () => {
+    const existing = fakeSubscription(VAPID_KEY);
+    existing.unsubscribe.mockReturnValueOnce(new Promise<boolean>(() => {}));
+    const getRegistration = vi.fn(() =>
+      Promise.resolve({
+        pushManager: {
+          getSubscription: vi.fn(() => Promise.resolve(existing)),
+        },
+      }),
+    );
+    vi.stubGlobal("window", { PushManager: class {} });
+    vi.stubGlobal("navigator", { serviceWorker: { getRegistration } });
+
+    expect(await unsubscribeFromPush(10)).toBe(
+      "https://fcm.googleapis.com/fcm/send/abc",
     );
   });
 });

@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import type { AthleteProfile } from "../lib/types";
+import { isPushSupported, unsubscribeFromPush } from "../lib/web-push";
 
 // Shared chat CSS keeps the account menu styling identical on chat and calendar.
 import styles from "./coach-chat.module.css";
@@ -53,16 +54,66 @@ function NotificationMenuItem(): ReactNode {
   );
 }
 
+async function submitLogoutWithPushCleanup(
+  form: HTMLFormElement,
+): Promise<void> {
+  const endpoint = await unsubscribeFromPush();
+  const input = form.elements.namedItem("push_endpoint");
+  if (input instanceof HTMLInputElement && endpoint !== null) {
+    input.value = endpoint;
+  }
+  form.submit();
+}
+
+function LogoutMenuForm({
+  signingOut,
+  onStartSignOut,
+}: Readonly<{
+  signingOut: boolean;
+  onStartSignOut: () => void;
+}>): ReactNode {
+  return (
+    <form
+      action="/api/oauth/browser-session/logout"
+      className={styles.menuForm}
+      method="post"
+      onSubmit={(event) => {
+        if (!isPushSupported()) return;
+        event.preventDefault();
+        if (signingOut) return;
+        onStartSignOut();
+        void submitLogoutWithPushCleanup(event.currentTarget);
+      }}
+    >
+      {/* No data-menu-item: closing the menu on click unmounts this form before the
+          browser runs the submit, so Sign out would do nothing. The POST navigates away. */}
+      <input name="push_endpoint" type="hidden" value="" />
+      <button
+        className={styles.menuItem}
+        disabled={signingOut}
+        role="menuitem"
+        type="submit"
+      >
+        {signingOut ? "Signing out…" : "Sign out"}
+      </button>
+    </form>
+  );
+}
+
 function AccountMenu({
   profile,
   onOpenProfile,
   extraItems,
   onMenuItemClick,
+  signingOut,
+  onStartSignOut,
 }: Readonly<{
   profile: AthleteProfile | null;
   onOpenProfile: () => void;
   extraItems: ReactNode | undefined;
   onMenuItemClick: () => void;
+  signingOut: boolean;
+  onStartSignOut: () => void;
 }>): ReactNode {
   return (
     <div
@@ -90,6 +141,7 @@ function AccountMenu({
       <button
         className={styles.menuItem}
         data-menu-item
+        disabled={signingOut}
         onClick={onOpenProfile}
         role="menuitem"
         type="button"
@@ -97,17 +149,7 @@ function AccountMenu({
         Profile
       </button>
       {extraItems}
-      <form
-        action="/api/oauth/browser-session/logout"
-        className={styles.menuForm}
-        method="post"
-      >
-        {/* No data-menu-item: closing the menu on click unmounts this form before the
-            browser runs the submit, so Sign out would do nothing. The POST navigates away. */}
-        <button className={styles.menuItem} role="menuitem" type="submit">
-          Sign out
-        </button>
-      </form>
+      <LogoutMenuForm onStartSignOut={onStartSignOut} signingOut={signingOut} />
     </div>
   );
 }
@@ -122,6 +164,8 @@ export function AccountMenuButton({
   extraItems?: ReactNode;
 }>): ReactNode {
   const [open, setOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const signingOutRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   return (
@@ -131,7 +175,9 @@ export function AccountMenuButton({
         aria-haspopup="menu"
         aria-label="Account menu"
         className={styles.accountButton}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          if (!signingOutRef.current) setOpen((prev) => !prev);
+        }}
         ref={triggerRef}
         title="Account"
         type="button"
@@ -161,13 +207,21 @@ export function AccountMenuButton({
       {open ? (
         <AccountMenu
           extraItems={extraItems}
-          onMenuItemClick={() => setOpen(false)}
+          onMenuItemClick={() => {
+            if (!signingOutRef.current) setOpen(false);
+          }}
           onOpenProfile={() => {
+            if (signingOutRef.current) return;
             setOpen(false);
             triggerRef.current?.focus();
             onOpenProfile();
           }}
+          onStartSignOut={() => {
+            signingOutRef.current = true;
+            setSigningOut(true);
+          }}
           profile={profile}
+          signingOut={signingOut}
         />
       ) : null}
     </div>

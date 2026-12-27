@@ -7,6 +7,7 @@
  */
 
 export const SERVICE_WORKER_URL = "/sw.js";
+const UNSUBSCRIBE_TIMEOUT_MS = 1500;
 
 export type PushSubscriptionPayload = {
   endpoint: string;
@@ -83,4 +84,48 @@ export async function subscribeToPush(
     userVisibleOnly: true,
   });
   return toPayload(subscription);
+}
+
+/**
+ * Unsubscribe this browser from Web Push on sign-out so a shared browser stops receiving
+ * alerts for the former athlete. Returns the endpoint (even if local `unsubscribe()` throws)
+ * so the logout request can delete it server-side too. Best-effort and bounded in time so
+ * sign-out never hangs or fails.
+ */
+export async function unsubscribeFromPush(
+  timeoutMs = UNSUBSCRIBE_TIMEOUT_MS,
+): Promise<string | null> {
+  if (
+    typeof window === "undefined" ||
+    !("serviceWorker" in navigator) ||
+    !("PushManager" in window)
+  ) {
+    return null;
+  }
+  let discoveredEndpoint: string | null = null;
+  const work = (async (): Promise<string | null> => {
+    try {
+      const registration = await navigator.serviceWorker.getRegistration("/");
+      const subscription = await registration?.pushManager.getSubscription();
+      if (!subscription) return null;
+      discoveredEndpoint = subscription.endpoint || null;
+      try {
+        await subscription.unsubscribe();
+      } catch {
+        // Still return the endpoint so the server deletes this browser's subscription row.
+      }
+      return discoveredEndpoint;
+    } catch {
+      return discoveredEndpoint;
+    }
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<string | null>((resolve) => {
+    timer = setTimeout(() => resolve(discoveredEndpoint), timeoutMs);
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }

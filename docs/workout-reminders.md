@@ -96,6 +96,9 @@ still controls only coach-reply notifications; reminders have their own switch.
   or date in the navigation; chat loads today's active-plan workout for the signed-in athlete.
   Legacy reminder links are stripped by the worker before navigation. If the calendar cannot
   be loaded or the session changes, the card is not populated from the old link.
+- Signing out unsubscribes the current browser's push subscription locally and deletes that
+  endpoint for the signed-in athlete on the server (leaving other registered devices intact),
+  so a shared browser does not keep receiving alerts for the former athlete.
 
 ## Setup
 
@@ -125,8 +128,11 @@ Nothing sends until these are in place. Until then the run endpoint answers
    `bun run setup:prod`) also call the same idempotent helper.
 
    To intentionally replace existing credentials in one environment, pass `--rotate-vapid` or
-   `--rotate-cron-secret` (with `--env preview` or `--env prod`), running only one rotation at
-   a time per environment. Rotating a VAPID key pair
+   `--rotate-cron-secret` (with `--env preview` or `--env prod`), running only one provisioning
+   or rotation command at a time per Vercel project (shared multi-target variables are split
+   across scopes). New VAPID keys only take effect once a new
+   deployment is live, so **redeploy production (and any preview branch you are testing) after
+   every VAPID rotation**. Once that deployment is live, the rotated VAPID key pair
    invalidates every existing browser subscription in that environment (push services answer
    403): the settings UI resubscribes when the athlete next saves, and after five failed sends
    in a row the old subscription is deleted.
@@ -147,8 +153,9 @@ Nothing sends until these are in place. Until then the run endpoint answers
 
    </details>
 
-3. **Redeploy.** Vercel sends the `CRON_SECRET` captured when a deployment becomes current, so
-   **redeploy production (and any preview branch you want to test) after adding or rotating
+3. **Redeploy.** Vercel deployments capture environment variables (including the VAPID keys
+   and `CRON_SECRET`) when a deployment is built and becomes current, so **redeploy production
+   (and any preview branch you want to test) after adding or rotating VAPID keys or
    `CRON_SECRET`**.
 
 4. **Check the schedule.** After the production deployment, `workout-reminders` appears under
@@ -188,9 +195,6 @@ vercel schedules invoke workout-reminders --git-branch <branch>
 - **Time zone freshness.** The zone is refreshed when the athlete saves settings or registers a
   browser. Chat turns already send `X-Athlete-Timezone`; they could keep it current for
   travelers.
-- **Sign-out.** Unsubscribe the browser on sign-out so a shared device stops receiving the
-  previous athlete's reminders (a new sign-in that enables reminders already takes the
-  subscription over).
 - **`pushsubscriptionchange`.** Re-register in the service worker when the browser rotates a
   subscription; today the 404/410 cleanup plus the next settings save covers it.
 - **Preferences.** Frequency, quiet days, a "hide workout details on the lock screen" option, and
