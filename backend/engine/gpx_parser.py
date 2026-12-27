@@ -238,6 +238,7 @@ class ParsedActivity:
     distance_meters: float | None = None
     elevation_gain_meters: float | None = None
     avg_hr_bpm: int | None = None
+    avg_hr_source: Literal["fit_session", "fit_1hz_records"] | None = None
     max_hr_bpm: int | None = None
     avg_power_watts: int | None = None
     avg_cadence_rpm: int | None = None
@@ -771,6 +772,51 @@ def _fit_normalized_power(
         watts := normalized_power_from_records(_fit_power_records(fit), duration_seconds)
     ):
         return watts, "fit_1hz_records"
+    return None, None
+
+
+_FIT_INVALID_HR = 255  # FIT's uint8 sentinel, not a measured heart rate.
+_MIN_FIT_RECORD_HR_COVERAGE = 0.9
+
+
+def _fit_record_average_hr(fit: Any, duration_seconds: int) -> int | None:
+    """Use dense recorded HR when there is no session average; do not fill gaps."""
+    previous: tuple[datetime, int] | None = None
+    one_second = timedelta(seconds=1)
+    covered_seconds = hr_sum = 0
+    for record in fit.get_messages("record"):
+        timestamp = _fit_field(record, "timestamp")
+        bpm = _fit_int(_fit_field(record, "heart_rate"))
+        if not isinstance(timestamp, datetime) or bpm is None or not 0 < bpm < _FIT_INVALID_HR:
+            continue
+        timestamp = _as_naive_utc(timestamp)
+        if previous is not None:
+            interval = timestamp - previous[0]
+            if interval <= timedelta(0):
+                return None
+            if interval == one_second:
+                covered_seconds += 1
+                hr_sum += previous[1] + bpm
+        previous = (timestamp, bpm)
+    # A few HR samples do not speak for the whole timer duration. Count intervals,
+    # not samples, because a continuous recording can include both endpoints.
+    if not duration_seconds * _MIN_FIT_RECORD_HR_COVERAGE <= covered_seconds <= duration_seconds:
+        return None
+    return round(hr_sum / (2 * covered_seconds))
+
+
+def _fit_average_hr(
+    fit: Any, session: _FitSessionSummary, duration_seconds: int | None
+) -> tuple[int | None, Literal["fit_session", "fit_1hz_records"] | None]:
+    if session.avg_hr is not None and 0 < session.avg_hr < _FIT_INVALID_HR:
+        return session.avg_hr, "fit_session"
+    if (
+        len(session.sessions) == 1
+        and duration_seconds
+        and duration_seconds > 0
+        and (bpm := _fit_record_average_hr(fit, duration_seconds))
+    ):
+        return bpm, "fit_1hz_records"
     return None, None
 
 
@@ -1430,6 +1476,7 @@ def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
     )
 
     np_watts, np_source = _fit_normalized_power(fit, session_summary, duration)
+    avg_hr, avg_hr_source = _fit_average_hr(fit, session_summary, duration)
     activity_date = datetime.now(UTC).date()
     if session_summary.start_time is not None:
         local_start_time = _as_naive_utc(session_summary.start_time)
@@ -1453,7 +1500,8 @@ def parse_fit(file_path: str | Path) -> ParsedActivity | ParsedCourse:
         moving_duration_seconds=moving_duration_seconds,
         distance_meters=session_summary.distance,
         elevation_gain_meters=session_summary.elevation_gain,
-        avg_hr_bpm=session_summary.avg_hr,
+        avg_hr_bpm=avg_hr,
+        avg_hr_source=avg_hr_source,
         max_hr_bpm=session_summary.max_hr,
         avg_power_watts=session_summary.avg_power,
         avg_cadence_rpm=session_summary.avg_cadence,

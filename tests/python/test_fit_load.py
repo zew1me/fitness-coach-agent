@@ -10,7 +10,7 @@ from backend.engine.tss import normalized_power_from_records
 from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.training import Activity, PlanWorkout, TrainingPlan
 from backend.repos.supabase_repo import RecordNotFoundError, SupabaseRepository
-from backend.services.fit_load import score_uploaded_fit
+from backend.services.fit_load import rescore_corrected_fit, score_uploaded_fit
 
 _START = datetime(2026, 7, 12, 10, tzinfo=UTC)
 _NOW = _START + timedelta(hours=2)
@@ -138,9 +138,22 @@ async def test_scoring_picks_only_sport_appropriate_inputs(sport: str, method: s
     assert activity.tss is not None and activity.tss > 0
     assert activity.activity_summary["load"]["method"] == method
     assert activity.activity_summary["load"][method] == activity.tss
+    input_fields = {
+        "tss_power": {"normalized_power_watts": 200},
+        "tss_pace": {"avg_pace_sec_per_km": 375},
+        "tss_hr": {"avg_hr_bpm": 150},
+    }
+    assert activity.activity_summary["load"]["inputs"] == {
+        "duration_seconds": 3600,
+        **input_fields[method],
+    }
     if method == "tss_hr":
         repo.get_sport_threshold_on_or_before.assert_not_awaited()
-        assert "ftp_w" not in activity.activity_summary["thresholds_used"]
+        assert activity.activity_summary["thresholds_used"] == {
+            "hr_resting_bpm": 50,
+            "hr_max_bpm": 190,
+            "biological_sex": "not_specified",
+        }
     else:
         repo.get_sport_threshold_on_or_before.assert_awaited_once_with(
             "athlete", sport, _START.date()
@@ -214,7 +227,7 @@ async def test_scoring_falls_back_to_hr_when_no_effective_ftp() -> None:
 @pytest.mark.parametrize(
     ("error", "reason"),
     [
-        (RecordNotFoundError("no profile"), "missing_load_inputs"),
+        (RecordNotFoundError("no profile"), "missing_athlete_profile"),
         (httpx.ReadTimeout("profile timed out"), "load_context_unavailable"),
     ],
 )
@@ -226,6 +239,78 @@ async def test_scoring_persists_null_not_zero_without_usable_context(
     scored = await score_uploaded_fit(repo, _activity(), _NOW)
     assert scored.tss is None
     assert scored.activity_summary["load"] == {"unscored_reason": reason}
+
+
+@pytest.mark.parametrize(
+    ("profile_fields", "reason"),
+    [
+        ({"resting_hr_bpm": None}, "missing_or_invalid_profile_hr_bounds"),
+        ({"resting_hr_bpm": 195}, "missing_or_invalid_profile_hr_bounds"),
+        ({"max_hr_bpm": 145}, "activity_hr_outside_profile_bounds"),
+        (
+            {"max_hr_measured_at": _START.date() + timedelta(days=1)},
+            "max_hr_measured_after_activity",
+        ),
+    ],
+)
+async def test_scoring_does_not_invent_usable_hr_bounds(profile_fields, reason: str) -> None:
+    repo = AsyncMock(spec=SupabaseRepository)
+    repo.get_athlete_profile.return_value = AthleteProfile.model_validate(
+        {"user_id": "athlete", "resting_hr_bpm": 50, "max_hr_bpm": 190, **profile_fields}
+    )
+
+    scored = await score_uploaded_fit(repo, _activity(), _NOW)
+
+    assert scored.tss is None
+    assert scored.intensity_factor is None
+    assert scored.activity_summary["load"] == {"unscored_reason": reason}
+    assert scored.activity_summary["thresholds_used"] == {}
+
+
+@pytest.mark.parametrize(
+    ("sport", "reason"),
+    [
+        ("cycling", "missing_cycling_ftp"),
+        ("running", "missing_running_threshold_pace"),
+        ("walking", "missing_usable_sensor_data"),
+    ],
+)
+async def test_scoring_distinguishes_missing_thresholds_and_sensors(
+    sport: str, reason: str
+) -> None:
+    repo = AsyncMock(spec=SupabaseRepository)
+    repo.get_sport_threshold_on_or_before.return_value = None
+    activity = _activity(
+        sport=sport, normalized_power_watts=200, avg_pace_sec_per_km=375, avg_hr_bpm=None
+    )
+
+    scored = await score_uploaded_fit(repo, activity, _NOW)
+
+    assert scored.tss is None
+    assert scored.activity_summary["load"] == {"unscored_reason": reason}
+    repo.get_athlete_profile.assert_not_awaited()
+
+
+async def test_rescore_clears_stale_fit_load_provenance_but_keeps_unrelated_load() -> None:
+    repo = AsyncMock(spec=SupabaseRepository)
+    repo.get_sport_threshold_on_or_before.return_value = SportThreshold(
+        user_id="athlete", sport="cycling", effective_from=_START.date(), lt2_power_watts=250
+    )
+    activity = await score_uploaded_fit(
+        repo, _activity(normalized_power_watts=200, avg_hr_bpm=None), _NOW
+    )
+    activity.activity_summary["load"]["session_rpe_load"] = 50
+    activity.sport = "hiking"
+
+    await rescore_corrected_fit(repo, activity, _NOW)
+
+    assert activity.tss is None
+    assert activity.intensity_factor is None
+    assert activity.activity_summary["thresholds_used"] == {}
+    assert activity.activity_summary["load"] == {
+        "session_rpe_load": 50,
+        "unscored_reason": "missing_usable_sensor_data",
+    }
 
 
 async def test_scoring_uses_recording_instant_but_keeps_athlete_local_threshold_date() -> None:

@@ -948,6 +948,7 @@ def _clear_derived_load_metrics(activity: Activity, summary: dict[str, Any]) -> 
         "primary_load",
         "session_rpe_load",
         "method",
+        "inputs",
         "unscored_reason",
         "tss_hr",
         "tss_power",

@@ -2428,6 +2428,8 @@ def _build_uploaded_activity_or_course(  # noqa: PLR0913
         raw_extraction["fit_session_count"] = parsed.fit_session_count
         if parsed.normalized_power_source is not None:
             raw_extraction["normalized_power_source"] = parsed.normalized_power_source
+        if parsed.avg_hr_source is not None:
+            raw_extraction["avg_hr_source"] = parsed.avg_hr_source
 
     activity = Activity(
         user_id=user_id,

@@ -815,7 +815,14 @@ async def test_merge_duration_update_recomputes_existing_hr_tss() -> None:
         avg_hr_bpm=150,
         tss=999,
         source="fit_upload",
-        activity_summary={"load": {"primary_load": 999, "tss_hr": 999}},
+        activity_summary={
+            "load": {
+                "primary_load": 999,
+                "method": "tss_hr",
+                "tss_hr": 999,
+                "inputs": {"duration_seconds": 3600, "avg_hr_bpm": 150},
+            }
+        },
     )
 
     async def fake_extractor(_text: str) -> ActivityTextExtraction:
@@ -846,6 +853,7 @@ async def test_merge_duration_update_recomputes_existing_hr_tss() -> None:
     assert result.activity.tss == expected_tss
     assert result.activity.tss != 999
     assert result.activity.activity_summary["load"]["tss_hr"] == expected_tss
+    assert "inputs" not in result.activity.activity_summary["load"]
 
 
 @pytest.mark.asyncio

@@ -30,25 +30,25 @@ async def score_uploaded_fit(
 ) -> Activity:
     """Score when evidence is available; an optional context-read failure must not lose a file."""
     if not (duration := activity.duration_seconds) or duration < 0:
-        return with_fit_load(activity, reason="missing_duration")
+        return _with_fit_load(activity, "missing_duration")
     if (activity.raw_extraction or {}).get("fit_session_count") != 1:
-        return with_fit_load(activity, reason="unsupported_fit_session_count")
+        return _with_fit_load(activity, "unsupported_fit_session_count")
     if (started_at := activity.started_at) is None:
-        return with_fit_load(activity, reason="unusable_activity_date")
+        return _with_fit_load(activity, "unusable_activity_date")
     # FIT timestamps can be naive UTC; activity_date separately uses the device's
     # local offset, so an already-completed ride can be dated tomorrow in UTC.
     if started_at.tzinfo is None:
         started_at = started_at.replace(tzinfo=UTC)
     if started_at > now:
-        return with_fit_load(activity, reason="unusable_activity_date")
+        return _with_fit_load(activity, "unusable_activity_date")
 
     try:
         load = await _score_with_athlete_context(repo, activity, duration)
     except (httpx.HTTPError, PostgRESTAPIError, RepositoryNotConfiguredError):
         # The measurement row is still valuable; only the optional load context degrades.
         logger.exception("FIT load context read failed user_id=%s", activity.user_id)
-        return with_fit_load(activity, reason="load_context_unavailable")
-    return with_fit_load(activity, load)
+        return _with_fit_load(activity, "load_context_unavailable")
+    return _with_fit_load(activity, load)
 
 
 async def rescore_corrected_fit(
@@ -69,7 +69,15 @@ async def rescore_corrected_fit(
     summary = activity.activity_summary
     summary["thresholds_used"] = scored.activity_summary["thresholds_used"]
     load = summary["load"]
-    for key in ("primary_load", "method", "unscored_reason", "tss_power", "tss_pace", "tss_hr"):
+    for key in (
+        "primary_load",
+        "method",
+        "inputs",
+        "unscored_reason",
+        "tss_power",
+        "tss_pace",
+        "tss_hr",
+    ):
         load.pop(key, None)
     load.update(scoring_load)
     summary["power"].pop("intensity_factor", None)
@@ -81,28 +89,33 @@ async def rescore_corrected_fit(
 
 async def _score_with_athlete_context(
     repo: SupabaseRepository, activity: Activity, duration: int
-) -> FitLoad | None:
-    if (activity.sport == "cycling" and activity.normalized_power_watts) or _has_running_pace(
-        activity
-    ):
+) -> FitLoad | str:
+    power = activity.sport == "cycling" and (activity.normalized_power_watts or 0) > 0
+    pace = _has_running_pace(activity)
+    if power or pace:
         threshold = await repo.get_sport_threshold_on_or_before(
             activity.user_id, activity.sport, activity.activity_date
         )
-        if load := score_fit_with_threshold(activity, duration, threshold):
+        if load := _score_fit_with_threshold(activity, duration, threshold):
             return load
-    if activity.avg_hr_bpm:
+    if (activity.avg_hr_bpm or 0) > 0:
         try:
             profile = await repo.get_athlete_profile(activity.user_id)
         except RecordNotFoundError:
-            return None
-        return score_fit_with_hr(activity, duration, profile)
-    return None
+            return "missing_athlete_profile"
+        return _score_fit_with_hr(activity, duration, profile)
+    if power:
+        return "missing_cycling_ftp"
+    if pace:
+        return "missing_running_threshold_pace"
+    return "missing_usable_sensor_data"
 
 
 @dataclass(frozen=True)
 class FitLoad:
     method: str
     score: float
+    inputs: dict[str, int]
     thresholds_used: dict[str, Any]
     intensity_factor: float | None = None
 
@@ -111,32 +124,34 @@ def _has_running_pace(activity: Activity) -> bool:
     correction = (activity.raw_extraction or {}).get("text_declared_sport")
     return (
         activity.sport == "running"
-        and bool(activity.avg_pace_sec_per_km)
+        and (activity.avg_pace_sec_per_km or 0) > 0
         and (correction is None or supports_running_pace(correction))
         and supports_running_pace(activity.declared_sport or activity.sport)
     )
 
 
-def score_fit_with_threshold(
+def _score_fit_with_threshold(
     activity: Activity, duration: int, threshold: SportThreshold | None
 ) -> FitLoad | None:
     if threshold is None:
         return None
 
-    inputs: dict[str, Any] = {
+    threshold_version: dict[str, Any] = {
         "effective_from": threshold.effective_from.isoformat(),
         "sport_threshold_id": threshold.id,
     }
     if (
         activity.sport == "cycling"
         and (power := activity.normalized_power_watts)
+        and power > 0
         and (ftp := threshold.lt2_power_watts)
         and ftp > 0
     ):
         return FitLoad(
             "tss_power",
             cycling_tss(duration, power, ftp),
-            {**inputs, "ftp_w": ftp},
+            {"normalized_power_watts": power},
+            {**threshold_version, "ftp_w": ftp},
             intensity_factor=power / ftp,
         )
     if (
@@ -148,37 +163,39 @@ def score_fit_with_threshold(
         return FitLoad(
             "tss_pace",
             running_tss(duration, pace, threshold_pace),
-            {**inputs, "lt2_pace_s_per_km": threshold_pace},
+            {"avg_pace_sec_per_km": pace},
+            {**threshold_version, "lt2_pace_s_per_km": threshold_pace},
         )
     return None
 
 
-def score_fit_with_hr(activity: Activity, duration: int, profile: AthleteProfile) -> FitLoad | None:
+def _score_fit_with_hr(activity: Activity, duration: int, profile: AthleteProfile) -> FitLoad | str:
     avg, resting, maximum = activity.avg_hr_bpm, profile.resting_hr_bpm, profile.max_hr_bpm
-    if avg is None or resting is None or maximum is None or not 0 < resting < avg <= maximum:
-        return None
+    if resting is None or maximum is None or not 0 < resting < maximum:
+        return "missing_or_invalid_profile_hr_bounds"
+    if avg is None or not resting < avg <= maximum:
+        return "activity_hr_outside_profile_bounds"
     if profile.max_hr_measured_at and profile.max_hr_measured_at > activity.activity_date:
-        return None
+        return "max_hr_measured_after_activity"
     sex = profile.biological_sex or "not_specified"
     return FitLoad(
         "tss_hr",
         hr_tss(duration, avg, resting, maximum, sex),
+        {"avg_hr_bpm": avg},
         {"hr_resting_bpm": resting, "hr_max_bpm": maximum, "biological_sex": sex},
     )
 
 
-def with_fit_load(
-    activity: Activity, load: FitLoad | None = None, *, reason: str = "missing_load_inputs"
-) -> Activity:
-    if load is not None:
-        activity.tss = round(load.score, 1)
-        if load.intensity_factor is not None:
-            activity.intensity_factor = round(load.intensity_factor, 2)
+def _with_fit_load(activity: Activity, load: FitLoad | str) -> Activity:
+    activity.tss = round(load.score, 1) if isinstance(load, FitLoad) else None
+    intensity = load.intensity_factor if isinstance(load, FitLoad) else None
+    activity.intensity_factor = round(intensity, 2) if intensity is not None else None
     summary = build_activity_summary_from_fields(activity)
-    if load is None:
-        summary["load"]["unscored_reason"] = reason
+    if isinstance(load, str):
+        summary["load"]["unscored_reason"] = load
     else:
         summary["load"]["method"] = load.method
+        summary["load"]["inputs"] = {"duration_seconds": activity.duration_seconds, **load.inputs}
         summary["load"][load.method] = activity.tss
         summary["thresholds_used"] = load.thresholds_used
     raw = activity.raw_extraction or {}
