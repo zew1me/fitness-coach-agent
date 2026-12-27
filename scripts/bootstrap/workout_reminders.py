@@ -18,9 +18,13 @@ re-running never rotates keys or breaks active browser push subscriptions. Pass
 from __future__ import annotations
 
 import argparse
+import fcntl
+import hashlib
 import os
 import secrets
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -49,6 +53,10 @@ _CRON_SECRET_BYTES = 32
 _ASCII_SPACE = 0x20
 _ASCII_DELETE = 0x7F
 _VALIDATION_FALLBACK_SUBJECT = "https://example.invalid"
+_LOCK_DIR_ENV = "WORKOUT_REMINDERS_LOCK_DIR"
+_LOCK_DIR_MODE = 0o700
+_LOCK_FILE_MODE = 0o600
+_LOCK_OPEN_FLAGS = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
 
 
 class VercelReminderClient(Protocol):
@@ -251,7 +259,6 @@ def plan_reminder_env_updates(
         rotate_vapid=options.rotate_vapid,
         validation_subject=subject_value,
     )
-    to_create.update(vapid_create)
     to_create.update(subject_create)
     to_update.update(vapid_update)
     to_update.update(subject_update)
@@ -268,6 +275,10 @@ def plan_reminder_env_updates(
     else:
         to_create[CRON_SECRET_ENV] = generate_cron_secret()
 
+    # Keep VAPID creates last (so WEB_PUSH_VAPID_PRIVATE_KEY is created last during rotation);
+    # a create failure while the private key now exists then unambiguously indicates a race.
+    to_create.update(vapid_create)
+
     return ReminderEnvPlan(
         scope=scope,
         to_create=to_create,
@@ -278,27 +289,108 @@ def plan_reminder_env_updates(
     )
 
 
+def _default_lock_dir() -> Path:
+    override = os.environ.get(_LOCK_DIR_ENV, "").strip()
+    if override:
+        return Path(override)
+    cache_home = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = Path(cache_home) if cache_home else Path.home() / ".cache"
+    return base / "fitness-coach-agent" / "locks"
+
+
+def _provision_lock_key(vercel: VercelReminderClient) -> str:
+    # Lock project-wide (not per scope) because shared preview+production Vercel env vars
+    # are mutated across scopes when splitting or removing targets.
+    project_id = getattr(vercel, "project_id", "")
+    team_id = getattr(vercel, "team_id", "")
+    if project_id:
+        return f"vercel:{project_id}:{team_id}"
+    return f"client:{id(vercel)}"
+
+
+def _acquire_file_lock(fd: int) -> None:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+
+
+@contextmanager
+def _reminder_provision_lock(
+    vercel: VercelReminderClient,
+    *,
+    lock_dir: Path | None = None,
+) -> Iterator[None]:
+    """Serialize reminder provisioning and VAPID rotation per Vercel project."""
+    directory = lock_dir or _default_lock_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    directory.chmod(_LOCK_DIR_MODE)
+    digest = hashlib.sha256(_provision_lock_key(vercel).encode()).hexdigest()[:32]
+    lock_path = directory / f"workout-reminders-{digest}.lock"
+    fd = os.open(lock_path, _LOCK_OPEN_FLAGS, _LOCK_FILE_MODE)
+    try:
+        _acquire_file_lock(fd)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _rollback_conflicted_vapid_rotation(
+    vercel: VercelReminderClient,
+    scope: str,
+    create_exc: Exception,
+) -> None:
+    """Clear WEB_PUSH_VAPID_PUBLIC_KEY if a failed rotation raced with a private-key create.
+
+    Without this cleanup, an overlapping first-time provisioning run on another host could
+    leave the rotation's public key paired with the first-time run's private key, which a
+    subsequent normal rerun would accept without verifying key agreement.
+    """
+    try:
+        private_now_exists = VAPID_PRIVATE_KEY_ENV in vercel.existing_env_keys(scope)
+    except Exception:
+        private_now_exists = True
+    if not private_now_exists:
+        return
+    try:
+        vercel.remove_env_vars([scope], [VAPID_PUBLIC_KEY_ENV])
+    except Exception as cleanup_exc:
+        raise RuntimeError(
+            f"VAPID rotation for {scope} failed and could not clear {VAPID_PUBLIC_KEY_ENV} "
+            f"after a concurrent {VAPID_PRIVATE_KEY_ENV} write ({cleanup_exc}); "
+            "re-run with --rotate-vapid."
+        ) from create_exc
+
+
 def provision_reminder_env(
     vercel: VercelReminderClient,
     env: str,
     options: ReminderProvisionOptions,
+    *,
+    lock_dir: Path | None = None,
 ) -> ReminderEnvPlan:
     """Provision missing (or explicitly rotated) workout-reminder env vars for one env."""
     scope = vercel_scope_for_env(env)
-    existing = vercel.existing_env_keys(scope)
-    plan = plan_reminder_env_updates(scope, existing, options)
-    if plan.rotated_vapid and VAPID_PRIVATE_KEY_ENV in existing:
-        # Remove the old private key before writing the replacement pair so a mid-rotation
-        # failure leaves a half-configured pair that normal reruns detect and reject instead
-        # of silently treating a mismatched public/private pair as valid.
-        vercel.remove_env_vars([scope], [VAPID_PRIVATE_KEY_ENV])
-    if plan.to_update:
-        vercel.upsert_env_vars([scope], plan.to_update)
-    if plan.to_create:
-        # Create-only POSTs abort on conflict if another run already created the var after
-        # our presence check, preventing silent credential overwrite without rotation flags.
-        vercel.create_env_vars([scope], plan.to_create)
-    return plan
+    with _reminder_provision_lock(vercel, lock_dir=lock_dir):
+        existing = vercel.existing_env_keys(scope)
+        plan = plan_reminder_env_updates(scope, existing, options)
+        if plan.rotated_vapid and VAPID_PRIVATE_KEY_ENV in existing:
+            # Remove the old private key before writing the replacement pair so a mid-rotation
+            # failure leaves a half-configured pair that normal reruns detect and reject instead
+            # of silently treating a mismatched public/private pair as valid.
+            vercel.remove_env_vars([scope], [VAPID_PRIVATE_KEY_ENV])
+        if plan.to_update:
+            vercel.upsert_env_vars([scope], plan.to_update)
+        if plan.to_create:
+            # Create-only POSTs abort on conflict if another run already created the var after
+            # our presence check, preventing silent credential overwrite without rotation flags.
+            try:
+                vercel.create_env_vars([scope], plan.to_create)
+            except Exception as create_exc:
+                if plan.rotated_vapid:
+                    _rollback_conflicted_vapid_rotation(vercel, scope, create_exc)
+                raise
+        return plan
 
 
 def _print_env_plan(env: str, plan: ReminderEnvPlan, *, dry_run: bool) -> None:
@@ -314,8 +406,9 @@ def _print_env_plan(env: str, plan: ReminderEnvPlan, *, dry_run: bool) -> None:
         print(f"  {key:<28}: kept existing")
     if plan.rotated_vapid:
         print(
-            "  Warning: VAPID keys were rotated — existing browser push subscriptions in "
-            f"{plan.scope} must re-save reminder settings to resubscribe."
+            f"  Warning: VAPID keys were rotated for {plan.scope} — redeploy so the new keys "
+            "take effect; once live, existing browser push subscriptions must re-save "
+            "reminder settings to resubscribe."
         )
     if plan.rotated_cron_secret:
         print(
@@ -373,7 +466,10 @@ def run(envs: list[str], options: RunOptions) -> list[ReminderEnvPlan]:
     print("are never printed to stdout.")
     print("\nNext steps:")
     print("  • Confirm vars with: vercel env ls")
-    print("  • Redeploy affected environment(s) so deployments capture the new CRON_SECRET.")
+    print(
+        "  • Redeploy affected environment(s) so deployments capture the new VAPID keys and "
+        "CRON_SECRET."
+    )
     print("  • Verify schedule after prod deploy: vercel schedules inspect workout-reminders")
     print("  • Test a preview branch: vercel schedules invoke workout-reminders --git-branch <br>")
     return plans
@@ -408,7 +504,8 @@ def main() -> None:
         action="store_true",
         help=(
             "Replace existing WEB_PUSH_VAPID_PUBLIC_KEY and WEB_PUSH_VAPID_PRIVATE_KEY in "
-            "Vercel (invalidates existing browser push subscriptions in that environment)."
+            "Vercel (redeploy afterward; once live, existing browser push subscriptions in "
+            "that environment must re-save reminder settings)."
         ),
     )
     parser.add_argument(

@@ -6,8 +6,13 @@ instead of a bearer token. The CLI must be installed and logged in.
 
 import json
 import os
+import signal
 import subprocess
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import Any
 
 # Environment variable keys that contain secrets and must be marked sensitive.
 # Sensitive vars are write-only in the Vercel dashboard (values are never shown).
@@ -75,11 +80,55 @@ class _ExistingEnvMatch:
     targets: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class _EnvVarWrite:
+    key: str
+    value: str
+    scope: str
+    var_type: str
+
+
+@contextmanager
+def _defer_termination_signals() -> Iterator[None]:
+    """Defer SIGINT/SIGTERM across a multi-step env split when running on the main thread."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    received: list[int] = []
+    previous: dict[signal.Signals, Any] = {}
+
+    def _record(signum: int, _frame: Any) -> None:
+        received.append(signum)
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        previous[sig] = signal.getsignal(sig)
+        signal.signal(sig, _record)
+
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    if completed and received:
+        signal.raise_signal(received[-1])
+
+
 class VercelClient:
     def __init__(self, project_id: str, team_id: str, dry_run: bool = False) -> None:
         self._project_id = project_id
         self._team_id = team_id
         self._dry_run = dry_run
+
+    @property
+    def project_id(self) -> str:
+        return self._project_id
+
+    @property
+    def team_id(self) -> str:
+        return self._team_id
 
     def _scoped_path(self, path: str) -> str:
         if not self._team_id:
@@ -180,71 +229,95 @@ class VercelClient:
         if deleted or updated:
             print(f"  Vercel env vars: {deleted} deleted, {updated} updated ({target}).")
 
+    def _split_and_create_env_var(
+        self,
+        write: _EnvVarWrite,
+        match: _ExistingEnvMatch,
+        remaining: list[str],
+    ) -> None:
+        """Detach `write.scope` from a shared env var and create a scope-only replacement.
+
+        Vercel enforces `(key, target)` uniqueness and exposes no single-request split API,
+        so detaching `write.scope` via PATCH must precede creating the replacement via POST.
+        Termination signals are deferred across the two requests and any exception (including
+        BaseException such as KeyboardInterrupt) restores the original targets. After an
+        uncatchable SIGKILL mid-split, verify `vercel env ls` and re-run bootstrap before
+        redeploying.
+        """
+        with _defer_termination_signals():
+            self._api(
+                "PATCH",
+                f"/v10/projects/{self._project_id}/env/{match.env_id}",
+                {"target": remaining},
+            )
+            try:
+                self._api(
+                    "POST",
+                    f"/v10/projects/{self._project_id}/env",
+                    {
+                        "key": write.key,
+                        "value": write.value,
+                        "target": [write.scope],
+                        "type": write.var_type,
+                    },
+                )
+            except BaseException as post_exc:
+                try:
+                    self._api(
+                        "PATCH",
+                        f"/v10/projects/{self._project_id}/env/{match.env_id}",
+                        {"target": list(match.targets)},
+                    )
+                except Exception as restore_exc:
+                    raise RuntimeError(
+                        f"Failed to create split env var {write.key} ({write.scope}) and "
+                        f"failed to restore original targets {list(match.targets)} on "
+                        f"{match.env_id}: {restore_exc}"
+                    ) from post_exc
+                raise
+
     def _upsert_one_scope(
         self,
-        *,
-        key: str,
-        value: str,
-        scope: str,
-        var_type: str,
+        write: _EnvVarWrite,
         match: _ExistingEnvMatch | None,
     ) -> str:
         """Create, update, or split one project-wide env var for a single scope."""
         if match is None:
             if self._dry_run:
-                print(f"  [dry-run] Would create {key} ({scope}) [{var_type}]")
+                print(f"  [dry-run] Would create {write.key} ({write.scope}) [{write.var_type}]")
             else:
                 self._api(
                     "POST",
                     f"/v10/projects/{self._project_id}/env",
-                    {"key": key, "value": value, "target": [scope], "type": var_type},
+                    {
+                        "key": write.key,
+                        "value": write.value,
+                        "target": [write.scope],
+                        "type": write.var_type,
+                    },
                 )
             return "created"
 
-        remaining = [t for t in match.targets if t != scope]
+        remaining = [t for t in match.targets if t != write.scope]
         if remaining:
             # Preserve other target environments (e.g. a shared preview+production var)
             # instead of dropping them by PATCHing target=[scope].
             if self._dry_run:
                 print(
-                    f"  [dry-run] Would split {key} ({scope}) from {remaining} "
-                    f"and create [{var_type}]"
+                    f"  [dry-run] Would split {write.key} ({write.scope}) from {remaining} "
+                    f"and create [{write.var_type}]"
                 )
             else:
-                self._api(
-                    "PATCH",
-                    f"/v10/projects/{self._project_id}/env/{match.env_id}",
-                    {"target": remaining},
-                )
-                try:
-                    self._api(
-                        "POST",
-                        f"/v10/projects/{self._project_id}/env",
-                        {"key": key, "value": value, "target": [scope], "type": var_type},
-                    )
-                except Exception as post_exc:
-                    try:
-                        self._api(
-                            "PATCH",
-                            f"/v10/projects/{self._project_id}/env/{match.env_id}",
-                            {"target": list(match.targets)},
-                        )
-                    except Exception as restore_exc:
-                        raise RuntimeError(
-                            f"Failed to create split env var {key} ({scope}) and failed to "
-                            f"restore original targets {list(match.targets)} on {match.env_id}: "
-                            f"{restore_exc}"
-                        ) from post_exc
-                    raise
+                self._split_and_create_env_var(write, match, remaining)
             return "created"
 
         if self._dry_run:
-            print(f"  [dry-run] Would update {key} ({scope}) [{var_type}]")
+            print(f"  [dry-run] Would update {write.key} ({write.scope}) [{write.var_type}]")
         else:
             self._api(
                 "PATCH",
                 f"/v10/projects/{self._project_id}/env/{match.env_id}",
-                {"value": value, "target": [scope], "type": var_type},
+                {"value": write.value, "target": [write.scope], "type": write.var_type},
             )
         return "updated"
 
@@ -297,11 +370,8 @@ class VercelClient:
             var_type = "sensitive" if key in SENSITIVE_ENV_KEYS else "encrypted"
             for scope in target:
                 outcome = self._upsert_one_scope(
-                    key=key,
-                    value=value,
-                    scope=scope,
-                    var_type=var_type,
-                    match=existing_lookup.get((key, scope)),
+                    _EnvVarWrite(key=key, value=value, scope=scope, var_type=var_type),
+                    existing_lookup.get((key, scope)),
                 )
                 if outcome == "created":
                     created += 1
