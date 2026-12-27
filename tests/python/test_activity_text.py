@@ -1135,3 +1135,47 @@ async def test_merge_sport_update_refreshes_summary_and_thresholds() -> None:
     assert result.activity.activity_summary["session"]["sport"] == "running"
     assert result.activity.activity_summary["thresholds_used"]["ftp_w"] == 300
     assert result.activity.intensity_factor == 0.8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tss", [None, 42.0])
+async def test_fit_notes_edit_preserves_load_and_provenance(tss: float | None) -> None:
+    load = (
+        {"unscored_reason": "max_hr_measured_after_activity"}
+        if tss is None
+        else {
+            "primary_load": tss,
+            "method": "tss_hr",
+            "inputs": {"duration_seconds": 3600, "avg_hr_bpm": 150},
+        }
+    )
+    existing = Activity(
+        id="fit-notes",
+        user_id="athlete-1",
+        sport="hiking",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        avg_hr_bpm=150,
+        tss=tss,
+        source="fit_upload",
+        raw_extraction={"fit_session_count": 1, "avg_hr_source": "fit_1hz_records"},
+        activity_summary={"load": load},
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(athlete_notes="felt good", rpe=4)
+
+    result = await merge_activity_text_update(
+        existing,
+        "felt good",
+        profile=AthleteProfile(
+            user_id="athlete-1",
+            resting_hr_bpm=50,
+            max_hr_bpm=190,
+            max_hr_measured_at=date(2026, 8, 1),
+        ),
+        thresholds=[],
+        extractor=extractor,
+    )
+    assert result.activity.tss == tss
+    assert result.activity.activity_summary["load"] == {**load, "session_rpe_load": 240.0}

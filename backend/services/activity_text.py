@@ -992,7 +992,21 @@ async def merge_activity_text_update(
     updated.summary_schema_version = SUMMARY_SCHEMA_VERSION
     updated.activity_summary = summary
 
-    if has_image_tss(existing) and _tss_measurements(updated) == _tss_measurements(existing):
+    fit_inputs_unchanged = (
+        existing.source == "fit_upload"
+        and _tss_measurements(updated) == _tss_measurements(existing)
+        and updated.avg_pace_sec_per_km == existing.avg_pace_sec_per_km
+        and updated.sport == existing.sport
+        and updated.activity_date == existing.activity_date
+    )
+    if fit_inputs_unchanged:
+        # A notes-only edit must not replace a historical FIT score (or refusal)
+        # with a generic estimate based on today's profile and thresholds.
+        if updated.duration_seconds and updated.rpe is not None:
+            summary["load"]["session_rpe_load"] = round(
+                updated.duration_seconds / 60 * updated.rpe, 1
+            )
+    elif has_image_tss(existing) and _tss_measurements(updated) == _tss_measurements(existing):
         # Reclassifying the sport does not replace a screenshot score. Still refresh work and RPE.
         summary["load"]["primary_load"] = updated.tss
         _add_load_metrics(updated, summary, profile)
