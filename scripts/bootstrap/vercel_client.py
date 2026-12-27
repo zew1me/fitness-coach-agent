@@ -245,12 +245,12 @@ class VercelClient:
         redeploying.
         """
         with _defer_termination_signals():
-            self._api(
-                "PATCH",
-                f"/v10/projects/{self._project_id}/env/{match.env_id}",
-                {"target": remaining},
-            )
             try:
+                self._api(
+                    "PATCH",
+                    f"/v10/projects/{self._project_id}/env/{match.env_id}",
+                    {"target": remaining},
+                )
                 self._api(
                     "POST",
                     f"/v10/projects/{self._project_id}/env",
@@ -261,7 +261,7 @@ class VercelClient:
                         "type": write.var_type,
                     },
                 )
-            except BaseException as post_exc:
+            except BaseException as split_exc:
                 try:
                     self._api(
                         "PATCH",
@@ -270,10 +270,10 @@ class VercelClient:
                     )
                 except Exception as restore_exc:
                     raise RuntimeError(
-                        f"Failed to create split env var {write.key} ({write.scope}) and "
+                        f"Failed to split env var {write.key} ({write.scope}) and "
                         f"failed to restore original targets {list(match.targets)} on "
                         f"{match.env_id}: {restore_exc}"
-                    ) from post_exc
+                    ) from split_exc
                 raise
 
     def _upsert_one_scope(

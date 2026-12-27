@@ -1060,6 +1060,46 @@ def test_vercel_upsert_split_restores_original_targets_when_post_fails(monkeypat
     ]
 
 
+def test_vercel_upsert_split_restores_targets_after_ambiguous_patch_failure(monkeypatch) -> None:
+    calls: list[tuple[str, dict | None]] = []
+
+    def fake_run(cmd: list[str], **kwargs):
+        method = cmd[cmd.index("--method") + 1]
+        raw_input = kwargs.get("input")
+        body = json.loads(raw_input) if raw_input else None
+        calls.append((method, body))
+        if method == "GET":
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "envs": [
+                            {
+                                "id": "env-shared",
+                                "key": "WEB_PUSH_VAPID_SUBJECT",
+                                "target": ["preview", "production"],
+                            }
+                        ]
+                    }
+                ),
+                stderr="",
+            )
+        if len(calls) == 2:
+            return SimpleNamespace(returncode=1, stdout="", stderr="lost response")
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", fake_run)
+    client = VercelClient("project-id", "team-id")
+    with pytest.raises(RuntimeError, match="lost response"):
+        client.upsert_env_vars(["preview"], {"WEB_PUSH_VAPID_SUBJECT": "mailto:a@example.com"})
+    client.close()
+    assert calls == [
+        ("GET", None),
+        ("PATCH", {"target": ["production"]}),
+        ("PATCH", {"target": ["preview", "production"]}),
+    ]
+
+
 def test_vercel_upsert_split_restores_original_targets_on_keyboard_interrupt(monkeypatch) -> None:
     calls: list[tuple[str, str, dict | None]] = []
 
