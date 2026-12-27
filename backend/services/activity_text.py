@@ -24,10 +24,12 @@ from backend.engine.tss import compute_tss
 from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.training import Activity
 from backend.services.fit_load import (
+    derive_fit_running_pace,
     fit_eligibility_unscored_reason,
     fit_unscored_reason,
     has_running_pace,
     hr_load_unscored_reason,
+    supports_running_pace_activity,
 )
 
 logger = logging.getLogger(__name__)
@@ -1043,6 +1045,36 @@ def fit_load_inputs_unchanged(existing: Activity, updated: Activity) -> bool:
     )
 
 
+def _sync_fit_running_pace(existing: Activity, updated: Activity, summary: dict[str, Any]) -> None:
+    """Derive or invalidate FIT running pace from the final discipline, duration, and distance."""
+    if existing.source != "fit_upload":
+        return
+    duration_changed = updated.duration_seconds != existing.duration_seconds
+    discipline_changed = updated.sport != existing.sport or _effective_discipline(
+        updated
+    ) != _effective_discipline(existing)
+    if not duration_changed and not discipline_changed:
+        return
+    if supports_running_pace_activity(updated):
+        if updated.distance_meters is not None and updated.distance_meters >= 1:
+            pace = derive_fit_running_pace(updated.duration_seconds, updated.distance_meters)
+        elif duration_changed:
+            pace = None
+        else:
+            return
+    elif duration_changed:
+        # Duration changed while non-running; any previously derived running pace is now stale.
+        pace = None
+    else:
+        # A pure sport/discipline change without a duration edit keeps the file's derived pace.
+        return
+    updated.avg_pace_sec_per_km = pace
+    if pace is None:
+        summary["pace"].pop("avg_sec_per_km", None)
+    else:
+        summary["pace"]["avg_sec_per_km"] = pace
+
+
 async def merge_activity_text_update(
     existing: Activity,
     text: str,
@@ -1055,21 +1087,6 @@ async def merge_activity_text_update(
     updated = existing.model_copy(deep=True)
     summary = _activity_summary_for_update(existing)
     rejected_updates = _apply_text_update_fields(updated, summary, extraction)
-    # FIT pace is derived from duration and distance; retain it on notes-only edits.
-    if (
-        existing.source == "fit_upload"
-        and has_running_pace(existing)
-        and updated.duration_seconds != existing.duration_seconds
-        and updated.duration_seconds is not None
-        and updated.duration_seconds > 0
-        and updated.distance_meters is not None
-        and updated.distance_meters > 0
-        and existing.avg_pace_sec_per_km is not None
-    ):
-        updated.avg_pace_sec_per_km = round(
-            updated.duration_seconds * 1000 / updated.distance_meters
-        )
-        summary["pace"]["avg_sec_per_km"] = updated.avg_pace_sec_per_km
 
     raw_extraction = copy.deepcopy(updated.raw_extraction) if updated.raw_extraction else {}
     if extraction.sport_bucket is not None:
@@ -1085,6 +1102,7 @@ async def merge_activity_text_update(
             }
         )
     updated.raw_extraction = raw_extraction
+    _sync_fit_running_pace(existing, updated, summary)
     updated.summary_schema_version = SUMMARY_SCHEMA_VERSION
     updated.activity_summary = summary
 
@@ -1185,6 +1203,7 @@ def apply_activity_correction(
     updated.activity_summary = _activity_summary_for_update(existing)
     updated.summary_schema_version = SUMMARY_SCHEMA_VERSION
     _apply_correction_metadata(updated, fields, correction.sport)
+    _sync_fit_running_pace(existing, updated, updated.activity_summary)
     return updated, sorted(fields)
 
 

@@ -156,14 +156,38 @@ class FitLoad:
     intensity_factor: float | None = None
 
 
-def has_running_pace(activity: Activity) -> bool:
+_MIN_FIT_RUNNING_PACE_SEC_KM = 60
+_MAX_FIT_RUNNING_PACE_SEC_KM = 3600
+
+
+def derive_fit_running_pace(
+    duration_seconds: int | None, distance_meters: float | None
+) -> int | None:
+    if (
+        not duration_seconds
+        or duration_seconds <= 0
+        or distance_meters is None
+        or distance_meters < 1
+    ):
+        return None
+    pace = duration_seconds * 1000 / distance_meters
+    # Reject corrupt/trivial distances rather than treating them as running efforts.
+    if _MIN_FIT_RUNNING_PACE_SEC_KM <= pace <= _MAX_FIT_RUNNING_PACE_SEC_KM:
+        return round(pace)
+    return None
+
+
+def supports_running_pace_activity(activity: Activity) -> bool:
     correction = (activity.raw_extraction or {}).get("text_declared_sport")
     return (
         activity.sport == "running"
-        and (activity.avg_pace_sec_per_km or 0) > 0
         and (correction is None or supports_running_pace(correction))
         and supports_running_pace(activity.declared_sport or activity.sport)
     )
+
+
+def has_running_pace(activity: Activity) -> bool:
+    return supports_running_pace_activity(activity) and (activity.avg_pace_sec_per_km or 0) > 0
 
 
 def hr_load_unscored_reason(

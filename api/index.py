@@ -154,7 +154,11 @@ from backend.services.auth import (
 )
 from backend.services.chat import ChatService, ChatUnavailableError
 from backend.services.course import AthleteCourseContext, build_course_payload
-from backend.services.fit_load import rescore_corrected_fit, score_uploaded_fit
+from backend.services.fit_load import (
+    derive_fit_running_pace,
+    rescore_corrected_fit,
+    score_uploaded_fit,
+)
 from backend.services.goal_service import (
     GoalService,
     InvalidGoalPayloadError,
@@ -2362,22 +2366,11 @@ def _attach_fit_structure_to_raw_extraction(
         raw_extraction["interval_summary"] = parsed.interval_summary
 
 
-_MIN_FIT_RUNNING_PACE_SEC_KM = 60
-_MAX_FIT_RUNNING_PACE_SEC_KM = 3600
-
-
 def _fit_running_pace(parsed: ParsedActivity) -> int | None:
     # Skating and skiing share the running load bucket but not its pace threshold.
     if not supports_running_pace(parsed.declared_sport):
         return None
-    duration, distance = parsed.duration_seconds, parsed.distance_meters
-    if not duration or distance is None or distance < 1:
-        return None
-    pace = duration * 1000 / distance
-    # Reject corrupt/trivial distances rather than treating them as running efforts.
-    if _MIN_FIT_RUNNING_PACE_SEC_KM <= pace <= _MAX_FIT_RUNNING_PACE_SEC_KM:
-        return round(pace)
-    return None
+    return derive_fit_running_pace(parsed.duration_seconds, parsed.distance_meters)
 
 
 # The keyword-only arguments keep the two upload call sites explicit.

@@ -736,6 +736,7 @@ async def test_fit_text_edit_routes_changed_inputs_through_historical_scorer(
         started_at=datetime(2026, 7, 6, 1, tzinfo=UTC),
         raw_extraction={"declared_sport": "running", "fit_session_count": 1},
         duration_seconds=3600,
+        distance_meters=12000,
         avg_pace_sec_per_km=300,
         avg_hr_bpm=None,
         tss=None,
@@ -805,3 +806,62 @@ async def test_fit_text_edit_routes_changed_inputs_through_historical_scorer(
         rescored_activity["activity_summary"]["thresholds_used"]["sport_threshold_id"]
         == "historical-run-threshold"
     )
+
+
+@pytest.mark.asyncio
+async def test_fit_text_edit_restoring_running_and_duration_rescores_with_updated_pace(
+    correction_repo, monkeypatch
+) -> None:
+    correction_repo.activity = Activity(
+        id=ACTIVITY_ID,
+        user_id="athlete-1",
+        sport="running",
+        activity_date=DAY,
+        source="fit_upload",
+        started_at=datetime(2026, 7, 6, 1, tzinfo=UTC),
+        raw_extraction={
+            "declared_sport": "running",
+            "text_declared_sport": "inline_skating",
+            "fit_session_count": 1,
+        },
+        duration_seconds=3600,
+        distance_meters=12000,
+        avg_pace_sec_per_km=300,
+        avg_hr_bpm=None,
+        tss=None,
+        activity_summary={
+            "pace": {"avg_sec_per_km": 300},
+            "load": {"unscored_reason": "missing_usable_sensor_data"},
+        },
+    )
+    correction_repo.thresholds = [
+        SportThreshold(
+            id="historical-run-threshold",
+            user_id="athlete-1",
+            sport="running",
+            effective_from=DAY - timedelta(days=5),
+            lt2_pace_sec_per_km=300,
+        )
+    ]
+
+    response = await _correct_from_text(
+        monkeypatch,
+        activity_text.ActivityTextExtraction(
+            sport="running",
+            sport_confidence=0.95,
+            moving_duration_seconds=5400,
+            moving_duration_seconds_confidence=0.99,
+        ),
+    )
+
+    assert response.status_code == 200, response.text
+    activity = response.json()["activity"]
+    assert activity["duration_seconds"] == 5400
+    assert activity["avg_pace_sec_per_km"] == 450
+    assert activity["activity_summary"]["pace"]["avg_sec_per_km"] == 450
+    assert activity["tss"] == 66.7
+    assert activity["activity_summary"]["load"]["method"] == "tss_pace"
+    assert activity["activity_summary"]["load"]["inputs"] == {
+        "duration_seconds": 5400,
+        "avg_pace_sec_per_km": 450,
+    }
