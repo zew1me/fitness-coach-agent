@@ -1058,8 +1058,10 @@ async def merge_activity_text_update(
     # FIT pace is derived from duration and distance; retain it on notes-only edits.
     if (
         existing.source == "fit_upload"
+        and has_running_pace(existing)
         and updated.duration_seconds != existing.duration_seconds
         and updated.duration_seconds is not None
+        and updated.duration_seconds > 0
         and updated.distance_meters is not None
         and updated.distance_meters > 0
         and existing.avg_pace_sec_per_km is not None
