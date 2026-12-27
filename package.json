@@ -39,6 +39,7 @@
     "db:reset": "bash scripts/db-reset.sh",
     "setup:preview": "uv run python -m scripts.bootstrap.main --env preview",
     "setup:prod": "uv run python -m scripts.bootstrap.main --env prod",
+    "setup:reminders": "uv run python -m scripts.bootstrap.workout_reminders",
     "setup:eval-fixtures": "uv run python -m scripts.bootstrap.eval_fixtures"
   },
   "dependencies": {

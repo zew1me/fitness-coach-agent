@@ -105,46 +105,50 @@ Nothing sends until these are in place. Until then the run endpoint answers
 1. **Apply the migration.** Merging to `main` lets the Supabase GitHub integration apply
    `20261222000000_workout_reminders.sql` (and the follow-up reminder migrations) to preview and
    production. Until they are applied, the `/api/notifications/*` endpoints return 503.
-2. **Generate one VAPID key pair per environment** (preview and production). Either:
+2. **Provision VAPID keys and `CRON_SECRET` in Vercel.** The easiest path uses the Vercel CLI
+   OAuth login and the idempotent bootstrap helper (`scripts/bootstrap/workout_reminders.py`),
+   which requires no `.env.bootstrap`, Supabase, or Cloudflare credentials:
 
    ```sh
-   npx --yes web-push generate-vapid-keys --json
+   vercel login                                       # browser OAuth (skip if already signed in)
+   vercel link                                        # skip if .vercel/project.json already exists
+   bun run setup:reminders -- --env both --dry-run    # preview what will be created or kept
+   bun run setup:reminders -- --env both              # provision preview + production
    ```
 
-   or, without Node packages:
+   Pass `--subject mailto:<operator address>` if you want a `mailto:` VAPID contact instead of
+   the default `https://<production-domain>` alias. The script checks `vercel whoami`, inspects
+   existing Vercel variables per environment, generates a distinct P-256 VAPID key pair and
+   `CRON_SECRET` for each environment where they are missing, marks `WEB_PUSH_VAPID_PRIVATE_KEY`
+   and `CRON_SECRET` as **Sensitive** (never printing secret values), and **never overwrites**
+   existing keys on re-run. Full infrastructure runs (`bun run setup:preview` /
+   `bun run setup:prod`) also call the same idempotent helper.
 
-   ```sh
-   uv run python - <<'EOF'
-   import base64
-   from cryptography.hazmat.primitives.asymmetric import ec
-   from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+   To intentionally replace existing credentials in one environment, pass `--rotate-vapid` or
+   `--rotate-cron-secret` (with `--env preview` or `--env prod`). Rotating a VAPID key pair
+   invalidates every existing browser subscription in that environment (push services answer
+   403): the settings UI resubscribes when the athlete next saves, and after five failed sends
+   in a row the old subscription is deleted.
 
-   def b64(raw: bytes) -> str:
-       return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+   <details>
+   <summary>Manual setup (without the bootstrap helper)</summary>
 
-   key = ec.generate_private_key(ec.SECP256R1())
-   public = key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
-   print("WEB_PUSH_VAPID_PUBLIC_KEY=" + b64(public))
-   print("WEB_PUSH_VAPID_PRIVATE_KEY=" + b64(key.private_numbers().private_value.to_bytes(32, "big")))
-   EOF
-   ```
-
-   Rotating a key pair invalidates every existing subscription (push services answer 403).
-   The settings UI resubscribes when the athlete next saves, but reminders stop until then,
-   and after five failed sends in a row the old subscription is deleted.
-
-3. **Add the environment variables** in Vercel (Project → Settings → Environment Variables, or
-   `vercel env add <NAME> <environment>`):
+   Generate one P-256 VAPID key pair per environment (`npx --yes web-push generate-vapid-keys --json`
+   or via Python `cryptography`) and add four variables in Vercel (Project → Settings →
+   Environment Variables):
 
    | Variable                     | Environments        | Value                                       |
    | ---------------------------- | ------------------- | ------------------------------------------- |
-   | `WEB_PUSH_VAPID_PUBLIC_KEY`  | Preview, Production | public key from step 2 (per environment)    |
-   | `WEB_PUSH_VAPID_PRIVATE_KEY` | Preview, Production | private key from step 2 (mark Sensitive)    |
+   | `WEB_PUSH_VAPID_PUBLIC_KEY`  | Preview, Production | public key (distinct per environment)       |
+   | `WEB_PUSH_VAPID_PRIVATE_KEY` | Preview, Production | private key (mark Sensitive)                |
    | `WEB_PUSH_VAPID_SUBJECT`     | Preview, Production | `mailto:<operator address>` or an https URL |
-   | `CRON_SECRET`                | Production          | `openssl rand -hex 32` (mark Sensitive)     |
+   | `CRON_SECRET`                | Preview, Production | `openssl rand -hex 32` (mark Sensitive)     |
 
-   Vercel sends the `CRON_SECRET` captured when a deployment becomes current, so **redeploy
-   production after adding it**.
+   </details>
+
+3. **Redeploy.** Vercel sends the `CRON_SECRET` captured when a deployment becomes current, so
+   **redeploy production (and any preview branch you want to test) after adding or rotating
+   `CRON_SECRET`**.
 
 4. **Check the schedule.** After the production deployment, `workout-reminders` appears under
    Project → Schedules (active in production; preview branches get it inactive). With a
@@ -165,8 +169,9 @@ because such a schedule would fail the Hobby deployment. Each Preview branch als
 own (inactive) copy of static schedules, which counts toward the team's 1,000-schedule limit;
 check the count after a few weeks of previews.
 
-**Testing on a preview.** Preview schedules start inactive. Set `CRON_SECRET` for Preview too,
-enable reminders in the preview UI, then run it once:
+**Testing on a preview.** Preview schedules start inactive. Once `bun run setup:reminders -- --env preview`
+(or `--env both`) has set the preview env vars and the preview branch is deployed, enable
+reminders in the preview UI, then run the schedule once:
 
 ```sh
 vercel schedules invoke workout-reminders --git-branch <branch>

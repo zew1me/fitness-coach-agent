@@ -19,7 +19,13 @@ from scripts.bootstrap.config import (
 )
 from scripts.bootstrap.state import get_or_generate_jwt_secret, load_state, save_state
 from scripts.bootstrap.supabase_client import SupabaseClient
-from scripts.bootstrap.vercel_client import VercelClient
+from scripts.bootstrap.vercel_client import VercelClient, verify_vercel_cli_auth
+from scripts.bootstrap.workout_reminders import (
+    ReminderProvisionOptions,
+    VercelReminderClient,
+    provision_reminder_env,
+    validate_vapid_subject,
+)
 
 _MASK_CHARS = 4
 
@@ -389,10 +395,54 @@ def _sync_vercel_env_vars(
     vercel.upsert_env_vars(vercel_target, env_vars)
 
 
+def _resolve_bootstrap_reminder_subject(
+    settings: BootstrapSettings,
+    app_base_url: str,
+    vercel_domain: str,
+) -> str:
+    if settings.web_push_vapid_subject:
+        return validate_vapid_subject(settings.web_push_vapid_subject)
+    if app_base_url:
+        return validate_vapid_subject(app_base_url)
+    if vercel_domain:
+        return validate_vapid_subject(f"https://{vercel_domain}")
+    return ""
+
+
+def _ensure_workout_reminder_env_vars(
+    vercel: VercelReminderClient,
+    env: str,
+    subject: str,
+) -> bool:
+    """Provision missing workout-reminder vars without rotating existing Vercel keys."""
+    try:
+        plan = provision_reminder_env(
+            vercel,
+            env,
+            ReminderProvisionOptions(subject=subject),
+        )
+    except RuntimeError as exc:
+        print(
+            f"  Warning: skipped workout reminder env vars ({exc}). "
+            f"Run `bun run setup:reminders -- --env {env}` to configure them."
+        )
+        return False
+    if not plan.to_upsert:
+        print(f"  Workout reminder env vars: kept existing ({plan.scope}).")
+    return True
+
+
 # Prints the outputs of each provisioning step; each argument is one step's result,
 # passed explicitly by the single caller.
 def _print_summary(  # noqa: PLR0913
-    env: str, supabase: dict, r2: dict, app_base_url: str, vercel_target: list, env_vars: dict
+    env: str,
+    supabase: dict,
+    r2: dict,
+    app_base_url: str,
+    vercel_target: list,
+    env_vars: dict,
+    *,
+    reminders_configured: bool = False,
 ) -> None:
     def _present(key: str) -> str:
         return "configured" if key in env_vars else "(not configured)"
@@ -414,6 +464,10 @@ def _print_summary(  # noqa: PLR0913
     print(f"  Sentry server DSN    : {_present('SENTRY_DSN')}")
     print(f"  Sentry browser DSN   : {_present('NEXT_PUBLIC_SENTRY_DSN')}")
     print(f"  Sentry source maps   : {_present('SENTRY_AUTH_TOKEN')}")
+    print(
+        "  Workout reminders    : "
+        + ("configured" if reminders_configured else "(skipped — run bun run setup:reminders)")
+    )
     print(f"  Vercel target        : {vercel_target}")
     print()
     print("Next steps:")
@@ -439,6 +493,7 @@ def run(env: str, skip_migrations: bool, dry_run: bool) -> None:
     print("Loading configuration…")
     settings, vercel_project_id, vercel_team_id = load_settings()
     warn_about_supabase_token_source()
+    verify_vercel_cli_auth()
     state = load_state(env)
 
     vercel_domain = _fetch_vercel_domain(vercel_project_id, vercel_team_id, dry_run)
@@ -467,10 +522,22 @@ def run(env: str, skip_migrations: bool, dry_run: bool) -> None:
                 "so it was not written. Source maps will not upload until a DSN is set."
             )
         _sync_vercel_env_vars(vercel, vercel_target, env_vars)
+        reminder_subject = _resolve_bootstrap_reminder_subject(
+            settings, app_base_url, vercel_domain
+        )
+        reminders_configured = _ensure_workout_reminder_env_vars(vercel, env, reminder_subject)
     finally:
         vercel.close()
 
-    _print_summary(env, supabase, r2, app_base_url, vercel_target, env_vars)
+    _print_summary(
+        env,
+        supabase,
+        r2,
+        app_base_url,
+        vercel_target,
+        env_vars,
+        reminders_configured=reminders_configured,
+    )
 
 
 def main() -> None:

@@ -230,6 +230,7 @@ def test_run_warns_about_token_source_before_external_operations(monkeypatch) ->
         events.append("external")
         raise ExternalOperationReachedError
 
+    monkeypatch.setattr(bootstrap_main, "verify_vercel_cli_auth", stop_at_first_external_operation)
     monkeypatch.setattr(bootstrap_main, "_fetch_vercel_domain", stop_at_first_external_operation)
 
     with pytest.raises(ExternalOperationReachedError):
