@@ -139,6 +139,7 @@ from backend.services.activity_text import (
     ActivityCorrection,
     ActivityDateCorrectionError,
     apply_activity_correction,
+    has_image_tss,
     recompute_activity_load,
 )
 from backend.services.auth import (
@@ -3739,10 +3740,8 @@ async def _rescore_corrected_activity(activity: Activity) -> None:
         except TrainingLoadUnavailableError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return
-    if activity.tss is not None and (
-        activity.source == "intervals_sync"
-        or (activity.raw_extraction or {}).get("tss_source") == "image"
-    ):
+    has_intervals_tss = activity.source == "intervals_sync" and activity.tss is not None
+    if has_intervals_tss or has_image_tss(activity):
         # Move the supplied score to the corrected sport rather than replacing the
         # Intervals full-stream score or the value read from the screenshot with an estimate.
         return

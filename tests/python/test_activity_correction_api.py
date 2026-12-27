@@ -1,4 +1,4 @@
-"""Structured activity corrections must target a real, athlete-owned row."""
+"""Activity corrections must target a real, athlete-owned row."""
 
 from datetime import UTC, date, datetime, timedelta
 
@@ -10,6 +10,7 @@ from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.auth import UserContext
 from backend.models.training import Activity, PlanWorkout
 from backend.repos.supabase_repo import ActivityUpdateConflictError, RecordNotFoundError
+from backend.services import activity_text
 from backend.services.image_activities import ImageActivityRow, build_image_activity
 
 ACTIVITY_ID = "e0146029-c788-4d7f-9af5-c230500279ab"
@@ -39,6 +40,7 @@ class CorrectionRepo:
             "gym": self.workout("gym", "strength"),
         }
         self.events: list[str] = []
+        self.thresholds: list[SportThreshold] = []
 
     @staticmethod
     def workout(workout_id: str, workout_type: str, *, status: str = "scheduled") -> PlanWorkout:
@@ -66,7 +68,7 @@ class CorrectionRepo:
         return AthleteProfile(user_id=user_id, resting_hr_bpm=55, max_hr_bpm=185)
 
     async def get_active_thresholds(self, _user_id: str) -> list[SportThreshold]:
-        return []
+        return self.thresholds
 
     async def update_activity(self, activity: Activity) -> Activity:
         self.events.append("update")
@@ -133,13 +135,23 @@ def correction_repo(monkeypatch):
     return repo
 
 
-async def correct(**fields):
+async def _post_correction(path: str, **fields):
     async with AsyncClient(
         transport=ASGITransport(app=api_index.app), base_url="http://test"
     ) as client:
-        return await client.post(
-            "/api/engine/update-activity", json={"activity_id": ACTIVITY_ID, **fields}
-        )
+        return await client.post(path, json={"activity_id": ACTIVITY_ID, **fields})
+
+
+async def correct(**fields):
+    return await _post_correction("/api/engine/update-activity", **fields)
+
+
+async def _correct_from_text(monkeypatch, extraction: activity_text.ActivityTextExtraction):
+    async def extract(_text: str) -> activity_text.ActivityTextExtraction:
+        return extraction
+
+    monkeypatch.setattr(activity_text, "extract_activity_text", extract)
+    return await _post_correction("/api/engine/save-activity-from-text", text="Correction")
 
 
 @pytest.mark.asyncio
@@ -386,6 +398,23 @@ async def test_sport_correction_preserves_authoritative_provider_tss(
     assert activity["activity_summary"]["load"]["primary_load"] == 85
 
 
+def _imported_screenshot(
+    user_id: str, *, tss: float | None, avg_hr_bpm: int | None = None
+) -> Activity:
+    return build_image_activity(
+        ImageActivityRow(
+            activity_date=DAY,
+            sport="cycling",
+            duration_seconds=1800,
+            avg_hr_bpm=avg_hr_bpm,
+            tss=tss,
+        ),
+        user_id=user_id,
+        source_app=None,
+        image_object_key=None,
+    ).model_copy(update={"id": ACTIVITY_ID, "planned_workout_id": "ride"})
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("image_tss", "avg_hr_bpm", "expected_tss"),
@@ -398,25 +427,14 @@ async def test_sport_correction_preserves_authoritative_provider_tss(
 async def test_screenshot_sport_correction_respects_tss_provenance(
     correction_repo, image_tss, avg_hr_bpm, expected_tss
 ) -> None:
-    screenshot = build_image_activity(
-        ImageActivityRow(
-            activity_date=DAY,
-            sport="cycling",
-            duration_seconds=1800,
-            avg_hr_bpm=avg_hr_bpm,
-            tss=image_tss,
-        ),
-        user_id=correction_repo.activity.user_id,
-        source_app=None,
-        image_object_key=None,
+    screenshot = _imported_screenshot(
+        correction_repo.activity.user_id, tss=image_tss, avg_hr_bpm=avg_hr_bpm
     )
     if image_tss is None:
         # A previous estimate must not be mistaken for a value read from the image.
         screenshot.tss = 35
         screenshot.activity_summary["load"] = {"primary_load": 35, "tss_hr": 35}
-    correction_repo.activity = screenshot.model_copy(
-        update={"id": ACTIVITY_ID, "planned_workout_id": "ride"}
-    )
+    correction_repo.activity = screenshot
 
     response = await correct(sport="strength")
 
@@ -437,6 +455,44 @@ async def test_screenshot_sport_correction_respects_tss_provenance(
     assert retry.json()["changed_fields"] == []
     assert retry.json()["activity"] == activity
     assert correction_repo.events == ["update", "unlink:ride", "match:gym"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("image_tss", "normalized_power_watts", "rpe"),
+    [
+        pytest.param(42, None, None, id="no-hr-or-power"),
+        pytest.param(0, 200, None, id="zero-tss-with-usable-power"),
+        pytest.param(42, None, 6, id="with-rpe-edit"),
+    ],
+)
+async def test_text_sport_correction_preserves_screenshot_tss(
+    correction_repo, monkeypatch, image_tss, normalized_power_watts, rpe
+) -> None:
+    screenshot = _imported_screenshot(correction_repo.activity.user_id, tss=image_tss)
+    if normalized_power_watts is not None:
+        screenshot.normalized_power_watts = normalized_power_watts
+        screenshot.activity_summary["power"]["normalized_w"] = normalized_power_watts
+        screenshot.activity_summary["thresholds_used"]["ftp_w"] = 200
+    correction_repo.activity = screenshot
+    correction_repo.thresholds = [
+        SportThreshold(user_id=screenshot.user_id, sport="running", lt2_power_watts=200)
+    ]
+
+    response = await _correct_from_text(
+        monkeypatch, activity_text.ActivityTextExtraction(sport="running", rpe=rpe)
+    )
+
+    assert response.status_code == 200, response.text
+    activity = response.json()["activity"]
+    assert activity["sport"] == "running"
+    assert activity["tss"] == image_tss
+    assert activity["raw_extraction"]["tss_source"] == "image"
+    load = activity["activity_summary"]["load"]
+    assert load["primary_load"] == image_tss
+    assert "tss_power" not in load
+    if rpe is not None:
+        assert load["session_rpe_load"] == 180
 
 
 @pytest.mark.asyncio
