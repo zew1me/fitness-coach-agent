@@ -882,3 +882,48 @@ def test_atomic_claim_blocks_on_uncommitted_writes_and_rejects_after_commit(
                 (user,),
             ).fetchone()
             assert ledger_row == (0,)
+
+
+def test_atomic_claim_validates_workouts_beyond_ledger_cap(db: psycopg.Cursor) -> None:
+    user = _athlete(db)
+    db.execute(
+        "insert into public.training_plans"
+        " (user_id, title, plan_type, status, start_date, end_date)"
+        " values (%s, 'Plan', 'weekly', 'active', '2026-12-01', '2026-12-31') returning id",
+        (user,),
+    )
+    plan_id = db.fetchone()[0]
+    db.execute(
+        "insert into public.notification_preferences"
+        " (user_id, workout_reminders_enabled, workout_reminder_time, time_zone)"
+        " values (%s, true, '07:00', 'UTC')",
+        (user,),
+    )
+    db.execute(
+        "insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)"
+        " values (%s, %s, %s, %s)",
+        (user, f"https://fcm.googleapis.com/fcm/send/{uuid4()}", P256DH, AUTH),
+    )
+    db.execute(
+        "insert into public.plan_workouts"
+        " (plan_id, user_id, workout_date, day_of_week, week_number, sport, title, workout_type)"
+        " select %s, %s, '2026-12-21', 0, 1, 'running', 'Run', 'tempo'"
+        " from generate_series(1, 21) returning id",
+        (plan_id, user),
+    )
+    ids = sorted(row[0] for row in db.fetchall())
+    db.execute("update public.plan_workouts set status = 'completed' where id = %s", (ids[-1],))
+    call = (
+        "select public.claim_workout_reminder_day(%s, '2026-12-21', 'sending',"
+        " %s::uuid[], 10, %s, '07:00'::time, 'UTC')"
+    )
+    db.execute(cast(LiteralString, call), (user, ids, plan_id))
+    assert db.fetchone() == ({"status": "plan_changed"},)
+    db.execute("update public.plan_workouts set status = 'scheduled' where id = %s", (ids[-1],))
+    db.execute(cast(LiteralString, call), (user, ids, plan_id))
+    assert db.fetchone()[0]["status"] == "claimed"
+    db.execute(
+        "select plan_workout_ids from public.workout_reminder_deliveries where user_id = %s",
+        (user,),
+    )
+    assert db.fetchone() == (ids[:20],)

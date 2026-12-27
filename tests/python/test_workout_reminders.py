@@ -360,7 +360,7 @@ class FakeStore:
             active_plan_id=current_active_plan_id,
             local_date=claim.local_date,
         )
-        current_ids = sorted(w.id for w in current_open if w.id)[:20]
+        current_ids = sorted(w.id for w in current_open if w.id)
         return current_decision == claim.outcome and (
             claim.outcome != "sending" or current_ids == sorted(claim.plan_workout_ids)
         )
@@ -1025,3 +1025,11 @@ async def test_mid_run_workout_resolution_defers_sending_without_claiming(
     assert second.already_done == 1
     assert push.bodies_for(ben) == []
     assert store.ledger[("ben", TODAY)][:2] == ("already_done", 0)
+
+
+def test_reminder_claim_preserves_all_workouts_for_validation() -> None:
+    ids = [f"workout-{i}" for i in range(25)]
+    claim = ReminderClaim(
+        user_id="athlete-1", local_date=TODAY, outcome="sending", plan_workout_ids=ids
+    )
+    assert claim.plan_workout_ids == ids

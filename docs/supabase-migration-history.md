@@ -1245,7 +1245,7 @@ still match the window the scheduler selected (returning `schedule_changed` with
 if edited mid-run), requires at least one owned subscription for every claim outcome, rechecks
 (intentionally without locking `training_plans` or `plan_workouts`) that the active plan and
 the day's workout eligibility still match the snapshot (verifying open scheduled unmatched
-non-rest workout IDs for `sending`, verifying all non-rest workouts are resolved for
+non-rest workout IDs for `sending` (the ledger retains only the first 20), verifying all non-rest workouts are resolved for
 `already_done`, and verifying no non-rest workouts appeared for `nothing_scheduled`), inserts
 the `(user_id, local_date)` ledger row with `on conflict do nothing`, and returns the live
 subscriptions to dispatch to. Rejects opt-outs, schedule edits, shared-browser takeovers, plan

@@ -4,7 +4,7 @@ from datetime import date, time
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 DEFAULT_REMINDER_TIME = time(7, 0)
 # The send window is three hours and belongs to one local day, so a later time would have a
@@ -74,12 +74,6 @@ class ReminderClaim(BaseModel):
     local_date: date
     outcome: ReminderOutcome
     plan_workout_ids: list[str] = Field(default_factory=list)
-
-    @field_validator("plan_workout_ids")
-    @classmethod
-    def bounded_ids(cls, value: list[str]) -> list[str]:
-        # A day holds a handful of workouts; the cap keeps the ledger row small.
-        return value[:20]
 
 
 class ClaimDayResult(BaseModel):

@@ -143,7 +143,6 @@ begin
         and w.status = 'scheduled'
         and w.actual_activity_id is null
       order by w.id
-      limit 20
     ) as open_w;
 
     select coalesce(array_agg(expected_id order by expected_id), '{}'::uuid[])
@@ -160,7 +159,7 @@ begin
 
   insert into public.workout_reminder_deliveries
     (user_id, local_date, outcome, plan_workout_ids)
-  values (p_user_id, p_local_date, p_outcome, coalesce(p_plan_workout_ids, '{}'::uuid[]))
+  values (p_user_id, p_local_date, p_outcome, (coalesce(p_plan_workout_ids, '{}'::uuid[]))[1:20])
   on conflict (user_id, local_date) do nothing
   returning user_id into v_claimed;
 
