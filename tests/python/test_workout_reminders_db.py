@@ -909,7 +909,9 @@ def test_atomic_claim_validates_workouts_beyond_ledger_cap(db: psycopg.Cursor) -
         " values (%s, 'Plan', 'weekly', 'active', '2026-12-01', '2026-12-31') returning id",
         (user,),
     )
-    plan_id = db.fetchone()[0]
+    plan_row = db.fetchone()
+    assert plan_row is not None
+    plan_id = plan_row[0]
     db.execute(
         "insert into public.notification_preferences"
         " (user_id, workout_reminders_enabled, workout_reminder_time, time_zone)"
@@ -938,7 +940,9 @@ def test_atomic_claim_validates_workouts_beyond_ledger_cap(db: psycopg.Cursor) -
     assert db.fetchone() == ({"status": "plan_changed"},)
     db.execute("update public.plan_workouts set status = 'scheduled' where id = %s", (ids[-1],))
     db.execute(cast(LiteralString, call), (user, ids, plan_id))
-    assert db.fetchone()[0]["status"] == "claimed"
+    claim_row = db.fetchone()
+    assert claim_row is not None
+    assert claim_row[0]["status"] == "claimed"
     db.execute(
         "select plan_workout_ids from public.workout_reminder_deliveries where user_id = %s",
         (user,),
@@ -957,7 +961,9 @@ def test_atomic_claim_rejects_superseded_plan_with_old_workout_still_present(
         " '2026-12-01') returning id",
         (user,),
     )
-    old = db.fetchone()[0]
+    old_row = db.fetchone()
+    assert old_row is not None
+    old = old_row[0]
     db.execute(
         "insert into public.training_plans"
         " (user_id, title, plan_type, status, start_date, end_date, created_at)"
@@ -970,7 +976,9 @@ def test_atomic_claim_rejects_superseded_plan_with_old_workout_still_present(
         " values (%s, %s, '2026-12-21', 0, 1, 'running', 'Old run', 'tempo') returning id",
         (old, user),
     )
-    workout = db.fetchone()[0]
+    workout_row = db.fetchone()
+    assert workout_row is not None
+    workout = workout_row[0]
     db.execute(
         "insert into public.notification_preferences"
         " (user_id, workout_reminders_enabled, workout_reminder_time, time_zone)"
