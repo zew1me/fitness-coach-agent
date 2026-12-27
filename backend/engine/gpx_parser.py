@@ -779,8 +779,15 @@ _FIT_INVALID_HR = 255  # FIT's uint8 sentinel, not a measured heart rate.
 _MIN_FIT_RECORD_HR_COVERAGE = 0.9
 
 
-def _fit_record_average_hr(fit: Any, duration_seconds: int) -> int | None:
-    """Use dense recorded HR when there is no session average; do not fill gaps."""
+def _fit_record_average_hr(
+    fit: Any,
+    duration_seconds: int,
+    *,
+    start_time: datetime,
+    end_time: datetime,
+) -> int | None:
+    """Use dense recorded HR within the session window; do not fill gaps."""
+    last_timestamp: datetime | None = None
     previous: tuple[datetime, int] | None = None
     one_second = timedelta(seconds=1)
     covered_seconds = hr_sum = 0
@@ -790,13 +797,15 @@ def _fit_record_average_hr(fit: Any, duration_seconds: int) -> int | None:
         if not isinstance(timestamp, datetime) or bpm is None or not 0 < bpm < _FIT_INVALID_HR:
             continue
         timestamp = _as_naive_utc(timestamp)
-        if previous is not None:
-            interval = timestamp - previous[0]
-            if interval <= timedelta(0):
-                return None
-            if interval == one_second:
-                covered_seconds += 1
-                hr_sum += previous[1] + bpm
+        if last_timestamp is not None and timestamp <= last_timestamp:
+            return None
+        last_timestamp = timestamp
+        if not start_time <= timestamp <= end_time:
+            previous = None
+            continue
+        if previous is not None and timestamp - previous[0] == one_second:
+            covered_seconds += 1
+            hr_sum += previous[1] + bpm
         previous = (timestamp, bpm)
     # A few HR samples do not speak for the whole timer duration. Count intervals,
     # not samples, because a continuous recording can include both endpoints.
@@ -812,14 +821,22 @@ def _fit_average_hr(
         return session.avg_hr, "fit_session"
     if (
         len(session.sessions) == 1
-        # Without both durations, or when they differ, record timestamps cannot
-        # establish which seconds belong to the active timer.
+        # Without both durations, a session start, or when durations differ, record
+        # timestamps cannot establish which seconds belong to the active timer.
         and session.have_elapsed
         and session.have_timer
         and session.elapsed_total == session.timer_total
+        and (session_start := session.sessions[0].start_time) is not None
         and duration_seconds
         and duration_seconds > 0
-        and (bpm := _fit_record_average_hr(fit, duration_seconds))
+        and (
+            bpm := _fit_record_average_hr(
+                fit,
+                duration_seconds,
+                start_time=session_start,
+                end_time=session_start + timedelta(seconds=session.elapsed_total),
+            )
+        )
     ):
         return bpm, "fit_1hz_records"
     return None, None

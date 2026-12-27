@@ -348,7 +348,10 @@ def test_parse_fit_does_not_fall_back_to_elapsed_for_zero_timer_np(
     [
         (142, range(61), 142, "fit_session"),
         (None, range(61), 150, "fit_1hz_records"),
-        (0, [*range(31), *range(630, 661)], 150, "fit_1hz_records"),
+        (0, range(61), 150, "fit_1hz_records"),
+        (0, [*range(31), *range(630, 661)], None, None),  # only 30 intervals fall in-window
+        (None, range(-5, 66), 150, "fit_1hz_records"),  # full in-window stream plus outer samples
+        (None, range(-10, 50), None, None),  # pre-session samples do not satisfy 90% coverage
         (None, range(54), None, None),  # one fewer interval than the 90% gate
         (None, range(55), 150, "fit_1hz_records"),
         (None, range(0, 180, 3), None, None),  # sparse smart recording
@@ -1509,6 +1512,50 @@ def test_parse_fit_does_not_score_record_hr_when_timer_coverage_is_ambiguous(
         _fit_message(
             sport="hiking", start_time=start, total_timer_time=60, total_elapsed_time=elapsed
         )
+    ]
+    _patch_fitparse["record"] = [
+        _fit_message(timestamp=start + timedelta(seconds=second), heart_rate=150)
+        for second in range(61)
+    ]
+    activity = parse_fit(tmp_path / "hike.fit")
+    assert isinstance(activity, ParsedActivity)
+    assert activity.avg_hr_bpm is None
+    assert activity.avg_hr_source is None
+
+
+def test_parse_fit_excludes_out_of_window_record_hr_from_average(
+    _patch_fitparse: dict[str, list[_FakeMessage]], tmp_path: Path
+) -> None:
+    start = datetime(2026, 7, 12, 10, tzinfo=UTC)
+    _patch_fitparse["session"] = [
+        _fit_message(sport="hiking", start_time=start, total_timer_time=60, total_elapsed_time=60)
+    ]
+    _patch_fitparse["record"] = [
+        *[
+            _fit_message(timestamp=start + timedelta(seconds=second), heart_rate=200)
+            for second in range(-10, 0)
+        ],
+        *[
+            _fit_message(timestamp=start + timedelta(seconds=second), heart_rate=150)
+            for second in range(61)
+        ],
+        *[
+            _fit_message(timestamp=start + timedelta(seconds=second), heart_rate=200)
+            for second in range(61, 71)
+        ],
+    ]
+    activity = parse_fit(tmp_path / "hike.fit")
+    assert isinstance(activity, ParsedActivity)
+    assert activity.avg_hr_bpm == 150
+    assert activity.avg_hr_source == "fit_1hz_records"
+
+
+def test_parse_fit_does_not_score_record_hr_without_session_start_time(
+    _patch_fitparse: dict[str, list[_FakeMessage]], tmp_path: Path
+) -> None:
+    start = datetime(2026, 7, 12, 10, tzinfo=UTC)
+    _patch_fitparse["session"] = [
+        _fit_message(sport="hiking", total_timer_time=60, total_elapsed_time=60)
     ]
     _patch_fitparse["record"] = [
         _fit_message(timestamp=start + timedelta(seconds=second), heart_rate=150)

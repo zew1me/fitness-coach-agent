@@ -7,8 +7,8 @@ windows never span a gap. Actual runs use average pace (not grade-adjusted pace)
 running threshold is available. Skating and skiing share the running load bucket but do not
 use running pace thresholds. Without a sport-specific input pair, the upload can use average
 HR and the athlete's resting and max HR. The session's HR average is preferred; if it is
-absent, one-second HR intervals can supply the average if they cover at least 90% of the
-workout duration and the session reports equal elapsed and timer durations. Missing duration
+absent, one-second HR intervals within the session window can supply the average if they cover
+at least 90% of the workout duration and the session reports equal elapsed and timer durations. Missing duration
 evidence or a pause makes record-derived HR ineligible: timestamp gaps alone cannot identify
 active time. Missing samples are not interpolated. The FIT source records
 whether average HR and normalized power came from the session or from the records, without
