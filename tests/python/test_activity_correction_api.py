@@ -70,6 +70,13 @@ class CorrectionRepo:
     async def get_active_thresholds(self, _user_id: str) -> list[SportThreshold]:
         return self.thresholds
 
+    async def get_sport_threshold_on_or_before(
+        self, _user_id: str, sport: str, as_of: date
+    ) -> SportThreshold | None:
+        self.events.append(f"threshold:{sport}:{as_of.isoformat()}")
+        eligible = [t for t in self.thresholds if t.sport == sport and t.effective_from <= as_of]
+        return max(eligible, key=lambda t: t.effective_from, default=None)
+
     async def update_activity(self, activity: Activity) -> Activity:
         self.events.append("update")
         self.activity = activity
@@ -714,3 +721,87 @@ async def test_screenshot_tss_is_preserved_across_both_edit_routes(
         assert activity["activity_summary"]["load"]["primary_load"] == 42
         assert activity["raw_extraction"]["tss_source"] == "image"
         assert activity["raw_extraction"]["image_row"]["sport"] == "Ride"
+
+
+@pytest.mark.asyncio
+async def test_fit_text_edit_routes_changed_inputs_through_historical_scorer(
+    correction_repo, monkeypatch
+) -> None:
+    correction_repo.activity = Activity(
+        id=ACTIVITY_ID,
+        user_id="athlete-1",
+        sport="running",
+        activity_date=DAY,
+        source="fit_upload",
+        started_at=datetime(2026, 7, 6, 1, tzinfo=UTC),
+        raw_extraction={"declared_sport": "running", "fit_session_count": 1},
+        duration_seconds=3600,
+        avg_pace_sec_per_km=300,
+        avg_hr_bpm=None,
+        tss=None,
+        activity_summary={"load": {"unscored_reason": "missing_running_threshold_pace"}},
+    )
+    # Threshold becomes effective after the activity date; historical scoring must ignore it.
+    correction_repo.thresholds = [
+        SportThreshold(
+            id="future-run-threshold",
+            user_id="athlete-1",
+            sport="running",
+            effective_from=DAY + timedelta(days=10),
+            lt2_pace_sec_per_km=300,
+        )
+    ]
+
+    # 1. Notes-only edit naming the same discipline keeps the shortcut without historical lookup.
+    notes_only = await _correct_from_text(
+        monkeypatch,
+        activity_text.ActivityTextExtraction(
+            sport="running", sport_confidence=0.95, athlete_notes="felt smooth"
+        ),
+    )
+    assert notes_only.status_code == 200, notes_only.text
+    assert not any(event.startswith("threshold:") for event in correction_repo.events)
+    assert (
+        notes_only.json()["activity"]["activity_summary"]["load"]["unscored_reason"]
+        == "missing_running_threshold_pace"
+    )
+
+    # 2. Duration edit triggers historical FIT scoring; future-effective threshold stays excluded.
+    duration_edit = await _correct_from_text(
+        monkeypatch,
+        activity_text.ActivityTextExtraction(
+            moving_duration_seconds=5400, moving_duration_seconds_confidence=0.99
+        ),
+    )
+    assert duration_edit.status_code == 200, duration_edit.text
+    body = duration_edit.json()["activity"]
+    assert f"threshold:running:{DAY.isoformat()}" in correction_repo.events
+    assert body["duration_seconds"] == 5400
+    assert body["tss"] is None
+    assert body["activity_summary"]["load"]["unscored_reason"] == "missing_running_threshold_pace"
+    assert body["activity_summary"]["thresholds_used"] == {}
+
+    # 3. With a historical threshold effective on or before the activity date, pace TSS is scored.
+    correction_repo.thresholds.append(
+        SportThreshold(
+            id="historical-run-threshold",
+            user_id="athlete-1",
+            sport="running",
+            effective_from=DAY - timedelta(days=5),
+            lt2_pace_sec_per_km=300,
+        )
+    )
+    rescored = await _correct_from_text(
+        monkeypatch,
+        activity_text.ActivityTextExtraction(
+            moving_duration_seconds=3600, moving_duration_seconds_confidence=0.99
+        ),
+    )
+    assert rescored.status_code == 200, rescored.text
+    rescored_activity = rescored.json()["activity"]
+    assert rescored_activity["tss"] == 100.0
+    assert rescored_activity["activity_summary"]["load"]["method"] == "tss_pace"
+    assert (
+        rescored_activity["activity_summary"]["thresholds_used"]["sport_threshold_id"]
+        == "historical-run-threshold"
+    )

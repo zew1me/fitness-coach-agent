@@ -6,7 +6,7 @@ import copy
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, TypedDict
 
 import httpx
@@ -23,6 +23,12 @@ from backend.engine.sport import (
 from backend.engine.tss import compute_tss
 from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.training import Activity
+from backend.services.fit_load import (
+    fit_eligibility_unscored_reason,
+    fit_unscored_reason,
+    has_running_pace,
+    hr_load_unscored_reason,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -330,9 +336,16 @@ def _extract_response_output_text(payload: dict[str, Any]) -> str | None:
 
 
 def _threshold_for_sport(
-    thresholds: list[SportThreshold], sport: str | None
+    thresholds: list[SportThreshold],
+    sport: str | None,
+    *,
+    effective_on_or_before: date | None = None,
 ) -> SportThreshold | None:
-    return next((threshold for threshold in thresholds if threshold.sport == sport), None)
+    candidates = [threshold for threshold in thresholds if threshold.sport == sport]
+    if effective_on_or_before is not None:
+        candidates = [t for t in candidates if t.effective_from <= effective_on_or_before]
+        return max(candidates, key=lambda t: t.effective_from, default=None)
+    return candidates[0] if candidates else None
 
 
 def _set_if_not_none(target: dict[str, Any], key: str, value: Any) -> None:
@@ -598,12 +611,13 @@ def _build_summary(
     source: str,
     profile: AthleteProfile,
     threshold: SportThreshold | None,
+    activity_date: date | None = None,
 ) -> dict[str, Any]:
     summary = _empty_summary(source)
     _add_session_summary(summary, extraction)
     _add_stream_summary(summary, extraction)
     _add_context_summary(summary, extraction)
-    summary["thresholds_used"] = _thresholds_used(profile, threshold)
+    summary["thresholds_used"] = _thresholds_used(profile, threshold, activity_date=activity_date)
     return summary
 
 
@@ -630,9 +644,12 @@ def _add_load_metrics(activity: Activity, summary: dict[str, Any], profile: Athl
 
     thresholds = summary["thresholds_used"]
     ftp = thresholds.get("ftp_w")
+    power_allowed = activity.source != "fit_upload" or activity.sport == "cycling"
     if (
         activity.tss is None
+        and power_allowed
         and normalized_power is not None
+        and normalized_power > 0
         and isinstance(ftp, int | float)
         and ftp > 0
     ):
@@ -654,14 +671,33 @@ def _add_load_metrics(activity: Activity, summary: dict[str, Any], profile: Athl
         summary["estimates"]["estimated_tss_power"] = tss
         summary["estimates"]["estimated_tss_power_confidence"] = 0.82
 
+    threshold_pace = thresholds.get("lt2_pace_s_per_km")
+    if (
+        activity.tss is None
+        and has_running_pace(activity)
+        and (avg_pace := activity.avg_pace_sec_per_km) is not None
+        and isinstance(threshold_pace, int | float)
+        and threshold_pace > 0
+    ):
+        tss_pace = round(
+            compute_tss(
+                duration_seconds,
+                sport=activity.sport,
+                avg_pace_sec_km=avg_pace,
+                threshold_pace_sec_km=int(threshold_pace),
+            ),
+            1,
+        )
+        activity.tss = tss_pace
+        summary["load"]["primary_load"] = tss_pace
+        summary["load"]["tss_pace"] = tss_pace
+
     _refresh_secondary_load_metrics(activity, summary)
 
     if (
         activity.tss is None
         and avg_hr
-        and profile.resting_hr_bpm
-        and profile.max_hr_bpm
-        and _max_hr_valid_for_date(profile, activity.activity_date)
+        and hr_load_unscored_reason(avg_hr, profile, activity.activity_date) is None
     ):
         tss_hr = round(
             compute_tss(
@@ -726,6 +762,7 @@ async def build_activity_from_text(
         source="text_extract",
         profile=profile,
         threshold=threshold,
+        activity_date=activity_date,
     )
     duration_seconds = extraction.moving_duration_seconds or extraction.elapsed_duration_seconds
     activity = Activity(
@@ -985,6 +1022,27 @@ def _clear_derived_load_metrics(activity: Activity, summary: dict[str, Any]) -> 
     summary["estimates"].pop("estimated_tss_power_confidence", None)
 
 
+def _effective_discipline(activity: Activity) -> str:
+    declared = (activity.raw_extraction or {}).get("text_declared_sport")
+    raw_sport = (
+        declared
+        if isinstance(declared, str) and declared.strip()
+        else activity.declared_sport or activity.sport
+    )
+    return correction_discipline_key(raw_sport)
+
+
+def fit_load_inputs_unchanged(existing: Activity, updated: Activity) -> bool:
+    return (
+        existing.source == "fit_upload"
+        and _tss_measurements(updated) == _tss_measurements(existing)
+        and updated.avg_pace_sec_per_km == existing.avg_pace_sec_per_km
+        and updated.sport == existing.sport
+        and updated.activity_date == existing.activity_date
+        and _effective_discipline(updated) == _effective_discipline(existing)
+    )
+
+
 async def merge_activity_text_update(
     existing: Activity,
     text: str,
@@ -1015,16 +1073,7 @@ async def merge_activity_text_update(
     updated.summary_schema_version = SUMMARY_SCHEMA_VERSION
     updated.activity_summary = summary
 
-    fit_inputs_unchanged = (
-        existing.source == "fit_upload"
-        and _tss_measurements(updated) == _tss_measurements(existing)
-        and updated.avg_pace_sec_per_km == existing.avg_pace_sec_per_km
-        and updated.sport == existing.sport
-        and updated.activity_date == existing.activity_date
-        and (updated.raw_extraction or {}).get("text_declared_sport")
-        == (existing.raw_extraction or {}).get("text_declared_sport")
-    )
-    if fit_inputs_unchanged:
+    if fit_load_inputs_unchanged(existing, updated):
         # A notes-only edit must not replace a historical FIT score (or refusal)
         # with a generic estimate based on today's profile and thresholds.
         _refresh_secondary_load_metrics(updated, summary)
@@ -1042,11 +1091,26 @@ def recompute_activity_load(
 ) -> None:
     summary = activity.activity_summary
     _clear_derived_load_metrics(activity, summary)
-    threshold = _threshold_for_sport(thresholds, activity.sport)
+    threshold = _threshold_for_sport(
+        thresholds,
+        activity.sport,
+        effective_on_or_before=activity.activity_date if activity.source == "fit_upload" else None,
+    )
     summary["thresholds_used"] = _thresholds_used(
         profile, threshold, activity_date=activity.activity_date
     )
+    now = datetime.now(UTC)
+    if activity.source == "fit_upload" and (
+        reason := fit_eligibility_unscored_reason(activity, now=now)
+    ):
+        _refresh_secondary_load_metrics(activity, summary)
+        summary["thresholds_used"] = {}
+        summary["load"]["unscored_reason"] = reason
+        return
     _add_load_metrics(activity, summary, profile)
+    if activity.source == "fit_upload" and activity.tss is None:
+        summary["thresholds_used"] = {}
+        summary["load"]["unscored_reason"] = fit_unscored_reason(activity, profile, now=now)
 
 
 def _apply_correction_metadata(
@@ -1088,11 +1152,9 @@ def apply_activity_correction(
     fields = {key: value for key, value in proposed.items() if getattr(existing, key) != value}
     if (sport := correction.sport) is not None:
         bucket = canonical_sport(sport)
-        declared = (existing.raw_extraction or {}).get("text_declared_sport")
-        prior = declared if isinstance(declared, str) else existing.declared_sport or existing.sport
-        if bucket != existing.sport or correction_discipline_key(
-            sport
-        ) != correction_discipline_key(prior):
+        if bucket != existing.sport or correction_discipline_key(sport) != _effective_discipline(
+            existing
+        ):
             fields["sport"] = bucket
     if not fields:
         return existing, []

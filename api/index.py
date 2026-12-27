@@ -3676,6 +3676,7 @@ async def _update_activity_from_text(
 ) -> Mapping[str, object]:
     from backend.services.activity_text import (
         ActivityTextExtractionUnavailable,
+        fit_load_inputs_unchanged,
         merge_activity_text_update,
     )
 
@@ -3687,6 +3688,8 @@ async def _update_activity_from_text(
         )
     except ActivityTextExtractionUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if existing.source == "fit_upload" and not fit_load_inputs_unchanged(existing, result.activity):
+        await _rescore_corrected_activity(result.activity)
     activity, matched = await _persist_activity_correction(existing, result.activity)
     return {
         **_activity_correction_response(activity, matched),

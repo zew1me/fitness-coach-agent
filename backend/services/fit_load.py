@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import httpx
@@ -107,7 +107,7 @@ async def _score_with_athlete_context(
     allow_hr_fallback_on_threshold_error: bool = True,
 ) -> FitLoad | str:
     power = activity.sport == "cycling" and (activity.normalized_power_watts or 0) > 0
-    pace = _has_running_pace(activity)
+    pace = has_running_pace(activity)
     load, threshold_unavailable = await _try_threshold_load(repo, activity, duration, power or pace)
     if load is not None:
         return load
@@ -119,11 +119,7 @@ async def _score_with_athlete_context(
             return hr_load
     if threshold_unavailable:
         return "load_context_unavailable"
-    return (
-        "missing_cycling_ftp"
-        if power
-        else ("missing_running_threshold_pace" if pace else "missing_usable_sensor_data")
-    )
+    return missing_sensor_or_threshold_reason(activity)
 
 
 async def _try_threshold_load(
@@ -160,7 +156,7 @@ class FitLoad:
     intensity_factor: float | None = None
 
 
-def _has_running_pace(activity: Activity) -> bool:
+def has_running_pace(activity: Activity) -> bool:
     correction = (activity.raw_extraction or {}).get("text_declared_sport")
     return (
         activity.sport == "running"
@@ -168,6 +164,59 @@ def _has_running_pace(activity: Activity) -> bool:
         and (correction is None or supports_running_pace(correction))
         and supports_running_pace(activity.declared_sport or activity.sport)
     )
+
+
+def hr_load_unscored_reason(
+    avg_hr: int | None, profile: AthleteProfile, activity_date: date | None
+) -> str | None:
+    resting, maximum = profile.resting_hr_bpm, profile.max_hr_bpm
+    if resting is None or maximum is None or not 0 < resting < maximum:
+        return "missing_or_invalid_profile_hr_bounds"
+    if avg_hr is None or not resting < avg_hr <= maximum:
+        return "activity_hr_outside_profile_bounds"
+    if (
+        activity_date is not None
+        and profile.max_hr_measured_at is not None
+        and profile.max_hr_measured_at > activity_date
+    ):
+        return "max_hr_measured_after_activity"
+    return None
+
+
+def missing_sensor_or_threshold_reason(activity: Activity) -> str:
+    if activity.sport == "cycling" and (activity.normalized_power_watts or 0) > 0:
+        return "missing_cycling_ftp"
+    if has_running_pace(activity):
+        return "missing_running_threshold_pace"
+    return "missing_usable_sensor_data"
+
+
+def fit_eligibility_unscored_reason(
+    activity: Activity, *, now: datetime | None = None
+) -> str | None:
+    if not (duration := activity.duration_seconds) or duration < 0:
+        return "missing_duration"
+    session_count = (activity.raw_extraction or {}).get("fit_session_count")
+    if session_count is not None and session_count != 1:
+        return "unsupported_fit_session_count"
+    if now is not None and (started_at := activity.started_at) is not None:
+        if started_at.tzinfo is None:
+            started_at = started_at.replace(tzinfo=UTC)
+        if started_at > now:
+            return "unusable_activity_date"
+    return None
+
+
+def fit_unscored_reason(
+    activity: Activity, profile: AthleteProfile, *, now: datetime | None = None
+) -> str:
+    if reason := fit_eligibility_unscored_reason(activity, now=now):
+        return reason
+    if (activity.avg_hr_bpm or 0) > 0 and (
+        reason := hr_load_unscored_reason(activity.avg_hr_bpm, profile, activity.activity_date)
+    ):
+        return reason
+    return missing_sensor_or_threshold_reason(activity)
 
 
 def _score_fit_with_threshold(
@@ -195,7 +244,7 @@ def _score_fit_with_threshold(
             intensity_factor=power / ftp,
         )
     if (
-        _has_running_pace(activity)
+        has_running_pace(activity)
         and (pace := activity.avg_pace_sec_per_km)
         and (threshold_pace := threshold.lt2_pace_sec_per_km)
         and threshold_pace > 0
@@ -210,13 +259,10 @@ def _score_fit_with_threshold(
 
 
 def _score_fit_with_hr(activity: Activity, duration: int, profile: AthleteProfile) -> FitLoad | str:
+    if reason := hr_load_unscored_reason(activity.avg_hr_bpm, profile, activity.activity_date):
+        return reason
     avg, resting, maximum = activity.avg_hr_bpm, profile.resting_hr_bpm, profile.max_hr_bpm
-    if resting is None or maximum is None or not 0 < resting < maximum:
-        return "missing_or_invalid_profile_hr_bounds"
-    if avg is None or not resting < avg <= maximum:
-        return "activity_hr_outside_profile_bounds"
-    if profile.max_hr_measured_at and profile.max_hr_measured_at > activity.activity_date:
-        return "max_hr_measured_after_activity"
+    assert avg is not None and resting is not None and maximum is not None
     sex = profile.biological_sex or "not_specified"
     return FitLoad(
         "tss_hr",
