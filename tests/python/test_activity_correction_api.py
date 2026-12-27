@@ -404,7 +404,7 @@ def _imported_screenshot(
     return build_image_activity(
         ImageActivityRow(
             activity_date=DAY,
-            sport="cycling",
+            sport="Ride",
             duration_seconds=1800,
             avg_hr_bpm=avg_hr_bpm,
             tss=tss,
@@ -641,15 +641,76 @@ async def test_legacy_text_update_does_not_validate_stale_image_marker(
 
 
 @pytest.mark.asyncio
-async def test_current_text_preservation_remains_trusted_on_later_sport_change(
-    correction_repo, monkeypatch
+@pytest.mark.parametrize("image_tss", [37.2, 42], ids=["equal-estimate", "different-estimate"])
+@pytest.mark.parametrize("text_route", [False, True], ids=["structured", "text"])
+async def test_legacy_structured_correction_does_not_validate_stale_image_marker(
+    correction_repo, monkeypatch, image_tss, text_route
 ) -> None:
-    screenshot = _imported_screenshot(correction_repo.activity.user_id, tss=42)
-    correction_repo.activity = screenshot
-    first = await _correct_from_text(monkeypatch, activity_text.ActivityTextExtraction(rpe=6))
-    assert first.status_code == 200, first.text
-    assert first.json()["activity"]["raw_extraction"]["image_tss_preserved_after_text"] is True
+    screenshot = _imported_screenshot(
+        correction_repo.activity.user_id, tss=image_tss, avg_hr_bpm=142
+    )
+    legacy, _ = activity_text.apply_activity_correction(
+        screenshot, activity_text.ActivityCorrection(sport="running")
+    )
+    old_profile = AthleteProfile(user_id=legacy.user_id, resting_hr_bpm=55, max_hr_bpm=170)
+    activity_text.recompute_activity_load(legacy, old_profile, [])
+    assert legacy.activity_summary["load"]["tss_hr"] == 37.2
+    assert legacy.raw_extraction is not None
+    # The old scorer kept the marker but did not add text_updates on structured edits.
+    legacy.raw_extraction["tss_source"] = "image"
+    assert "text_updates" not in legacy.raw_extraction
+    correction_repo.activity = legacy
 
-    corrected = await correct(sport="running")
-    assert corrected.status_code == 200, corrected.text
-    assert corrected.json()["activity"]["tss"] == 42
+    if text_route:
+        response = await _correct_from_text(
+            monkeypatch, activity_text.ActivityTextExtraction(sport="strength")
+        )
+    else:
+        response = await correct(sport="strength")
+    assert response.status_code == 200, response.text
+    activity = response.json()["activity"]
+    assert activity["sport"] == "strength"
+    assert activity["tss"] == 27.9
+    assert activity["activity_summary"]["load"]["primary_load"] == 27.9
+    assert "tss_source" not in activity["raw_extraction"]
+    assert activity["raw_extraction"]["image_row"] == legacy.raw_extraction["image_row"]
+
+
+@pytest.mark.parametrize("conflict", ["mismatch", "missing-image-row", "zero-estimate"])
+def test_image_tss_marker_requires_consistent_score_evidence(conflict: str) -> None:
+    screenshot = _imported_screenshot("athlete-1", tss=0)
+    assert screenshot.raw_extraction is not None
+    if conflict == "mismatch":
+        screenshot.tss = 35
+        screenshot.activity_summary["load"]["primary_load"] = 35
+    elif conflict == "missing-image-row":
+        screenshot.raw_extraction.pop("image_row")
+    else:
+        screenshot.activity_summary["load"]["tss_hr"] = 0
+
+    assert not activity_text.has_image_tss(screenshot)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text_first", [False, True], ids=["structured-first", "text-first"])
+async def test_screenshot_tss_is_preserved_across_both_edit_routes(
+    correction_repo, monkeypatch, text_first
+) -> None:
+    correction_repo.activity = _imported_screenshot(
+        correction_repo.activity.user_id, tss=42, avg_hr_bpm=142
+    )
+
+    for sport, use_text in (("running", text_first), ("strength", not text_first)):
+        if use_text:
+            response = await _correct_from_text(
+                monkeypatch, activity_text.ActivityTextExtraction(sport=sport, rpe=6)
+            )
+        else:
+            response = await correct(sport=sport)
+        assert response.status_code == 200, response.text
+        activity = response.json()["activity"]
+        assert activity["sport"] == sport
+        assert activity["tss"] == 42
+        assert activity["activity_summary"]["load"]["primary_load"] == 42
+        assert activity["raw_extraction"]["tss_source"] == "image"
+        assert activity["raw_extraction"]["image_row"]["sport"] == "Ride"
