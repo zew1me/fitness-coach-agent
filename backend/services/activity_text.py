@@ -596,20 +596,29 @@ def _build_summary(
     return summary
 
 
+def _tss_measurements(activity: Activity) -> tuple[int | None, int | None, int | None]:
+    return activity.duration_seconds, activity.normalized_power_watts, activity.avg_hr_bpm
+
+
 def _add_load_metrics(activity: Activity, summary: dict[str, Any], profile: AthleteProfile) -> None:
-    duration_seconds = activity.duration_seconds
+    duration_seconds, normalized_power, avg_hr = _tss_measurements(activity)
     if duration_seconds is None or duration_seconds <= 0:
         return
 
     thresholds = summary["thresholds_used"]
     ftp = thresholds.get("ftp_w")
-    if activity.normalized_power_watts is not None and isinstance(ftp, int | float) and ftp > 0:
-        intensity_factor = round(activity.normalized_power_watts / ftp, 2)
+    if (
+        activity.tss is None
+        and normalized_power is not None
+        and isinstance(ftp, int | float)
+        and ftp > 0
+    ):
+        intensity_factor = round(normalized_power / ftp, 2)
         tss = round(
             compute_tss(
                 duration_seconds,
                 sport=activity.sport,
-                normalized_power=activity.normalized_power_watts,
+                normalized_power=normalized_power,
                 ftp=int(ftp),
             ),
             1,
@@ -630,17 +639,12 @@ def _add_load_metrics(activity: Activity, summary: dict[str, Any], profile: Athl
     if activity.rpe is not None:
         summary["load"]["session_rpe_load"] = round((duration_seconds / 60) * activity.rpe, 1)
 
-    if (
-        activity.tss is None
-        and activity.avg_hr_bpm
-        and profile.resting_hr_bpm
-        and profile.max_hr_bpm
-    ):
+    if activity.tss is None and avg_hr and profile.resting_hr_bpm and profile.max_hr_bpm:
         tss_hr = round(
             compute_tss(
                 duration_seconds,
                 sport=activity.sport,
-                avg_hr=activity.avg_hr_bpm,
+                avg_hr=avg_hr,
                 resting_hr=profile.resting_hr_bpm,
                 max_hr=profile.max_hr_bpm,
                 biological_sex=profile.biological_sex or "not_specified",
@@ -920,9 +924,26 @@ def _apply_text_update_fields(
     return rejected_updates
 
 
+def has_image_tss(activity: Activity) -> bool:
+    raw = activity.raw_extraction or {}
+    if activity.tss is None or raw.get("tss_source") != "image":
+        return False
+    image_row = raw.get("image_row")
+    if not isinstance(image_row, dict) or image_row.get("tss") != activity.tss:
+        return False
+
+    # Both legacy correction routes could leave the image marker after rescoring.
+    # They recorded the estimate's method-specific load, even if the number matched.
+    load = activity.activity_summary.get("load", {})
+    return isinstance(load, dict) and load.get("tss_hr") is None and load.get("tss_power") is None
+
+
 def _clear_derived_load_metrics(activity: Activity, summary: dict[str, Any]) -> None:
     activity.tss = None
     activity.intensity_factor = None
+    if activity.raw_extraction is not None:
+        # The marker describes the current score, not the original image_row evidence.
+        activity.raw_extraction.pop("tss_source", None)
     for key in (
         "primary_load",
         "session_rpe_load",
@@ -970,7 +991,12 @@ async def merge_activity_text_update(
     updated.summary_schema_version = SUMMARY_SCHEMA_VERSION
     updated.activity_summary = summary
 
-    recompute_activity_load(updated, profile, thresholds)
+    if has_image_tss(existing) and _tss_measurements(updated) == _tss_measurements(existing):
+        # Reclassifying the sport does not replace a screenshot score. Still refresh work and RPE.
+        summary["load"]["primary_load"] = updated.tss
+        _add_load_metrics(updated, summary, profile)
+    else:
+        recompute_activity_load(updated, profile, thresholds)
     return ActivityTextUpdateResult(activity=updated, rejected_updates=rejected_updates)
 
 
