@@ -18,11 +18,17 @@ class FakeVercelReminderClient:
             scope: set(keys) for scope, keys in (existing or {}).items()
         }
         self.domain = domain
+        self.removals: list[tuple[list[str], list[str]]] = []
         self.upserts: list[tuple[list[str], dict[str, str]]] = []
         self.closed = False
 
     def existing_env_keys(self, scope: str) -> set[str]:
         return set(self.existing.get(scope, set()))
+
+    def remove_env_vars(self, target: list[str], keys: list[str]) -> None:
+        self.removals.append((list(target), list(keys)))
+        for scope in target:
+            self.existing.setdefault(scope, set()).difference_update(keys)
 
     def upsert_env_vars(self, target: list[str], vars: dict[str, str]) -> None:
         self.upserts.append((list(target), dict(vars)))
@@ -209,6 +215,7 @@ def test_rotate_flags_and_explicit_subject_only_touch_requested_vars() -> None:
     assert set(vapid_plan.kept) == {"WEB_PUSH_VAPID_SUBJECT", "CRON_SECRET"}
     assert vapid_plan.rotated_vapid is True
     assert vapid_plan.rotated_cron_secret is False
+    assert vapid_client.removals == [(["production"], ["WEB_PUSH_VAPID_PRIVATE_KEY"])]
 
     # Rotate CRON_SECRET only: VAPID pair and subject stay untouched.
     cron_client = FakeVercelReminderClient(existing={"production": all_keys})
@@ -240,7 +247,41 @@ def test_rotate_flags_and_explicit_subject_only_touch_requested_vars() -> None:
     }
 
 
+def test_partial_vapid_rotation_failure_is_rejected_on_normal_rerun() -> None:
+    class FailingOnPrivateWrite(FakeVercelReminderClient):
+        def upsert_env_vars(self, target: list[str], vars: dict[str, str]) -> None:
+            for key in vars:
+                if key == "WEB_PUSH_VAPID_PRIVATE_KEY":
+                    raise RuntimeError("transient write error")
+                for scope in target:
+                    self.existing.setdefault(scope, set()).add(key)
+
+    client = FailingOnPrivateWrite(
+        existing={
+            "production": {
+                "WEB_PUSH_VAPID_PUBLIC_KEY",
+                "WEB_PUSH_VAPID_PRIVATE_KEY",
+                "WEB_PUSH_VAPID_SUBJECT",
+                "CRON_SECRET",
+            }
+        }
+    )
+
+    with pytest.raises(RuntimeError, match="transient write error"):
+        wr.provision_reminder_env(
+            client,
+            "prod",
+            wr.ReminderProvisionOptions(rotate_vapid=True),
+        )
+
+    # Normal rerun sees the incomplete pair and refuses instead of keeping a mismatched pair.
+    with pytest.raises(RuntimeError, match="--rotate-vapid"):
+        wr.provision_reminder_env(client, "prod", wr.ReminderProvisionOptions())
+
+
 def test_run_never_prints_private_key_or_cron_secret(monkeypatch, tmp_path: Path, capsys) -> None:
+    monkeypatch.delenv("WEB_PUSH_VAPID_SUBJECT", raising=False)
+    monkeypatch.delenv("PRODUCTION_DOMAIN", raising=False)
     fake_client = FakeVercelReminderClient(domain="coach.example.dev")
     monkeypatch.setattr(wr, "verify_vercel_cli_auth", lambda: "Logged in as zew1me")
     monkeypatch.setattr(wr, "load_vercel_project_metadata", lambda: ("proj-1", "team-1"))
@@ -261,6 +302,8 @@ def test_run_never_prints_private_key_or_cron_secret(monkeypatch, tmp_path: Path
         assert plan.to_upsert["CRON_SECRET"] not in out.err
     assert "https://coach.example.dev" in out.out
     assert "Logged in as zew1me" in out.out
+    assert "proj-1" in out.out
+    assert "team-1" in out.out
 
 
 def test_main_bootstrap_helper_provisions_missing_reminders_and_skips_when_subject_missing(
@@ -305,4 +348,17 @@ def test_resolve_bootstrap_reminder_subject_prefers_explicit_setting() -> None:
             settings, "https://coach.example.dev", "coach.vercel.app"
         )
         == "mailto:alerts@example.com"
+    )
+
+    # Preview leaves app_base_url blank; production_domain takes precedence over vercel_domain.
+    domain_settings = BootstrapSettings(
+        cf_api_token="cf",
+        cf_account_id="acct",
+        openai_api_key="oa",
+        tavily_api_key="tv",
+        production_domain="coach.example.dev",
+    )
+    assert (
+        bootstrap_main._resolve_bootstrap_reminder_subject(domain_settings, "", "coach.vercel.app")
+        == "https://coach.example.dev"
     )

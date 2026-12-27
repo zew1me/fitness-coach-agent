@@ -404,8 +404,11 @@ def _resolve_bootstrap_reminder_subject(
         return validate_vapid_subject(settings.web_push_vapid_subject)
     if app_base_url:
         return validate_vapid_subject(app_base_url)
-    if vercel_domain:
-        return validate_vapid_subject(f"https://{vercel_domain}")
+    for domain in (settings.production_domain, vercel_domain):
+        cleaned = domain.strip().rstrip("/")
+        if cleaned:
+            candidate = cleaned if cleaned.startswith("https://") else f"https://{cleaned}"
+            return validate_vapid_subject(candidate)
     return ""
 
 

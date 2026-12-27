@@ -212,11 +212,26 @@ class VercelClient:
                     f"/v10/projects/{self._project_id}/env/{match.env_id}",
                     {"target": remaining},
                 )
-                self._api(
-                    "POST",
-                    f"/v10/projects/{self._project_id}/env",
-                    {"key": key, "value": value, "target": [scope], "type": var_type},
-                )
+                try:
+                    self._api(
+                        "POST",
+                        f"/v10/projects/{self._project_id}/env",
+                        {"key": key, "value": value, "target": [scope], "type": var_type},
+                    )
+                except Exception as post_exc:
+                    try:
+                        self._api(
+                            "PATCH",
+                            f"/v10/projects/{self._project_id}/env/{match.env_id}",
+                            {"target": list(match.targets)},
+                        )
+                    except Exception as restore_exc:
+                        raise RuntimeError(
+                            f"Failed to create split env var {key} ({scope}) and failed to "
+                            f"restore original targets {list(match.targets)} on {match.env_id}: "
+                            f"{restore_exc}"
+                        ) from post_exc
+                    raise
             return "created"
 
         if self._dry_run:

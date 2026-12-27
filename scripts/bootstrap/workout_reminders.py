@@ -54,6 +54,8 @@ _VALIDATION_FALLBACK_SUBJECT = "https://example.invalid"
 class VercelReminderClient(Protocol):
     def existing_env_keys(self, scope: str) -> set[str]: ...
 
+    def remove_env_vars(self, target: list[str], keys: list[str]) -> None: ...
+
     def upsert_env_vars(self, target: list[str], vars: dict[str, str]) -> None: ...
 
 
@@ -263,6 +265,11 @@ def provision_reminder_env(
     scope = vercel_scope_for_env(env)
     existing = vercel.existing_env_keys(scope)
     plan = plan_reminder_env_updates(scope, existing, options)
+    if plan.rotated_vapid and VAPID_PRIVATE_KEY_ENV in existing:
+        # Remove the old private key before writing the replacement pair so a mid-rotation
+        # failure leaves a half-configured pair that normal reruns detect and reject instead
+        # of silently treating a mismatched public/private pair as valid.
+        vercel.remove_env_vars([scope], [VAPID_PRIVATE_KEY_ENV])
     if plan.to_upsert:
         vercel.upsert_env_vars([scope], plan.to_upsert)
     return plan
@@ -306,6 +313,8 @@ def run(envs: list[str], options: RunOptions) -> list[ReminderEnvPlan]:
     identity = verify_vercel_cli_auth()
     print(f"Vercel CLI: {identity}")
     project_id, team_id = load_vercel_project_metadata()
+    team_label = team_id or "(personal)"
+    print(f"Vercel project: {project_id} (team: {team_label})")
 
     vercel = VercelClient(project_id, team_id, dry_run=options.dry_run)
     plans: list[ReminderEnvPlan] = []
