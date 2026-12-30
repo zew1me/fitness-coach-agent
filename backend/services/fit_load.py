@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -24,6 +24,9 @@ from backend.repos.supabase_repo import (
 
 logger = logging.getLogger(__name__)
 
+# The easternmost local calendar date can lead the UTC date by this much.
+_MAX_UTC_OFFSET = timedelta(hours=14)
+
 
 async def score_uploaded_fit(
     repo: SupabaseRepository,
@@ -37,13 +40,7 @@ async def score_uploaded_fit(
         return _with_fit_load(activity, "missing_duration")
     if (activity.raw_extraction or {}).get("fit_session_count") != 1:
         return _with_fit_load(activity, "unsupported_fit_session_count")
-    if (started_at := activity.started_at) is None:
-        return _with_fit_load(activity, "unusable_activity_date")
-    # FIT timestamps can be naive UTC; activity_date separately uses the device's
-    # local offset, so an already-completed ride can be dated tomorrow in UTC.
-    if started_at.tzinfo is None:
-        started_at = started_at.replace(tzinfo=UTC)
-    if started_at > now:
+    if not _has_usable_recording_date(activity, now):
         return _with_fit_load(activity, "unusable_activity_date")
 
     try:
@@ -58,6 +55,22 @@ async def score_uploaded_fit(
         logger.exception("FIT load context read failed user_id=%s", activity.user_id)
         return _with_fit_load(activity, "load_context_unavailable")
     return _with_fit_load(activity, load)
+
+
+def _has_usable_recording_date(activity: Activity, now: datetime) -> bool:
+    if (started_at := activity.started_at) is None:
+        # Without a device start the parsed date is only the upload day, so require the
+        # athlete's own date before using it to pick thresholds or place load.
+        source = (activity.raw_extraction or {}).get("activity_date_source")
+        return (
+            source == "athlete_correction"
+            and activity.activity_date <= (now + _MAX_UTC_OFFSET).date()
+        )
+    # FIT timestamps can be naive UTC; activity_date separately uses the device's
+    # local offset, so an already-completed ride can be dated tomorrow in UTC.
+    if started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=UTC)
+    return started_at <= now
 
 
 async def rescore_corrected_fit(

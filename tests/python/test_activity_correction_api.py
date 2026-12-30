@@ -865,3 +865,40 @@ async def test_fit_text_edit_restoring_running_and_duration_rescores_with_update
         "duration_seconds": 5400,
         "avg_pace_sec_per_km": 450,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["text", "structured"])
+async def test_fit_without_device_start_scores_once_athlete_supplies_date(
+    correction_repo, monkeypatch, route: str
+) -> None:
+    supplied = DAY - timedelta(days=3)
+    correction_repo.activity = Activity(
+        id=ACTIVITY_ID,
+        user_id="athlete-1",
+        sport="cycling",
+        activity_date=DAY,
+        source="fit_upload",
+        started_at=None,
+        raw_extraction={"activity_date_source": "utc_fallback", "fit_session_count": 1},
+        duration_seconds=3600,
+        avg_hr_bpm=142,
+        activity_summary={"load": {"unscored_reason": "unusable_activity_date"}},
+    )
+
+    if route == "text":
+        response = await _correct_from_text(
+            monkeypatch,
+            activity_text.ActivityTextExtraction(
+                activity_date=supplied.isoformat(), activity_date_confidence=0.99
+            ),
+        )
+    else:
+        response = await correct(activity_date=supplied.isoformat())
+
+    assert response.status_code == 200, response.text
+    activity = response.json()["activity"]
+    assert activity["activity_date"] == supplied.isoformat()
+    assert activity["tss"] > 0
+    assert activity["activity_summary"]["load"]["method"] == "tss_hr"
+    assert "unscored_reason" not in activity["activity_summary"]["load"]

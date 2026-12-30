@@ -345,6 +345,25 @@ async def test_scoring_does_not_count_a_recording_actually_in_the_future() -> No
     repo.get_athlete_profile.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("source", "days_ahead"),
+    [("utc_fallback", 0), ("athlete_correction", 2)],
+)
+async def test_scoring_without_device_start_rejects_placeholder_and_future_dates(
+    source: str, days_ahead: int
+) -> None:
+    repo = AsyncMock(spec=SupabaseRepository)
+    activity = _activity(
+        started_at=None,
+        activity_date=_NOW.date() + timedelta(days=days_ahead),
+        raw_extraction={"fit_session_count": 1, "activity_date_source": source},
+    )
+    scored = await score_uploaded_fit(repo, activity, _NOW)
+    assert scored.tss is None
+    assert scored.activity_summary["load"]["unscored_reason"] == "unusable_activity_date"
+    repo.get_athlete_profile.assert_not_awaited()
+
+
 @pytest.mark.parametrize("hr", [150, None, 40])
 async def test_threshold_failure_uses_hr_or_reports_unavailable(hr: int | None) -> None:
     repo = AsyncMock(spec=SupabaseRepository)

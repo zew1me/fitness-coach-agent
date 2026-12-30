@@ -21,6 +21,10 @@ and missing inputs leave TSS null rather than claiming zero load. In that case
 `activity_summary.load.unscored_reason` distinguishes absent sensor data, missing sport
 thresholds, unusable athlete HR bounds, and context lookup failures.
 
+A FIT file without a device start time has no usable date of its own, so upload leaves it
+unscored. A date correction from the athlete (not later than today) makes the stored session
+measurements eligible for scoring. Record-derived HR still requires the device start time.
+
 Sport thresholds are looked up as of the activity's recorded date. A replacement takes
 precedence from its effective date, even if it was backdated; earlier dates can still use
 superseded versions. The coach can save explicitly reported cycling FTP through `record_cycling_ftp`.
