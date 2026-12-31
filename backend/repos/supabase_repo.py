@@ -1506,14 +1506,15 @@ class SupabaseRepository:
         return self._plan_workout_from_rpc_response(response.data, workout_id)
 
     async def list_plan_workouts_between(
-        self, user_id: str, *, start: date, end: date
+        self, user_id: str, *, start: date, end: date, plan_id: str | None = None
     ) -> list[PlanWorkout]:
+        """Read one plan's workouts, or include history when no plan is specified."""
         client = self._require_client()
+        query = client.table("plan_workouts").select("*").eq("user_id", user_id)
+        if plan_id is not None:
+            query = query.eq("plan_id", plan_id)
         response = await (
-            client.table("plan_workouts")
-            .select("*")
-            .eq("user_id", user_id)
-            .gte("workout_date", start.isoformat())
+            query.gte("workout_date", start.isoformat())
             .lte("workout_date", end.isoformat())
             .order("workout_date")
         ).execute()

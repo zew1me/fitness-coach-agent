@@ -44,6 +44,7 @@
 - `20261215012941_guard_unlink_activity_revision.sql` — service-only unlink wrapper rejects stale activity revisions under the link locks; apply before deploying the guarded correction endpoint.
 - `20261215013114_guard_rematch_workout_eligibility.sql` — guarded rematching rechecks workout eligibility while locked; apply before deploying activity corrections.
 - `20261221181134_serialize_image_workout_saves.sql` — service-only image activity batch RPC verifies the duplicate candidate snapshot and inserts under one per-athlete transaction lock (#700). The snapshot also includes previously confirmed or date-corrected rows that might need clarification when only one side has an image key; apply before deploying the image save endpoint. A preview ahead of the migration returns 503 rather than using an unserialized fallback.
+- `20261227060108_guard_auto_match_active_plan.sql` — automatic workout links require a transaction-held lock on the active plan (#713).
 
 `20261011183239` requires PostgreSQL 15+ (the local configuration uses 17). It retains the
 aggregate snapshot with the newest `created_at`, breaking ties by descending `id`, and removes
@@ -1144,3 +1145,23 @@ the direct-insert count to confirm they still match. Deploy no application code 
 inserts into `activities` directly; none exists. Rollback is to re-grant INSERT to
 `service_role` and re-create the trigger from `20261027190000`. The backfill objects are not
 needed again: shadow-written rows always have a source.
+
+## 20261227060108 — Active-plan guard for automatic matching (2026-12-27)
+
+**File:** `supabase/migrations/20261227060108_guard_auto_match_active_plan.sql`
+
+**Change:** Both automatic match paths share-lock the parent plan, only while it is active.
+If the plan is not active or replacement already holds its lock, the RPC raises `40001` without
+writing either side of the link. A match that obtained the lock first can finish before replacement;
+the resulting completion is then history and survives cleanup.
+
+**Why (#713):** Filtering candidates to one plan cannot prevent that plan from being superseded
+between scoring and persistence. Cleanup is best effort and must not be the matching boundary.
+
+**Security note:** The RPC retains its signature, athlete ownership checks and service-role-only
+execution, with an empty `search_path`. Explicit coach/athlete resolutions remain available for
+historical workouts.
+
+**All environments:** No data rewrite. Apply to preview and production separately. A deployment
+with only the app change filters candidates but does not have the full race protection until this
+migration lands; the migration also protects older app versions using either match RPC.

@@ -451,6 +451,26 @@ def _plan_workout_row(**overrides: object) -> dict[str, object]:
     return row
 
 
+async def test_workout_date_range_can_target_one_plan_without_filtering_calendar_history() -> None:
+    repo = SupabaseRepository(
+        FakeSupabaseClient(
+            plan_workout_rows=[
+                _plan_workout_row(id="historical", plan_id="old"),
+                _plan_workout_row(id="current", plan_id="active"),
+                _plan_workout_row(id="outside-window", plan_id="active", workout_date="2026-07-04"),
+                _plan_workout_row(id="other-athlete", plan_id="active", user_id="athlete-2"),
+            ]
+        )
+    )
+    day = date(2026, 7, 3)
+    scoped = await repo.list_plan_workouts_between(
+        "athlete-1", start=day, end=day, plan_id="active"
+    )
+    unscoped = await repo.list_plan_workouts_between("athlete-1", start=day, end=day)
+    assert [workout.id for workout in scoped] == ["current"]
+    assert {workout.id for workout in unscoped} == {"current", "historical"}
+
+
 def _recovery_log_row(**overrides: object) -> dict[str, object]:
     row: dict[str, object] = {
         "id": "recovery-log-1",

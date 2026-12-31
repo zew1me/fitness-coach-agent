@@ -10,7 +10,7 @@ from httpx import ASGITransport, AsyncClient
 from api import index as api_index
 from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.auth import UserContext
-from backend.models.training import Activity, PlanWorkout
+from backend.models.training import Activity, PlanWorkout, TrainingPlan
 from backend.repos.supabase_repo import ImageActivitySnapshot
 
 USER = "athlete-1"
@@ -35,6 +35,14 @@ class ImageRepo:
         ]
         self.created: list[Activity] = []
         self.workouts: list[PlanWorkout] = []
+        self.active_plan: TrainingPlan | None = TrainingPlan(
+            id="plan-1",
+            user_id=USER,
+            title="Training plan",
+            plan_type="weekly",
+            start_date=DAY,
+            end_date=DAY + timedelta(days=6),
+        )
         self.matches: list[tuple[str, str]] = []
         self.revision = datetime.now(UTC)
         self.fail_on_create: set[int] = set()
@@ -110,8 +118,15 @@ class ImageRepo:
             raise self.refresh_error
         return True
 
-    async def list_plan_workouts_between(self, user_id: str, *, start: date, end: date):
-        return [w for w in self.workouts if start <= w.workout_date <= end]
+    async def get_active_plan(self, user_id: str) -> TrainingPlan | None:
+        assert user_id == USER
+        return self.active_plan
+
+    async def list_plan_workouts_between(
+        self, user_id: str, *, start: date, end: date, plan_id: str
+    ):
+        assert user_id == USER
+        return [w for w in self.workouts if w.plan_id == plan_id and start <= w.workout_date <= end]
 
     async def match_plan_workout_to_activity(
         self,
@@ -843,12 +858,51 @@ async def test_image_matching_respects_plan_scopes(
             target_duration_minutes=30,
         )
     )
+    # Equal candidates would sort by ID, giving the superseded workout first pick without
+    # the active-plan filter. Plan scope must apply even if cleanup never ran.
+    image_repo.workouts.append(
+        image_repo.workouts[0].model_copy(update={"id": "old-run", "plan_id": "old-plan"})
+    )
     response = await save({"activities": [image_row(sport="Run", duration_seconds=1800)]})
     assert response.status_code == 200, response.text
     [result] = response.json()["results"]
     assert result["status"] == "saved"
-    assert bool(image_repo.matches) is expect_match
+    assert image_repo.matches == ([("plan-run", "new-1")] if expect_match else [])
     assert ("matched_plan_workout" in result) is expect_details
+
+
+@pytest.mark.parametrize("has_replacement", [True, False], ids=["unfinished", "no-active-plan"])
+async def test_image_activity_does_not_fall_back_to_a_superseded_workout(
+    image_repo, has_replacement
+) -> None:
+    if not has_replacement:
+        image_repo.active_plan = None
+    image_repo.workouts.append(
+        PlanWorkout(
+            id="old-run",
+            user_id=USER,
+            plan_id="old-plan",
+            workout_date=TODAY,
+            day_of_week=TODAY.weekday(),
+            week_number=1,
+            sport="running",
+            workout_type="endurance",
+            title="Easy run",
+            target_duration_minutes=30,
+        )
+    )
+    response = await save(
+        {
+            "activities": [
+                image_row(sport="Run", duration_seconds=1800, activity_date=TODAY.isoformat())
+            ]
+        }
+    )
+    assert response.status_code == 200, response.text
+    [result] = response.json()["results"]
+    assert result["status"] == "saved"
+    assert "matched_plan_workout" not in result
+    assert image_repo.matches == []
 
 
 @pytest.mark.asyncio
