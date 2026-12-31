@@ -1,4 +1,5 @@
 import json
+import signal
 from html import unescape
 from types import SimpleNamespace
 from typing import Any
@@ -13,7 +14,7 @@ from scripts.bootstrap import supabase_client
 from scripts.bootstrap.cloudflare_client import CloudflareClient
 from scripts.bootstrap.config import BootstrapSettings
 from scripts.bootstrap.supabase_client import SupabaseClient
-from scripts.bootstrap.vercel_client import VercelClient
+from scripts.bootstrap.vercel_client import VercelClient, verify_vercel_cli_auth
 
 
 def test_apply_migrations_links_project_then_pushes_with_password(monkeypatch, tmp_path) -> None:
@@ -230,6 +231,7 @@ def test_run_warns_about_token_source_before_external_operations(monkeypatch) ->
         events.append("external")
         raise ExternalOperationReachedError
 
+    monkeypatch.setattr(bootstrap_main, "verify_vercel_cli_auth", stop_at_first_external_operation)
     monkeypatch.setattr(bootstrap_main, "_fetch_vercel_domain", stop_at_first_external_operation)
 
     with pytest.raises(ExternalOperationReachedError):
@@ -713,6 +715,12 @@ def test_vercel_remove_env_vars_deletes_matching_preview_key(monkeypatch) -> Non
             ("GET", "/v10/projects/project-id/env?teamId=team-id"): {
                 "envs": [
                     {"id": "env-preview", "key": "APP_BASE_URL", "target": ["preview"]},
+                    {
+                        "id": "env-branch",
+                        "key": "APP_BASE_URL",
+                        "target": ["preview"],
+                        "gitBranch": "feature-branch",
+                    },
                     {"id": "env-prod", "key": "APP_BASE_URL", "target": ["production"]},
                 ]
             },
@@ -844,6 +852,439 @@ def test_vercel_upsert_marks_intervals_secrets_sensitive(monkeypatch) -> None:
             },
         ),
     ]
+
+
+def test_vercel_upsert_marks_reminder_secrets_sensitive_and_keeps_public_keys_readable(
+    monkeypatch,
+) -> None:
+    calls: list[tuple[str, str, dict | None]] = []
+    fake_run = _make_fake_vercel_run(
+        calls,
+        {
+            ("GET", "/v10/projects/project-id/env?teamId=team-id"): {"envs": []},
+            ("POST", "/v10/projects/project-id/env?teamId=team-id"): {},
+        },
+        capture_body=True,
+    )
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", fake_run)
+
+    client = VercelClient("project-id", "team-id")
+    client.upsert_env_vars(
+        ["production"],
+        {
+            "WEB_PUSH_VAPID_PUBLIC_KEY": "pub-key",
+            "WEB_PUSH_VAPID_PRIVATE_KEY": "priv-key",
+            "WEB_PUSH_VAPID_SUBJECT": "mailto:ops@example.com",
+            "CRON_SECRET": "cron-secret",
+        },
+    )
+    client.close()
+
+    by_key = {body["key"]: body["type"] for method, _, body in calls if method == "POST" and body}
+    assert by_key == {
+        "WEB_PUSH_VAPID_PUBLIC_KEY": "encrypted",
+        "WEB_PUSH_VAPID_PRIVATE_KEY": "sensitive",
+        "WEB_PUSH_VAPID_SUBJECT": "encrypted",
+        "CRON_SECRET": "sensitive",
+    }
+
+
+def test_vercel_create_env_vars_posts_directly_without_patching(monkeypatch) -> None:
+    calls: list[tuple[str, str, dict | None]] = []
+    fake_run = _make_fake_vercel_run(
+        calls,
+        {("POST", "/v10/projects/project-id/env?teamId=team-id"): {}},
+        capture_body=True,
+    )
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", fake_run)
+
+    client = VercelClient("project-id", "team-id")
+    client.create_env_vars(
+        ["production"],
+        {
+            "WEB_PUSH_VAPID_PUBLIC_KEY": "pub-key",
+            "WEB_PUSH_VAPID_PRIVATE_KEY": "priv-key",
+        },
+    )
+    client.close()
+
+    assert calls == [
+        (
+            "POST",
+            "/v10/projects/project-id/env?teamId=team-id",
+            {
+                "key": "WEB_PUSH_VAPID_PUBLIC_KEY",
+                "target": ["production"],
+                "type": "encrypted",
+                "value": "pub-key",
+            },
+        ),
+        (
+            "POST",
+            "/v10/projects/project-id/env?teamId=team-id",
+            {
+                "key": "WEB_PUSH_VAPID_PRIVATE_KEY",
+                "target": ["production"],
+                "type": "sensitive",
+                "value": "priv-key",
+            },
+        ),
+    ]
+
+
+def test_vercel_create_env_vars_aborts_on_conflict_instead_of_overwriting(monkeypatch) -> None:
+    methods: list[str] = []
+
+    def fake_run(cmd: list[str], **_kwargs):
+        method = cmd[cmd.index("--method") + 1]
+        methods.append(method)
+        return SimpleNamespace(returncode=1, stdout="", stderr="ENV_ALREADY_EXISTS")
+
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", fake_run)
+
+    client = VercelClient("project-id", "team-id")
+    with pytest.raises(RuntimeError, match="ENV_ALREADY_EXISTS"):
+        client.create_env_vars(["production"], {"CRON_SECRET": "new-secret"})
+    client.close()
+
+    assert methods == ["POST"]
+
+
+def test_vercel_upsert_splits_multi_target_env_var_instead_of_clobbering_other_scopes(
+    monkeypatch,
+) -> None:
+    calls: list[tuple[str, str, dict | None]] = []
+    fake_run = _make_fake_vercel_run(
+        calls,
+        {
+            ("GET", "/v10/projects/project-id/env?teamId=team-id"): {
+                "envs": [
+                    {
+                        "id": "env-shared",
+                        "key": "WEB_PUSH_VAPID_SUBJECT",
+                        "target": ["preview", "production"],
+                    }
+                ]
+            },
+            ("PATCH", "/v10/projects/project-id/env/env-shared?teamId=team-id"): {},
+            ("POST", "/v10/projects/project-id/env?teamId=team-id"): {},
+        },
+        capture_body=True,
+    )
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", fake_run)
+
+    client = VercelClient("project-id", "team-id")
+    client.upsert_env_vars(["preview"], {"WEB_PUSH_VAPID_SUBJECT": "mailto:preview@example.com"})
+    client.close()
+
+    assert calls == [
+        ("GET", "/v10/projects/project-id/env?teamId=team-id", None),
+        (
+            "PATCH",
+            "/v10/projects/project-id/env/env-shared?teamId=team-id",
+            {"target": ["production"]},
+        ),
+        (
+            "POST",
+            "/v10/projects/project-id/env?teamId=team-id",
+            {
+                "key": "WEB_PUSH_VAPID_SUBJECT",
+                "target": ["preview"],
+                "type": "encrypted",
+                "value": "mailto:preview@example.com",
+            },
+        ),
+    ]
+
+
+def test_vercel_upsert_split_restores_original_targets_when_post_fails(monkeypatch) -> None:
+    calls: list[tuple[str, str, dict | None]] = []
+
+    def fake_run(cmd: list[str], **kwargs):
+        path = cmd[2]
+        method = cmd[cmd.index("--method") + 1]
+        raw_input = kwargs.get("input")
+        body = json.loads(raw_input) if raw_input else None
+        calls.append((method, path, body))
+        if method == "GET":
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "envs": [
+                            {
+                                "id": "env-shared",
+                                "key": "WEB_PUSH_VAPID_SUBJECT",
+                                "target": ["preview", "production"],
+                            }
+                        ]
+                    }
+                ),
+                stderr="",
+            )
+        if method == "POST":
+            return SimpleNamespace(returncode=1, stdout="", stderr="500 upstream error")
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", fake_run)
+
+    client = VercelClient("project-id", "team-id")
+    with pytest.raises(RuntimeError, match="500 upstream error"):
+        client.upsert_env_vars(
+            ["preview"], {"WEB_PUSH_VAPID_SUBJECT": "mailto:preview@example.com"}
+        )
+    client.close()
+
+    assert calls == [
+        ("GET", "/v10/projects/project-id/env?teamId=team-id", None),
+        (
+            "PATCH",
+            "/v10/projects/project-id/env/env-shared?teamId=team-id",
+            {"target": ["production"]},
+        ),
+        (
+            "POST",
+            "/v10/projects/project-id/env?teamId=team-id",
+            {
+                "key": "WEB_PUSH_VAPID_SUBJECT",
+                "target": ["preview"],
+                "type": "encrypted",
+                "value": "mailto:preview@example.com",
+            },
+        ),
+        (
+            "PATCH",
+            "/v10/projects/project-id/env/env-shared?teamId=team-id",
+            {"target": ["preview", "production"]},
+        ),
+    ]
+
+
+def test_vercel_upsert_split_restores_targets_after_ambiguous_patch_failure(monkeypatch) -> None:
+    calls: list[tuple[str, dict | None]] = []
+
+    def fake_run(cmd: list[str], **kwargs):
+        method = cmd[cmd.index("--method") + 1]
+        raw_input = kwargs.get("input")
+        body = json.loads(raw_input) if raw_input else None
+        calls.append((method, body))
+        if method == "GET":
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "envs": [
+                            {
+                                "id": "env-shared",
+                                "key": "WEB_PUSH_VAPID_SUBJECT",
+                                "target": ["preview", "production"],
+                            }
+                        ]
+                    }
+                ),
+                stderr="",
+            )
+        if len(calls) == 2:
+            return SimpleNamespace(returncode=1, stdout="", stderr="lost response")
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", fake_run)
+    client = VercelClient("project-id", "team-id")
+    with pytest.raises(RuntimeError, match="lost response"):
+        client.upsert_env_vars(["preview"], {"WEB_PUSH_VAPID_SUBJECT": "mailto:a@example.com"})
+    client.close()
+    assert calls == [
+        ("GET", None),
+        ("PATCH", {"target": ["production"]}),
+        ("PATCH", {"target": ["preview", "production"]}),
+    ]
+
+
+def test_vercel_upsert_split_restores_original_targets_on_keyboard_interrupt(monkeypatch) -> None:
+    calls: list[tuple[str, str, dict | None]] = []
+
+    def fake_run(cmd: list[str], **kwargs):
+        path = cmd[2]
+        method = cmd[cmd.index("--method") + 1]
+        raw_input = kwargs.get("input")
+        body = json.loads(raw_input) if raw_input else None
+        calls.append((method, path, body))
+        if method == "GET":
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "envs": [
+                            {
+                                "id": "env-shared",
+                                "key": "APP_JWT_SECRET",
+                                "target": ["preview", "production"],
+                            }
+                        ]
+                    }
+                ),
+                stderr="",
+            )
+        if method == "POST":
+            raise KeyboardInterrupt
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", fake_run)
+
+    client = VercelClient("project-id", "team-id")
+    with pytest.raises(KeyboardInterrupt):
+        client.upsert_env_vars(["preview"], {"APP_JWT_SECRET": "new-preview-jwt"})
+    client.close()
+
+    assert calls == [
+        ("GET", "/v10/projects/project-id/env?teamId=team-id", None),
+        (
+            "PATCH",
+            "/v10/projects/project-id/env/env-shared?teamId=team-id",
+            {"target": ["production"]},
+        ),
+        (
+            "POST",
+            "/v10/projects/project-id/env?teamId=team-id",
+            {
+                "key": "APP_JWT_SECRET",
+                "target": ["preview"],
+                "type": "sensitive",
+                "value": "new-preview-jwt",
+            },
+        ),
+        (
+            "PATCH",
+            "/v10/projects/project-id/env/env-shared?teamId=team-id",
+            {"target": ["preview", "production"]},
+        ),
+    ]
+
+
+def test_vercel_upsert_split_defers_termination_signal_until_split_completes(monkeypatch) -> None:
+    events: list[str] = []
+
+    def fake_run(cmd: list[str], **_kwargs):
+        method = cmd[cmd.index("--method") + 1]
+        events.append(method)
+        if method == "GET":
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "envs": [
+                            {
+                                "id": "env-shared",
+                                "key": "APP_JWT_SECRET",
+                                "target": ["preview", "production"],
+                            }
+                        ]
+                    }
+                ),
+                stderr="",
+            )
+        if method == "PATCH":
+            signal.raise_signal(signal.SIGTERM)
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", fake_run)
+    previous_handler = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, lambda _sig, _frame: events.append("SIGTERM"))
+    try:
+        client = VercelClient("project-id", "team-id")
+        client.upsert_env_vars(["preview"], {"APP_JWT_SECRET": "new-preview-jwt"})
+        client.close()
+    finally:
+        signal.signal(signal.SIGTERM, previous_handler)
+
+    # SIGTERM arrived during PATCH but must only run after POST completes the split.
+    assert events == ["GET", "PATCH", "POST", "SIGTERM"]
+
+
+def test_vercel_existing_env_keys_ignores_branch_specific_vars(monkeypatch) -> None:
+    calls: list[tuple[str, str]] = []
+    fake_run = _make_fake_vercel_run(
+        calls,
+        {
+            ("GET", "/v10/projects/project-id/env?teamId=team-id"): {
+                "envs": [
+                    {"id": "1", "key": "CRON_SECRET", "target": ["preview"]},
+                    {
+                        "id": "2",
+                        "key": "WEB_PUSH_VAPID_PUBLIC_KEY",
+                        "target": ["preview"],
+                        "gitBranch": "feature-branch",
+                    },
+                    {"id": "3", "key": "WEB_PUSH_VAPID_SUBJECT", "target": ["production"]},
+                ]
+            }
+        },
+    )
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", fake_run)
+
+    client = VercelClient("project-id", "team-id")
+    assert client.existing_env_keys("preview") == {"CRON_SECRET"}
+    assert client.existing_env_keys("production") == {"WEB_PUSH_VAPID_SUBJECT"}
+    client.close()
+
+
+def test_verify_vercel_cli_auth_returns_identity_and_uses_non_interactive(monkeypatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_run(cmd: list[str], **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env") or {}
+        return SimpleNamespace(
+            returncode=0,
+            stdout="Vercel CLI 59.0.0\n> Logged in as zew1me\n> Active team: team-a\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", fake_run)
+
+    identity = verify_vercel_cli_auth()
+    assert identity == "Logged in as zew1me | Active team: team-a"
+    assert captured["cmd"] == ["vercel", "whoami", "--non-interactive"]
+    assert captured["env"].get("NO_UPDATE_NOTIFIER") == "1"
+
+
+def test_verify_vercel_cli_auth_guides_unauthenticated_operator_to_vercel_login(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        "scripts.bootstrap.vercel_client.subprocess.run",
+        lambda *_a, **_kw: SimpleNamespace(returncode=1, stdout="", stderr="Error: Not logged in"),
+    )
+
+    with pytest.raises(RuntimeError, match="vercel login"):
+        verify_vercel_cli_auth()
+
+
+def test_verify_vercel_cli_auth_reports_missing_cli(monkeypatch) -> None:
+    def raise_missing(*_args, **_kwargs):
+        raise FileNotFoundError("vercel")
+
+    monkeypatch.setattr("scripts.bootstrap.vercel_client.subprocess.run", raise_missing)
+
+    with pytest.raises(RuntimeError, match="not installed"):
+        verify_vercel_cli_auth()
+
+
+def test_load_vercel_project_metadata_normalizes_json_nulls(monkeypatch) -> None:
+    monkeypatch.setattr(
+        bootstrap_config,
+        "_read_vercel_project_json",
+        lambda: {"projectId": None, "orgId": None},
+    )
+    with pytest.raises(RuntimeError, match="projectId"):
+        bootstrap_config.load_vercel_project_metadata()
+
+    monkeypatch.setattr(
+        bootstrap_config,
+        "_read_vercel_project_json",
+        lambda: {"projectId": " proj-1 ", "orgId": None},
+    )
+    assert bootstrap_config.load_vercel_project_metadata() == ("proj-1", "")
 
 
 def test_sync_vercel_env_vars_removes_preview_app_base_url_before_upsert() -> None:

@@ -91,7 +91,7 @@ function setVisibility(state: DocumentVisibilityState): void {
 }
 
 function Harness(): ReactNode {
-  const { notifyCoachReply } = useNotifications();
+  const { notifyCoachReply, requestPermission } = useNotifications();
   return (
     <div>
       <NotificationPromptBanner />
@@ -103,6 +103,14 @@ function Harness(): ReactNode {
         type="button"
       >
         Trigger reply
+      </button>
+      <button
+        onClick={() => {
+          void requestPermission();
+        }}
+        type="button"
+      >
+        Request permission only
       </button>
     </div>
   );
@@ -391,5 +399,173 @@ describe("NotificationsProvider", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     expect(screen.queryByTestId("notification-prompt")).toBeNull();
+  });
+
+  it("preserves an existing coach-reply opt-out when permission is requested for reminders", async () => {
+    localStorage.setItem(NOTIFICATION_PREFERENCE_STORAGE_KEY, "disabled");
+    setVisibility("hidden");
+    requestPermissionMock.mockImplementation(() => {
+      mockPermission = "granted";
+      return Promise.resolve("granted");
+    });
+
+    render(
+      <NotificationsProvider>
+        <Harness />
+      </NotificationsProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Request permission only" }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(requestPermissionMock).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(NOTIFICATION_PREFERENCE_STORAGE_KEY)).toBe(
+      "disabled",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Notifications: Off" }),
+    ).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Trigger reply" }));
+    expect(createdNotifications).toHaveLength(0);
+  });
+
+  it.each(["timeout", "pageshow"])(
+    "unlocks a stalled logout on %s",
+    async (recovery) => {
+      vi.useFakeTimers();
+      Object.defineProperty(window, "PushManager", {
+        configurable: true,
+        value: class {},
+      });
+      Object.defineProperty(navigator, "serviceWorker", {
+        configurable: true,
+        value: { getRegistration: vi.fn(() => Promise.resolve(undefined)) },
+      });
+      const submit = vi
+        .spyOn(HTMLFormElement.prototype, "submit")
+        .mockImplementation(() => {});
+      try {
+        render(
+          <NotificationsProvider>
+            <Harness />
+          </NotificationsProvider>,
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+        const form = screen
+          .getByRole("menuitem", { name: "Sign out" })
+          .closest("form")!;
+        await act(async () => {
+          fireEvent.submit(form);
+          fireEvent.submit(form);
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(submit).toHaveBeenCalledOnce();
+        expect(
+          (
+            screen.getByRole("menuitem", {
+              name: "Signing out…",
+            }) as HTMLButtonElement
+          ).disabled,
+        ).toBe(true);
+        if (recovery === "timeout") {
+          act(() => {
+            vi.advanceTimersByTime(15_000);
+          });
+        } else {
+          act(() => {
+            window.dispatchEvent(
+              new PageTransitionEvent("pageshow", { persisted: true }),
+            );
+          });
+        }
+        expect(
+          (
+            screen.getByRole("menuitem", {
+              name: "Sign out",
+            }) as HTMLButtonElement
+          ).disabled,
+        ).toBe(false);
+        fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+        expect(screen.queryByRole("menuitem", { name: "Sign out" })).toBeNull();
+      } finally {
+        vi.useRealTimers();
+        Reflect.deleteProperty(window, "PushManager");
+        Reflect.deleteProperty(navigator, "serviceWorker");
+      }
+    },
+  );
+
+  it("unsubscribes browser push and includes push_endpoint when signing out", async () => {
+    const unsubscribe = vi.fn(() => Promise.resolve(true));
+    const getRegistration = vi.fn(() =>
+      Promise.resolve({
+        pushManager: {
+          getSubscription: vi.fn(() =>
+            Promise.resolve({
+              endpoint: "https://fcm.googleapis.com/fcm/send/shared-browser",
+              unsubscribe,
+            }),
+          ),
+        },
+      }),
+    );
+    Object.defineProperty(window, "PushManager", {
+      configurable: true,
+      value: class {},
+      writable: true,
+    });
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: { getRegistration },
+      writable: true,
+    });
+    const submitSpy = vi
+      .spyOn(HTMLFormElement.prototype, "submit")
+      .mockImplementation(() => {});
+
+    try {
+      render(
+        <NotificationsProvider>
+          <Harness />
+        </NotificationsProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+      const signOutButton = screen.getByRole("menuitem", { name: "Sign out" });
+      const form = signOutButton.closest("form");
+      expect(form).not.toBeNull();
+
+      await act(async () => {
+        fireEvent.submit(form as HTMLFormElement);
+        // Clicking the account menu toggle while signing out must not unmount the form.
+        fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getRegistration).toHaveBeenCalledWith("/");
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      expect(submitSpy).toHaveBeenCalledOnce();
+      expect(form?.isConnected).toBe(true);
+      const hidden = (form as HTMLFormElement).elements.namedItem(
+        "push_endpoint",
+      ) as HTMLInputElement;
+      expect(hidden.value).toBe(
+        "https://fcm.googleapis.com/fcm/send/shared-browser",
+      );
+    } finally {
+      submitSpy.mockRestore();
+      Reflect.deleteProperty(window, "PushManager");
+      Reflect.deleteProperty(navigator, "serviceWorker");
+    }
   });
 });

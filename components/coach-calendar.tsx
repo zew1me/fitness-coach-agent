@@ -314,6 +314,7 @@ function SignedInCalendar({
         saving={athleteProfile.saving}
         setProfile={athleteProfile.setProfile}
         status={athleteProfile.status}
+        userId={token.user_id}
       />
     </main>
   );

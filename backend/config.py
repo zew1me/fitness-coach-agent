@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     intervals_token_encryption_secret: str = ""
     intervals_dev_api_key: str = ""
     intervals_dev_athlete_id: str = ""
+    # Web Push (VAPID, RFC 8292) for workout reminders (#665). Raw base64url keys as printed by
+    # `npx web-push generate-vapid-keys`; the subject is a mailto: or https: contact URL.
+    web_push_vapid_public_key: str = ""
+    web_push_vapid_private_key: str = ""
+    web_push_vapid_subject: str = ""
+    # Vercel sends `Authorization: Bearer $CRON_SECRET` with every scheduled path request.
+    cron_secret: str = ""
 
     @field_validator("openai_activity_text_model")
     @classmethod

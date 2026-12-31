@@ -48,6 +48,7 @@ export type NotificationsContextValue = {
   notifyCoachReply: (_options?: NotifyCoachReplyOptions) => void;
   permission: NotificationPermissionState;
   requestEnable: () => Promise<NotificationPermissionState>;
+  requestPermission: () => Promise<NotificationPermissionState>;
   showPrompt: boolean;
 };
 
@@ -58,6 +59,8 @@ const FALLBACK_CONTEXT: NotificationsContextValue = {
   notifyCoachReply: (): void => {},
   permission: "unsupported",
   requestEnable: (): Promise<NotificationPermissionState> =>
+    Promise.resolve("unsupported"),
+  requestPermission: (): Promise<NotificationPermissionState> =>
     Promise.resolve("unsupported"),
   showPrompt: false,
 };
@@ -274,10 +277,13 @@ export function NotificationsProvider({
     setPromptDismissed(true);
   }, []);
 
-  const requestEnable =
-    useCallback(async (): Promise<NotificationPermissionState> => {
+  const runPermissionRequest = useCallback(
+    async (
+      afterPermission?: (_result: NotificationPermissionState) => void,
+    ): Promise<NotificationPermissionState> => {
       if (!isNotificationSupported()) {
         setPermission("unsupported");
+        enabledRef.current = false;
         return "unsupported";
       }
 
@@ -288,17 +294,40 @@ export function NotificationsProvider({
             ? await Notification.requestPermission()
             : current;
         setPermission(result);
-        if (result !== "default") {
-          savePreference(result === "granted" ? "enabled" : "disabled");
-          dismissPrompt();
-        }
+        enabledRef.current = isNotificationsEnabled(
+          result,
+          preferenceRef.current,
+        );
+        afterPermission?.(result);
         return result;
       } catch {
         const fallback = getNotificationPermission();
         setPermission(fallback);
+        enabledRef.current = isNotificationsEnabled(
+          fallback,
+          preferenceRef.current,
+        );
         return fallback;
       }
-    }, [dismissPrompt, savePreference]);
+    },
+    [],
+  );
+
+  const requestPermission = useCallback(
+    (): Promise<NotificationPermissionState> => runPermissionRequest(),
+    [runPermissionRequest],
+  );
+
+  const requestEnable = useCallback(
+    (): Promise<NotificationPermissionState> =>
+      runPermissionRequest((result) => {
+        if (result !== "default") {
+          savePreference(result === "granted" ? "enabled" : "disabled");
+          dismissPrompt();
+        }
+      }),
+    [dismissPrompt, runPermissionRequest, savePreference],
+  );
 
   const disable = useCallback((): void => {
     savePreference("disabled");
@@ -352,6 +381,7 @@ export function NotificationsProvider({
       notifyCoachReply,
       permission,
       requestEnable,
+      requestPermission,
       showPrompt,
     }),
     [
@@ -361,6 +391,7 @@ export function NotificationsProvider({
       notifyCoachReply,
       permission,
       requestEnable,
+      requestPermission,
       showPrompt,
     ],
   );

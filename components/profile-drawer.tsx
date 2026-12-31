@@ -8,6 +8,7 @@ import type { AthleteProfile } from "../lib/types";
 // Shared chat CSS keeps the drawer styling identical on chat and calendar.
 import styles from "./coach-chat.module.css";
 import { trapDrawerFocus } from "./drawer-focus-trap";
+import { WorkoutReminderSettings } from "./workout-reminder-settings";
 
 function ProfileDrawerFields({
   profile,
@@ -95,6 +96,7 @@ export function ProfileDrawer({
   saving,
   status,
   onSave,
+  userId,
 }: Readonly<{
   open: boolean;
   onClose: () => void;
@@ -103,6 +105,7 @@ export function ProfileDrawer({
   saving: boolean;
   status: string | null;
   onSave: () => void;
+  userId: string;
 }>): ReactNode {
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
@@ -184,6 +187,7 @@ export function ProfileDrawer({
           status={status}
           onSave={onSave}
         />
+        <WorkoutReminderSettings userId={userId} />
       </aside>
     </div>
   );

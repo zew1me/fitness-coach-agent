@@ -22,6 +22,10 @@
       "destination": "/api/index.py"
     },
     {
+      "source": "/api/notifications/:path*",
+      "destination": "/api/index.py"
+    },
+    {
       "source": "/api/auth/whoami",
       "destination": "/api/index.py"
     },
@@ -33,5 +37,12 @@
       "source": "/health",
       "destination": "/api/index.py"
     }
-  ]
+  ],
+  "schedules": {
+    "workout-reminders": {
+      "schedule": "*/30 * * * *",
+      "path": "/api/notifications/workout-reminders/run",
+      "requestMethod": "POST"
+    }
+  }
 }

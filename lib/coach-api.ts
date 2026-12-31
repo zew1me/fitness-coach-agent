@@ -12,9 +12,14 @@ import {
   intervalsConnectionStatusSchema,
   intervalsSyncRequestSchema,
   intervalsSyncResponseSchema,
+  type NotificationPreferences,
+  notificationPreferencesSchema,
+  type NotificationPreferencesUpdate,
+  notificationPreferencesUpdateSchema,
   type ParsedChatMessagePage,
   type ParsedChatThreadResponse,
   type ParsedChatTurnLeaseStatus,
+  pushSubscriptionRegistrationSchema,
   resolvePlanWorkoutResponseSchema,
   uploadRequestSchema,
 } from "./schemas";
@@ -27,6 +32,7 @@ import type {
   PresignUploadRequest,
   PresignUploadResponse,
 } from "./types";
+import type { PushSubscriptionPayload } from "./web-push";
 
 type FetchLike = typeof fetch;
 
@@ -199,8 +205,12 @@ async function authorizedFetch<T>(
   path: string,
   init: RequestInit,
   fetchImpl: FetchLike = fetch,
+  expectedUserId?: string,
 ): Promise<T> {
   const token = await fetchBrowserToken(fetchImpl, init.signal ?? undefined);
+  if (expectedUserId !== undefined && token.user_id !== expectedUserId) {
+    throw new ApiError(401, "The signed-in athlete changed.");
+  }
   const headers = new Headers(init.headers ?? {});
   headers.set("Authorization", `Bearer ${token.access_token}`);
   if (
@@ -308,6 +318,52 @@ export async function syncIntervals(
     fetchImpl,
   );
   return intervalsSyncResponseSchema.parse(raw);
+}
+
+export async function loadNotificationPreferences(
+  fetchImpl: FetchLike = fetch,
+  expectedUserId?: string,
+): Promise<NotificationPreferences> {
+  const raw = await authorizedFetch<unknown>(
+    "/api/notifications/preferences",
+    { cache: "no-store", method: "GET" },
+    fetchImpl,
+    expectedUserId,
+  );
+  return notificationPreferencesSchema.parse(raw);
+}
+
+export async function saveNotificationPreferences(
+  update: NotificationPreferencesUpdate,
+  fetchImpl: FetchLike = fetch,
+  expectedUserId?: string,
+): Promise<NotificationPreferences> {
+  const body = notificationPreferencesUpdateSchema.parse(update);
+  const raw = await authorizedFetch<unknown>(
+    "/api/notifications/preferences",
+    { method: "PUT", body: JSON.stringify(body) },
+    fetchImpl,
+    expectedUserId,
+  );
+  return notificationPreferencesSchema.parse(raw);
+}
+
+export async function registerPushSubscription(
+  subscription: PushSubscriptionPayload,
+  timeZone: string,
+  fetchImpl: FetchLike = fetch,
+  expectedUserId?: string,
+): Promise<void> {
+  const body = pushSubscriptionRegistrationSchema.parse({
+    ...subscription,
+    time_zone: timeZone,
+  });
+  await authorizedFetch<unknown>(
+    "/api/notifications/push-subscriptions",
+    { method: "POST", body: JSON.stringify(body) },
+    fetchImpl,
+    expectedUserId,
+  );
 }
 
 export async function confirmSportThreshold(
@@ -434,12 +490,14 @@ export async function loadCalendar(
   end: string,
   fetchImpl: FetchLike = fetch,
   signal?: AbortSignal,
+  expectedUserId?: string,
 ): Promise<CalendarResponse> {
   const params = new URLSearchParams({ start, end });
   const raw = await authorizedFetch<unknown>(
     `/api/calendar?${params.toString()}`,
     { method: "GET", signal: signal ?? null },
     fetchImpl,
+    expectedUserId,
   );
   return calendarResponseSchema.parse(raw);
 }

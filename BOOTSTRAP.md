@@ -189,9 +189,27 @@ Each run:
 2. Creates (or verifies) the R2 bucket
 3. Resolves bucket-scoped R2 S3 credentials for backend-proxy uploads (see [R2 runtime credentials](#r2-runtime-credentials))
 4. Generates a stable `APP_JWT_SECRET` (kept consistent across re-runs)
-5. Upserts all environment variables into the correct Vercel target scope
+5. Upserts all environment variables into the correct Vercel target scope, and creates any missing workout-reminder Web Push VAPID keys / `CRON_SECRET` without rotating existing ones
 
 After it completes, run `vercel env ls` to confirm the vars are set, then redeploy.
+
+## Workout reminders (Vercel only)
+
+To provision or inspect only the workout-reminder Web Push VAPID keys and `CRON_SECRET` (#665)
+without touching Supabase, Cloudflare R2, or `.env.bootstrap`:
+
+```bash
+vercel login                                       # browser OAuth (if not already logged in)
+vercel link                                        # if .vercel/project.json is missing
+bun run setup:reminders -- --env both --dry-run    # preview changes
+bun run setup:reminders -- --env both              # configure preview + production
+```
+
+This standalone entry point (`scripts/bootstrap/workout_reminders.py`) generates a separate
+P-256 VAPID key pair and `CRON_SECRET` per environment only when they are missing in Vercel,
+marks `WEB_PUSH_VAPID_PRIVATE_KEY` and `CRON_SECRET` as sensitive, never prints secret values,
+and preserves existing keys unless `--rotate-vapid` or `--rotate-cron-secret` is passed. See
+[docs/workout-reminders.md](docs/workout-reminders.md#setup) for rotation and schedule checks.
 
 ## Private eval fixture store
 

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   disconnectIntervals,
+  loadCalendar,
   loadChatMessages,
   loadChatThread,
   loadChatTurnLeaseStatus,
@@ -451,5 +452,25 @@ describe("loadChatThread transient retry", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     // HTTP errors are reported by readJson as "api request failed" instead.
     expect(networkFailureWarnings()).toEqual([]);
+  });
+});
+
+describe("loadCalendar session binding", () => {
+  it("does not fetch calendar data when the signed-in athlete changed", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ access_token: "token-b", user_id: "athlete-b" }),
+      );
+    await expect(
+      loadCalendar(
+        "2026-12-21",
+        "2026-12-21",
+        fetchMock,
+        undefined,
+        "athlete-a",
+      ),
+    ).rejects.toThrow("signed-in athlete changed");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
