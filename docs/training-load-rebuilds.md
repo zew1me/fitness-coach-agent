@@ -6,9 +6,24 @@ power from sufficiently dense one-second records. Missing samples are not zero, 
 windows never span a gap. Actual runs use average pace (not grade-adjusted pace) when a
 running threshold is available. Skating and skiing share the running load bucket but do not
 use running pace thresholds. Without a sport-specific input pair, the upload can use average
-HR and the athlete's profile HR bounds. Multisport FITs, unusable dates, and missing inputs
-leave TSS null rather than claiming zero load. See `activity_summary.load` for the method or
-unscored reason and `thresholds_used` for the inputs.
+HR and the athlete's resting and max HR. The session's HR average is preferred; if it is
+absent, one-second HR intervals within the session window can supply the average if they cover
+at least 90% of the workout duration and the session reports equal elapsed and timer durations. Missing duration
+evidence or a pause makes record-derived HR ineligible: timestamp gaps alone cannot identify
+active time. Missing samples are not interpolated. The FIT source records
+whether average HR and normalized power came from the session or from the records, without
+storing the streams.
+
+`activity_summary.load` records the method and the exact duration and sensor value used;
+`activity_summary.thresholds_used` records only the thresholds used for that score. The
+cycling intensity factor is normalized power divided by FTP. Multisport FITs, unusable dates,
+and missing inputs leave TSS null rather than claiming zero load. In that case
+`activity_summary.load.unscored_reason` distinguishes absent sensor data, missing sport
+thresholds, unusable athlete HR bounds, and context lookup failures.
+
+A FIT file without a device start time has no usable date of its own, so upload leaves it
+unscored. A date correction from the athlete (not later than today) makes the stored session
+measurements eligible for scoring. Record-derived HR still requires the device start time.
 
 Sport thresholds are looked up as of the activity's recorded date. A replacement takes
 precedence from its effective date, even if it was backdated; earlier dates can still use

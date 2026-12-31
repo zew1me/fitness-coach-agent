@@ -11,11 +11,13 @@ from backend.engine.tss import compute_tss
 from backend.models.athlete import AthleteProfile, SportThreshold
 from backend.models.training import Activity
 from backend.services.activity_text import (
+    ActivityCorrection,
     ActivityTextExtraction,
     ActivityTextExtractionUnavailable,
     AdditionalImportantData,
     ExtractedFoodItem,
     NutritionEstimate,
+    apply_activity_correction,
     build_activity_from_text,
     extract_activity_text,
     merge_activity_text_update,
@@ -815,7 +817,14 @@ async def test_merge_duration_update_recomputes_existing_hr_tss() -> None:
         avg_hr_bpm=150,
         tss=999,
         source="fit_upload",
-        activity_summary={"load": {"primary_load": 999, "tss_hr": 999}},
+        activity_summary={
+            "load": {
+                "primary_load": 999,
+                "method": "tss_hr",
+                "tss_hr": 999,
+                "inputs": {"duration_seconds": 3600, "avg_hr_bpm": 150},
+            }
+        },
     )
 
     async def fake_extractor(_text: str) -> ActivityTextExtraction:
@@ -846,6 +855,7 @@ async def test_merge_duration_update_recomputes_existing_hr_tss() -> None:
     assert result.activity.tss == expected_tss
     assert result.activity.tss != 999
     assert result.activity.activity_summary["load"]["tss_hr"] == expected_tss
+    assert "inputs" not in result.activity.activity_summary["load"]
 
 
 @pytest.mark.asyncio
@@ -1127,3 +1137,633 @@ async def test_merge_sport_update_refreshes_summary_and_thresholds() -> None:
     assert result.activity.activity_summary["session"]["sport"] == "running"
     assert result.activity.activity_summary["thresholds_used"]["ftp_w"] == 300
     assert result.activity.intensity_factor == 0.8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tss", [None, 42.0])
+async def test_fit_notes_edit_preserves_load_and_provenance(tss: float | None) -> None:
+    load = (
+        {"unscored_reason": "max_hr_measured_after_activity"}
+        if tss is None
+        else {
+            "primary_load": tss,
+            "method": "tss_hr",
+            "inputs": {"duration_seconds": 3600, "avg_hr_bpm": 150},
+        }
+    )
+    existing = Activity(
+        id="fit-notes",
+        user_id="athlete-1",
+        sport="hiking",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        avg_hr_bpm=150,
+        tss=tss,
+        source="fit_upload",
+        raw_extraction={"fit_session_count": 1, "avg_hr_source": "fit_1hz_records"},
+        activity_summary={"load": load},
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(athlete_notes="felt good", rpe=4)
+
+    result = await merge_activity_text_update(
+        existing,
+        "felt good",
+        profile=AthleteProfile(
+            user_id="athlete-1",
+            resting_hr_bpm=50,
+            max_hr_bpm=190,
+            max_hr_measured_at=date(2026, 8, 1),
+        ),
+        thresholds=[],
+        extractor=extractor,
+    )
+    assert result.activity.tss == tss
+    assert result.activity.activity_summary["load"] == {**load, "session_rpe_load": 240.0}
+
+
+@pytest.mark.asyncio
+async def test_fit_duration_edit_respects_max_hr_measured_after_activity() -> None:
+    existing = Activity(
+        id="fit-duration-future-max-hr",
+        user_id="athlete-1",
+        sport="hiking",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        avg_hr_bpm=150,
+        tss=None,
+        source="fit_upload",
+        raw_extraction={"fit_session_count": 1, "avg_hr_source": "fit_1hz_records"},
+        activity_summary={"load": {"unscored_reason": "max_hr_measured_after_activity"}},
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(
+            moving_duration_seconds=5400,
+            moving_duration_seconds_confidence=0.99,
+        )
+
+    result = await merge_activity_text_update(
+        existing,
+        "Duration was 90 minutes.",
+        profile=AthleteProfile(
+            user_id="athlete-1",
+            resting_hr_bpm=50,
+            max_hr_bpm=190,
+            max_hr_measured_at=date(2026, 8, 1),
+        ),
+        thresholds=[],
+        extractor=extractor,
+    )
+
+    assert result.activity.duration_seconds == 5400
+    assert result.activity.tss is None
+    assert "tss_hr" not in result.activity.activity_summary["load"]
+    assert (
+        result.activity.activity_summary["load"]["unscored_reason"]
+        == "max_hr_measured_after_activity"
+    )
+    assert "hr_max_bpm" not in result.activity.activity_summary["thresholds_used"]
+
+
+@pytest.mark.asyncio
+async def test_fit_same_bucket_discipline_correction_clears_stale_pace_tss() -> None:
+    existing = Activity(
+        id="fit-run-to-skate",
+        user_id="athlete-1",
+        sport="running",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        avg_pace_sec_per_km=300,
+        avg_hr_bpm=150,
+        tss=100.0,
+        source="fit_upload",
+        raw_extraction={"fit_session_count": 1, "declared_sport": "running"},
+        activity_summary={
+            "load": {
+                "primary_load": 100.0,
+                "method": "tss_pace",
+                "tss_pace": 100.0,
+                "inputs": {"duration_seconds": 3600, "avg_pace_sec_per_km": 300},
+            }
+        },
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(sport="inline_skating", sport_confidence=0.95)
+
+    result = await merge_activity_text_update(
+        existing,
+        "That was actually inline skating, not running.",
+        profile=AthleteProfile(user_id="athlete-1", resting_hr_bpm=50, max_hr_bpm=190),
+        thresholds=[],
+        extractor=extractor,
+    )
+
+    assert result.activity.sport == "running"
+    assert "tss_pace" not in result.activity.activity_summary["load"]
+    assert "inputs" not in result.activity.activity_summary["load"]
+    assert result.activity.activity_summary["load"]["tss_hr"] == result.activity.tss
+
+
+@pytest.mark.asyncio
+async def test_fit_avg_power_edit_refreshes_work_kj_without_replacing_tss() -> None:
+    existing = Activity(
+        id="fit-work-kj",
+        user_id="athlete-1",
+        sport="cycling",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        avg_power_watts=180,
+        normalized_power_watts=200,
+        tss=64.0,
+        source="fit_upload",
+        raw_extraction={"fit_session_count": 1},
+        activity_summary={
+            "load": {"primary_load": 64.0, "method": "tss_power", "work_kj": 648.0},
+            "power": {"avg_w": 180, "normalized_w": 200, "work_kj": 648.0},
+        },
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(avg_power_watts=200, avg_power_watts_confidence=0.95)
+
+    result = await merge_activity_text_update(
+        existing,
+        "Average power was 200 W.",
+        profile=AthleteProfile(user_id="athlete-1"),
+        thresholds=[],
+        extractor=extractor,
+    )
+
+    assert result.activity.tss == 64.0
+    assert result.activity.activity_summary["load"]["work_kj"] == 720.0
+    assert result.activity.activity_summary["power"]["work_kj"] == 720.0
+
+
+@pytest.mark.asyncio
+async def test_build_activity_from_text_excludes_future_max_hr_from_thresholds_used() -> None:
+    profile = AthleteProfile(
+        user_id="athlete-1",
+        resting_hr_bpm=50,
+        max_hr_bpm=190,
+        max_hr_measured_at=date(2026, 8, 1),
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(
+            sport="running",
+            sport_confidence=0.95,
+            activity_date="2026-07-05",
+            activity_date_confidence=0.95,
+            moving_duration_seconds=3600,
+            moving_duration_seconds_confidence=0.95,
+            avg_hr_bpm=150,
+            avg_hr_bpm_confidence=0.95,
+        )
+
+    result = await build_activity_from_text(
+        "Ran 1 hour on July 5 at 150 bpm.",
+        user_id="athlete-1",
+        profile=profile,
+        thresholds=[],
+        extractor=extractor,
+    )
+
+    assert result.activity is not None
+    assert result.activity.tss is None
+    assert "tss_hr" not in result.activity.activity_summary["load"]
+    assert "hr_max_bpm" not in result.activity.activity_summary["thresholds_used"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("declared_sport", "text_sport"),
+    [(None, "cycling"), ("road_cycling", "bike")],
+)
+async def test_fit_notes_edit_naming_same_discipline_preserves_power_load(
+    declared_sport: str | None, text_sport: str
+) -> None:
+    raw: dict[str, object] = {"fit_session_count": 1}
+    if declared_sport is not None:
+        raw["declared_sport"] = declared_sport
+    inputs = {"duration_seconds": 3600, "normalized_power_watts": 200}
+    existing = Activity(
+        id="fit-same-discipline",
+        user_id="athlete-1",
+        sport="cycling",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        normalized_power_watts=200,
+        avg_hr_bpm=150,
+        tss=64.0,
+        intensity_factor=0.8,
+        source="fit_upload",
+        raw_extraction=raw,
+        activity_summary={
+            "load": {
+                "primary_load": 64.0,
+                "method": "tss_power",
+                "tss_power": 64.0,
+                "inputs": inputs,
+            }
+        },
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(
+            sport=text_sport,
+            sport_confidence=0.95,
+            athlete_notes="felt good",
+            athlete_notes_confidence=0.95,
+        )
+
+    result = await merge_activity_text_update(
+        existing,
+        f"{text_sport}, felt good",
+        profile=AthleteProfile(user_id="athlete-1", resting_hr_bpm=50, max_hr_bpm=190),
+        thresholds=[],
+        extractor=extractor,
+    )
+
+    assert result.activity.tss == 64.0
+    assert result.activity.activity_summary["load"]["method"] == "tss_power"
+    assert result.activity.activity_summary["load"]["inputs"] == inputs
+    assert "tss_hr" not in result.activity.activity_summary["load"]
+
+
+@pytest.mark.asyncio
+async def test_fit_duration_edit_recomputes_running_pace_tss_instead_of_hr() -> None:
+    existing = Activity(
+        id="fit-run-duration",
+        user_id="athlete-1",
+        sport="running",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        distance_meters=12000,
+        avg_pace_sec_per_km=300,
+        normalized_power_watts=260,
+        avg_hr_bpm=150,
+        tss=100.0,
+        source="fit_upload",
+        raw_extraction={"fit_session_count": 1, "declared_sport": "running"},
+        activity_summary={
+            "load": {
+                "primary_load": 100.0,
+                "method": "tss_pace",
+                "tss_pace": 100.0,
+                "inputs": {"duration_seconds": 3600, "avg_pace_sec_per_km": 300},
+            }
+        },
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(
+            moving_duration_seconds=5400,
+            moving_duration_seconds_confidence=0.99,
+        )
+
+    result = await merge_activity_text_update(
+        existing,
+        "Duration was 90 minutes.",
+        profile=AthleteProfile(user_id="athlete-1", resting_hr_bpm=50, max_hr_bpm=190),
+        thresholds=[
+            SportThreshold(
+                user_id="athlete-1",
+                sport="running",
+                effective_from=date(2026, 7, 1),
+                lt2_power_watts=300,
+                lt2_pace_sec_per_km=300,
+            )
+        ],
+        extractor=extractor,
+    )
+
+    assert result.activity.duration_seconds == 5400
+    assert result.activity.avg_pace_sec_per_km == 450
+    assert result.activity.tss == 66.7
+    assert result.activity.activity_summary["load"]["primary_load"] == 66.7
+    assert result.activity.activity_summary["load"]["tss_pace"] == 66.7
+    assert "tss_hr" not in result.activity.activity_summary["load"]
+    assert "tss_power" not in result.activity.activity_summary["load"]
+
+
+@pytest.mark.asyncio
+async def test_fit_duration_edit_ignores_future_effective_pace_threshold() -> None:
+    existing = Activity(
+        id="fit-run-future-threshold",
+        user_id="athlete-1",
+        sport="running",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        distance_meters=12000,
+        avg_pace_sec_per_km=300,
+        avg_hr_bpm=None,
+        tss=None,
+        source="fit_upload",
+        raw_extraction={"fit_session_count": 1, "declared_sport": "running"},
+        activity_summary={"load": {"unscored_reason": "missing_running_threshold_pace"}},
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(
+            moving_duration_seconds=5400,
+            moving_duration_seconds_confidence=0.99,
+        )
+
+    result = await merge_activity_text_update(
+        existing,
+        "Duration was 90 minutes.",
+        profile=AthleteProfile(user_id="athlete-1", resting_hr_bpm=50, max_hr_bpm=190),
+        thresholds=[
+            SportThreshold(
+                user_id="athlete-1",
+                sport="running",
+                effective_from=date(2026, 8, 1),
+                lt2_pace_sec_per_km=300,
+            )
+        ],
+        extractor=extractor,
+    )
+
+    assert result.activity.duration_seconds == 5400
+    assert result.activity.tss is None
+    assert "tss_pace" not in result.activity.activity_summary["load"]
+    assert (
+        result.activity.activity_summary["load"]["unscored_reason"]
+        == "missing_running_threshold_pace"
+    )
+    assert result.activity.activity_summary["thresholds_used"] == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("activity_fields", "profile_fields", "expected_reason"),
+    [
+        pytest.param(
+            {"sport": "hiking", "avg_hr_bpm": 195},
+            {"resting_hr_bpm": 50, "max_hr_bpm": 190, "max_hr_measured_at": date(2026, 7, 1)},
+            "activity_hr_outside_profile_bounds",
+            id="hr-above-max",
+        ),
+        pytest.param(
+            {"sport": "hiking", "avg_hr_bpm": 45},
+            {"resting_hr_bpm": 50, "max_hr_bpm": 190, "max_hr_measured_at": date(2026, 7, 1)},
+            "activity_hr_outside_profile_bounds",
+            id="hr-at-or-below-resting",
+        ),
+        pytest.param(
+            {"sport": "hiking", "avg_hr_bpm": 150},
+            {"resting_hr_bpm": 195, "max_hr_bpm": 190},
+            "missing_or_invalid_profile_hr_bounds",
+            id="invalid-profile-hr-bounds",
+        ),
+        pytest.param(
+            {
+                "sport": "cycling",
+                "normalized_power_watts": 200,
+                "avg_hr_bpm": None,
+            },
+            {"resting_hr_bpm": 50, "max_hr_bpm": 190},
+            "missing_cycling_ftp",
+            id="missing-cycling-ftp",
+        ),
+        pytest.param(
+            {
+                "sport": "running",
+                "distance_meters": 12000,
+                "avg_pace_sec_per_km": 300,
+                "avg_hr_bpm": None,
+                "raw_extraction": {"fit_session_count": 1, "declared_sport": "running"},
+            },
+            {"resting_hr_bpm": 50, "max_hr_bpm": 190},
+            "missing_running_threshold_pace",
+            id="missing-running-threshold-pace",
+        ),
+        pytest.param(
+            {
+                "sport": "hiking",
+                "avg_hr_bpm": 150,
+                "raw_extraction": {"fit_session_count": 2},
+            },
+            {"resting_hr_bpm": 50, "max_hr_bpm": 190},
+            "unsupported_fit_session_count",
+            id="multisport-fit",
+        ),
+    ],
+)
+async def test_fit_duration_edit_enforces_fit_eligibility_and_records_unscored_reason(
+    activity_fields: dict[str, object],
+    profile_fields: dict[str, object],
+    expected_reason: str,
+) -> None:
+    existing = Activity.model_validate(
+        {
+            "id": "fit-eligibility",
+            "user_id": "athlete-1",
+            "activity_date": date(2026, 7, 5),
+            "duration_seconds": 3600,
+            "tss": None,
+            "source": "fit_upload",
+            "raw_extraction": {"fit_session_count": 1, "avg_hr_source": "fit_1hz_records"},
+            "activity_summary": {"load": {"unscored_reason": expected_reason}},
+            **activity_fields,
+        }
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(
+            moving_duration_seconds=5400,
+            moving_duration_seconds_confidence=0.99,
+        )
+
+    result = await merge_activity_text_update(
+        existing,
+        "Duration was 90 minutes.",
+        profile=AthleteProfile.model_validate({"user_id": "athlete-1", **profile_fields}),
+        thresholds=[],
+        extractor=extractor,
+    )
+
+    assert result.activity.duration_seconds == 5400
+    assert result.activity.tss is None
+    assert "tss_hr" not in result.activity.activity_summary["load"]
+    assert result.activity.activity_summary["load"]["unscored_reason"] == expected_reason
+    assert result.activity.activity_summary["thresholds_used"] == {}
+
+
+async def test_fit_duration_edit_refreshes_pace_from_distance() -> None:
+    existing = Activity(
+        user_id="athlete-1",
+        sport="running",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        distance_meters=12000,
+        avg_pace_sec_per_km=300,
+        tss=100,
+        source="fit_upload",
+        raw_extraction={"fit_session_count": 1, "declared_sport": "running"},
+        activity_summary={"pace": {"avg_sec_per_km": 300}},
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(moving_duration_seconds=5400)
+
+    result = await merge_activity_text_update(
+        existing,
+        "90 minutes",
+        profile=AthleteProfile(user_id="athlete-1"),
+        thresholds=[
+            SportThreshold(
+                user_id="athlete-1",
+                sport="running",
+                lt2_pace_sec_per_km=300,
+                effective_from=date(2026, 7, 1),
+            )
+        ],
+        extractor=extractor,
+    )
+    assert result.activity.avg_pace_sec_per_km == 450
+    assert result.activity.activity_summary["pace"]["avg_sec_per_km"] == 450
+    assert result.activity.tss == 66.7
+
+
+async def test_fit_edit_restoring_running_and_duration_refreshes_derived_pace() -> None:
+    existing = Activity(
+        user_id="athlete-1",
+        sport="running",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        distance_meters=12000,
+        avg_pace_sec_per_km=300,
+        tss=None,
+        source="fit_upload",
+        raw_extraction={
+            "fit_session_count": 1,
+            "declared_sport": "running",
+            "text_declared_sport": "inline_skating",
+        },
+        activity_summary={"pace": {"avg_sec_per_km": 300}},
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(
+            sport="running",
+            sport_confidence=0.95,
+            moving_duration_seconds=5400,
+            moving_duration_seconds_confidence=0.99,
+        )
+
+    result = await merge_activity_text_update(
+        existing,
+        "Actually a 90 minute run.",
+        profile=AthleteProfile(user_id="athlete-1"),
+        thresholds=[
+            SportThreshold(
+                user_id="athlete-1",
+                sport="running",
+                lt2_pace_sec_per_km=300,
+                effective_from=date(2026, 7, 1),
+            )
+        ],
+        extractor=extractor,
+    )
+    assert result.activity.duration_seconds == 5400
+    assert result.activity.avg_pace_sec_per_km == 450
+    assert result.activity.activity_summary["pace"]["avg_sec_per_km"] == 450
+    assert result.activity.tss == 66.7
+    assert result.activity.activity_summary["load"]["tss_pace"] == 66.7
+
+
+async def test_fit_two_step_skating_duration_edit_then_restore_running_recomputes_pace() -> None:
+    existing = Activity(
+        user_id="athlete-1",
+        sport="running",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        distance_meters=12000,
+        avg_pace_sec_per_km=300,
+        source="fit_upload",
+        raw_extraction={
+            "fit_session_count": 1,
+            "declared_sport": "running",
+            "text_declared_sport": "inline_skating",
+        },
+        activity_summary={"pace": {"avg_sec_per_km": 300}},
+    )
+    thresholds = [
+        SportThreshold(
+            user_id="athlete-1",
+            sport="running",
+            lt2_pace_sec_per_km=300,
+            effective_from=date(2026, 7, 1),
+        )
+    ]
+
+    async def duration_only(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(moving_duration_seconds=5400)
+
+    first = await merge_activity_text_update(
+        existing,
+        "90 minutes",
+        profile=AthleteProfile(user_id="athlete-1"),
+        thresholds=thresholds,
+        extractor=duration_only,
+    )
+    assert first.activity.avg_pace_sec_per_km is None
+    assert "avg_sec_per_km" not in first.activity.activity_summary["pace"]
+
+    restored, changed = apply_activity_correction(
+        first.activity, ActivityCorrection(sport="running")
+    )
+    assert changed == ["sport"]
+    assert restored.avg_pace_sec_per_km == 450
+    assert restored.activity_summary["pace"]["avg_sec_per_km"] == 450
+
+
+@pytest.mark.parametrize(
+    ("distance_meters", "new_duration"),
+    [
+        pytest.param(None, 5400, id="missing-distance"),
+        pytest.param(12000, 10, id="out-of-bounds-pace"),
+    ],
+)
+async def test_fit_duration_edit_invalidates_stale_pace_when_uncomputable(
+    distance_meters: float | None, new_duration: int
+) -> None:
+    existing = Activity(
+        user_id="athlete-1",
+        sport="running",
+        activity_date=date(2026, 7, 5),
+        duration_seconds=3600,
+        distance_meters=distance_meters,
+        avg_pace_sec_per_km=300,
+        source="fit_upload",
+        raw_extraction={"fit_session_count": 1, "declared_sport": "running"},
+        activity_summary={"pace": {"avg_sec_per_km": 300}},
+    )
+
+    async def extractor(_text: str) -> ActivityTextExtraction:
+        return ActivityTextExtraction(moving_duration_seconds=new_duration)
+
+    result = await merge_activity_text_update(
+        existing,
+        "Duration changed.",
+        profile=AthleteProfile(user_id="athlete-1"),
+        thresholds=[
+            SportThreshold(
+                user_id="athlete-1",
+                sport="running",
+                lt2_pace_sec_per_km=300,
+                effective_from=date(2026, 7, 1),
+            )
+        ],
+        extractor=extractor,
+    )
+    assert result.activity.avg_pace_sec_per_km is None
+    assert "avg_sec_per_km" not in result.activity.activity_summary["pace"]
+    assert result.activity.tss is None
+    assert (
+        result.activity.activity_summary["load"]["unscored_reason"] == "missing_usable_sensor_data"
+    )

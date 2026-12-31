@@ -154,7 +154,11 @@ from backend.services.auth import (
 )
 from backend.services.chat import ChatService, ChatUnavailableError
 from backend.services.course import AthleteCourseContext, build_course_payload
-from backend.services.fit_load import rescore_corrected_fit, score_uploaded_fit
+from backend.services.fit_load import (
+    derive_fit_running_pace,
+    rescore_corrected_fit,
+    score_uploaded_fit,
+)
 from backend.services.goal_service import (
     GoalService,
     InvalidGoalPayloadError,
@@ -2362,22 +2366,11 @@ def _attach_fit_structure_to_raw_extraction(
         raw_extraction["interval_summary"] = parsed.interval_summary
 
 
-_MIN_FIT_RUNNING_PACE_SEC_KM = 60
-_MAX_FIT_RUNNING_PACE_SEC_KM = 3600
-
-
 def _fit_running_pace(parsed: ParsedActivity) -> int | None:
     # Skating and skiing share the running load bucket but not its pace threshold.
     if not supports_running_pace(parsed.declared_sport):
         return None
-    duration, distance = parsed.duration_seconds, parsed.distance_meters
-    if not duration or distance is None or distance < 1:
-        return None
-    pace = duration * 1000 / distance
-    # Reject corrupt/trivial distances rather than treating them as running efforts.
-    if _MIN_FIT_RUNNING_PACE_SEC_KM <= pace <= _MAX_FIT_RUNNING_PACE_SEC_KM:
-        return round(pace)
-    return None
+    return derive_fit_running_pace(parsed.duration_seconds, parsed.distance_meters)
 
 
 # The keyword-only arguments keep the two upload call sites explicit.
@@ -2428,6 +2421,8 @@ def _build_uploaded_activity_or_course(  # noqa: PLR0913
         raw_extraction["fit_session_count"] = parsed.fit_session_count
         if parsed.normalized_power_source is not None:
             raw_extraction["normalized_power_source"] = parsed.normalized_power_source
+        if parsed.avg_hr_source is not None:
+            raw_extraction["avg_hr_source"] = parsed.avg_hr_source
 
     activity = Activity(
         user_id=user_id,
@@ -3674,6 +3669,7 @@ async def _update_activity_from_text(
 ) -> Mapping[str, object]:
     from backend.services.activity_text import (
         ActivityTextExtractionUnavailable,
+        fit_load_inputs_unchanged,
         merge_activity_text_update,
     )
 
@@ -3685,6 +3681,8 @@ async def _update_activity_from_text(
         )
     except ActivityTextExtractionUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if existing.source == "fit_upload" and not fit_load_inputs_unchanged(existing, result.activity):
+        await _rescore_corrected_activity(result.activity)
     activity, matched = await _persist_activity_correction(existing, result.activity)
     return {
         **_activity_correction_response(activity, matched),
